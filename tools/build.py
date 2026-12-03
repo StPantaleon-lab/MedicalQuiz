@@ -75,6 +75,22 @@ def apply_override(q, ov) -> bool:
     return True
 
 
+def find_slide_folder(root: Path, subject: str):
+    """slides/〔科目〕/ を探す。完全一致がなければ、科目名の先頭部分と一致するフォルダが1つだけならそれを使う
+    （例: 科目「成長と発達_後期」に対して slides/成長と発達/）。"""
+    exact = root / subject
+    if exact.is_dir():
+        return exact
+    if not root.is_dir():
+        return None
+    norm = lambda x: re.sub(r"[\s_・\-]+", "", x)
+    ns = norm(subject)
+    cands = [d for d in root.iterdir() if d.is_dir() and norm(d.name) and
+             (ns.startswith(norm(d.name)) or norm(d.name).startswith(ns))]
+    # 他の科目のフォルダと取り合いになるものは除く（例: 「成長と発達」と「成長と発達_後期」が両方ノートにある）
+    return cands[0] if len(cands) == 1 else None
+
+
 def unit_sort_key(u: str):
     m = re.match(r"L(\d+)$", u)
     return (0, int(m.group(1)), "") if m else (1, 0, u)
@@ -217,7 +233,10 @@ def main():
 
         # AI質問用の文脈（ノート全文＋講義資料）を Worker に置く
         ctx_note = notebook_text(path)
-        sfolder = slides_root / subject
+        sfolder = find_slide_folder(slides_root, subject)
+        if sfolder and sfolder.name != subject:
+            print(f"  講義スライド: slides/{subject}/ がないので slides/{sfolder.name}/ を使います（.env の SLIDES_GDRIVE の科目名を「{subject}」にすると確実です）")
+        sfolder = sfolder or (slides_root / subject)
         sfiles = SL.load_folder(sfolder, cache_dir / "slides_pdf")
         SL.assign_lectures(sfolder, sfiles, nb.lectures, nb.units)
         ctx_slides = SL.context_text(sfiles)

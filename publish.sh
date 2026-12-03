@@ -190,6 +190,7 @@ sync_slides() {  # 講義資料を Google Drive から取ってくる（任意�
     for ent in "${ENTS[@]}"; do
       subj="${ent%%=*}"; url="${ent#*=}"; subj="$(xargs <<<"$subj")"; url="$(xargs <<<"$url")"
       [[ -n "$subj" && "$url" == http* ]] || { c_warn "SLIDES_GDRIVE の書式は『科目名=URL;科目名=URL』です: $ent"; continue; }
+      [[ -f "notes/${subj}_学習ノート.xlsx" ]] || c_warn "SLIDES_GDRIVE の科目名「$subj」に一致するノート（notes/${subj}_学習ノート.xlsx）がありません。科目名はノートのファイル名の「_学習ノート」より前と同じにしてください"
       mkdir -p "$root/$subj"
       echo "講義資料を取得: $subj ← $url"
       # gdown を直接使うと、フォルダ同士のショートカット（前期⇄後期など）で一覧取得が終わらないので包んで使う
