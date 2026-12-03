@@ -9,7 +9,7 @@ const ACCESS_SALT = "med-quiz-access-v1", ACCESS_ITER = 100000;
 const S = {
   meta: null, key: null, index: null, subjects: {}, byId: {}, orig: {},
   user: "", access: "", pin: "", names: [], api: null, online: false,
-  progress: {}, dirty: new Set(), all: {}, sups: [], chats: {},
+  progress: {}, dirty: new Set(), all: {}, sups: [], qa: [], chats: {},
   settings: load(LS.set, { n: 5, kinds: {}, units: {} }),
   session: null, view: "lock",
 };
@@ -25,9 +25,63 @@ const now = () => Date.now();
 function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => (t.hidden = true), 2600); }
 const app = () => $("#app");
 const progKey = () => "mq.progress.v2:" + S.user;
-function md(s) { // 最小限のMarkdown（太字・見出し・箇条書き）
-  return esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/^#{1,4}\s*(.+)$/gm, "<b>$1</b>")
-    .replace(/^\s*[-*]\s+/gm, "・");
+function md(src) { // Markdown → HTML（見出し・太字/斜体・コード・箇条書き(入れ子)・表・引用・リンク）
+  const inline = (t) => {
+    const codes = [];
+    t = esc(t).replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return "\u0000" + (codes.length - 1) + "\u0000"; });
+    t = t.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/__(.+?)__/g, "<b>$1</b>")
+      .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?![*\w])/g, "$1<i>$2</i>").replace(/~~(.+?)~~/g, "<s>$1</s>")
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    return t.replace(/\u0000(\d+)\u0000/g, (_, i) => "<code>" + codes[i] + "</code>");
+  };
+  const list = (items) => {
+    let h = "", st = [];
+    for (const it of items) {
+      while (st.length && it.ind < st[st.length - 1].ind) h += "</li></" + st.pop().t + ">";
+      if (!st.length || it.ind > st[st.length - 1].ind) { h += "<" + it.t + ">"; st.push({ t: it.t, ind: it.ind }); }
+      else { h += "</li>"; if (st[st.length - 1].t !== it.t) { h += "</" + st.pop().t + "><" + it.t + ">"; st.push({ t: it.t, ind: it.ind }); } }
+      h += "<li>" + inline(it.text);
+    }
+    while (st.length) h += "</li></" + st.pop().t + ">";
+    return h;
+  };
+  const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  const L = String(src ?? "").replace(/\r/g, "").split("\n");
+  let out = "", i = 0, para = [];
+  const flush = () => { if (para.length) { out += "<p>" + para.map(inline).join("<br>") + "</p>"; para = []; } };
+  while (i < L.length) {
+    const l = L[i];
+    let m;
+    if (/^\s*```/.test(l)) {
+      flush(); const buf = []; i++;
+      while (i < L.length && !/^\s*```/.test(L[i])) buf.push(L[i++]);
+      i++; out += "<pre class=\"code\"><code>" + esc(buf.join("\n")) + "</code></pre>"; continue;
+    }
+    if (!l.trim()) { flush(); i++; continue; }
+    if ((m = l.match(/^\s{0,3}(#{1,6})\s+(.*)$/))) { flush(); out += `<h${m[1].length <= 2 ? 4 : 5}>${inline(m[2])}</h${m[1].length <= 2 ? 4 : 5}>`; i++; continue; }
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); out += "<hr>"; i++; continue; }
+    if (l.includes("|") && i + 1 < L.length && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(L[i + 1])) {
+      flush(); const head = cells(l); i += 2; const rows = [];
+      while (i < L.length && L[i].includes("|") && L[i].trim()) rows.push(cells(L[i++]));
+      out += `<div class="tbl"><table><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr>` +
+        rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("") + "</table></div>"; continue;
+    }
+    if (/^\s*>/.test(l)) {
+      flush(); const buf = [];
+      while (i < L.length && /^\s*>/.test(L[i])) buf.push(L[i++].replace(/^\s*>\s?/, ""));
+      out += "<blockquote>" + buf.map(inline).join("<br>") + "</blockquote>"; continue;
+    }
+    if (/^\s*([-*+・]|\d+[.)])\s+/.test(l)) {
+      flush(); const items = [];
+      while (i < L.length && (m = L[i].match(/^(\s*)([-*+・]|\d+[.)])\s+(.*)$/))) {
+        items.push({ ind: m[1].replace(/\t/g, "  ").length, t: /\d/.test(m[2]) ? "ol" : "ul", text: m[3] }); i++;
+      }
+      out += list(items); continue;
+    }
+    para.push(l.trim()); i++;
+  }
+  flush();
+  return `<div class="md">${out}</div>`;
 }
 
 // ---------------------------------------------------------------- crypto
@@ -140,7 +194,7 @@ async function connect() {
     if (st !== "ok") throw new Error("PIN が確認できません");
     localStorage.setItem("mq.pin:" + S.user, S.pin);
     S.online = true;
-    await Promise.all([pullProgress(), pullOverrides(), pullSups()]);
+    await Promise.all([pullProgress(), pullOverrides(), pullSups(), pullQa()]);
     await pushProgress(true);
   } catch (e) {
     S.online = false;
@@ -252,6 +306,7 @@ function applyOverride(o) {
   q.flags = [...new Set([...(q.flags || []).filter((f) => f !== "修正済" && (isTf || f !== "○×")), "修正済"])];
 }
 function revertLocal(qid) { if (S.orig[qid]) Object.assign(S.byId[qid], JSON.parse(JSON.stringify(S.orig[qid]))); }
+async function pullQa() { S.qa = (await call("GET", "/api/qa")).qa || []; }
 async function pullSups() { S.sups = (await call("GET", "/api/supplements")).supplements || []; }
 const supsFor = (q) => S.sups.filter((s) => s.qid === q.id);
 
@@ -349,13 +404,34 @@ function renderSubject(name) {
   </div>
   <div class="card"><b>単元ごとの進捗</b>
     <table><tr><th>単元</th><th>タイトル</th><th class="num">解答済</th><th class="num">正答率</th><th class="num">要復習</th></tr>${unitRows}</table></div>
+  ${S.online ? `<div class="card" id="qalog"></div>` : ""}
   ${subjSups.length ? `<div class="card"><b>AI補足（科目全体）</b>${subjSups.map(supHtml).join("")}</div>` : ""}`;
   const toggle = (obj, val) => { const a = obj[key] || (obj[key] = []); const i = a.indexOf(val); i < 0 ? a.push(val) : a.splice(i, 1); save(LS.set, S.settings); renderSubject(name); };
   app().querySelectorAll("[data-k]").forEach((x) => (x.onclick = () => toggle(S.settings.kinds, x.dataset.k)));
   app().querySelectorAll("[data-u]").forEach((x) => (x.onclick = () => toggle(S.settings.units, x.dataset.u)));
   $("#n").onchange = (e) => { S.settings.n = +e.target.value; save(LS.set, S.settings); };
   bindSupDelete(() => renderSubject(name));
+  if (S.online) drawQaLog(name, "");
   bindGo();
+}
+function drawQaLog(name, filter) {
+  const box = $("#qalog"); if (!box) return;
+  const all = S.qa.filter((x) => x.subject === name);
+  const f = filter.trim().toLowerCase();
+  const list = f ? all.filter((x) => (x.question + x.answer + (x.label || "")).toLowerCase().includes(f)) : all;
+  const d = (t) => new Date(t).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
+  box.innerHTML = `<b>AIに質問した履歴</b> <span class="small muted">${all.length}件（自分の分だけ。新しい順）</span>
+    ${all.length ? `<input id="qaf" placeholder="履歴を検索" value="${esc(filter)}" style="margin:8px 0">` : `<p class="small muted">まだありません。問題の解説画面や「AIに質問」から質問すると、ここに残ります。</p>`}
+    ${list.map((x) => `<details class="qa"><summary><span class="muted small">${d(x.at)}${x.label ? " ・" + esc(x.label) : ""}</span> ${esc(x.question.length > 70 ? x.question.slice(0, 70) + "…" : x.question)}</summary>
+      <div class="small muted" style="margin-top:6px">質問: ${esc(x.question)}</div><div class="pre" style="margin-top:6px">${md(x.answer)}</div>
+      <div class="row end"><button class="ghost small" data-qadel="${x.id}">削除</button></div></details>`).join("")}`;
+  const qaf = $("#qaf", box);
+  if (qaf) qaf.oninput = () => { const pos = qaf.selectionStart; drawQaLog(name, qaf.value); const n = $("#qaf"); n.focus(); n.setSelectionRange(pos, pos); };
+  box.querySelectorAll("[data-qadel]").forEach((b) => (b.onclick = async () => {
+    if (!confirm("この履歴を削除しますか？")) return;
+    try { await call("DELETE", "/api/qa?id=" + b.dataset.qadel); S.qa = S.qa.filter((x) => String(x.id) !== b.dataset.qadel); drawQaLog(name, filter); }
+    catch (e) { toast("削除できません: " + e.message); }
+  }));
 }
 
 function renderEveryone() {
@@ -642,6 +718,11 @@ function mountChat(box, subject, q) {
       }
     } catch (e) { ans.content = "（エラー: " + e.message + "）"; }
     ans.pending = false; draw();
+    if (ans.content && !ans.content.startsWith("（エラー")) { // 復習用の履歴に残す
+      call("POST", "/api/qa", { subject, qid: q ? q.id : null, label: q ? q.label : "", unit: q ? q.unit : "", question: text, answer: ans.content })
+        .then((r) => S.qa.unshift({ id: r.id, subject, qid: q ? q.id : null, label: q ? q.label : "", unit: q ? q.unit : "", question: text, answer: ans.content, at: now() }))
+        .catch(() => {});
+    }
     box.scrollIntoView({ block: "end" });
   };
   const saveSup = async (i) => {

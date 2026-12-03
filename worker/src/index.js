@@ -169,6 +169,26 @@ async function api(req, env, url) {
     return json({ ok: true });
   }
 
+  // ------------------------------------------------ AIに質問の履歴（自分の分だけ）
+  if (p === "/qa" && M === "GET") {
+    const { results } = await env.DB.prepare(
+      "SELECT id, subject, qid, label, unit, question, answer, at FROM qa_log WHERE user = ? ORDER BY at DESC LIMIT 1000").bind(user).all();
+    return json({ qa: results });
+  }
+  if (p === "/qa" && M === "POST") {
+    const q = String(body.question || "").slice(0, 4000), a = String(body.answer || "").slice(0, 30000);
+    if (!q || !a || !body.subject) throw fail(400, "内容がありません");
+    const r = await env.DB.prepare(
+      "INSERT INTO qa_log (user, subject, qid, label, unit, question, answer, at) VALUES (?,?,?,?,?,?,?,?) RETURNING id",
+    ).bind(user, String(body.subject).slice(0, 100), body.qid ? String(body.qid).slice(0, 100) : null,
+      String(body.label || "").slice(0, 200), String(body.unit || "").slice(0, 100), q, a, now()).first();
+    return json({ ok: true, id: r.id });
+  }
+  if (p === "/qa" && M === "DELETE") {
+    await env.DB.prepare("DELETE FROM qa_log WHERE id = ? AND user = ?").bind(Number(url.searchParams.get("id")), user).run();
+    return json({ ok: true });
+  }
+
   // ------------------------------------------------ AIに質問（ストリーミング）
   if (p === "/ask" && M === "POST") {
     await bump(env, user, "ask", Number(env.ASK_DAILY_LIMIT || 200));

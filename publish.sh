@@ -173,11 +173,31 @@ maybe_redeploy_worker() {  # Worker のコードが変わっていたら自動�
     && { mkdir -p .cache; echo "$h" > .cache/worker.sha; c_ok "Worker 再デプロイ完了"; } || c_warn "Worker の再デプロイに失敗しました（cd worker && npx wrangler deploy）"
 }
 
-sync_slides() {  # 講義資料を Google Drive などから取ってくる（rclone、任意）
+sync_slides() {  # 講義資料を Google Drive から取ってくる（任意）
+  local root="${SLIDES_DIR:-slides}"
+  # (1) 共有リンク: SLIDES_GDRIVE='成長と発達=https://drive.google.com/drive/folders/xxxx;消化器=https://drive.google.com/file/d/yyyy/view'
+  #     リンクは「リンクを知っている全員が閲覧可」にしたフォルダまたはファイル。
+  if [[ -n "${SLIDES_GDRIVE:-}" ]]; then
+    ensure_venv
+    local ent subj url
+    IFS=';' read -ra ENTS <<<"$SLIDES_GDRIVE"
+    for ent in "${ENTS[@]}"; do
+      subj="${ent%%=*}"; url="${ent#*=}"; subj="$(xargs <<<"$subj")"; url="$(xargs <<<"$url")"
+      [[ -n "$subj" && "$url" == http* ]] || { c_warn "SLIDES_GDRIVE の書式は『科目名=URL;科目名=URL』です: $ent"; continue; }
+      mkdir -p "$root/$subj"
+      echo "講義資料を取得: $subj ← $url"
+      if [[ "$url" == */folders/* ]]; then
+        .venv/bin/gdown --folder --remaining-ok "$url" -O "$root/$subj" || c_warn "取得に失敗: $subj（共有設定が『リンクを知っている全員』か、ファイルが50件以内か確認）"
+      else
+        (cd "$root/$subj" && "$ROOT/.venv/bin/gdown" --fuzzy "$url") || c_warn "取得に失敗: $subj（共有設定を確認）"
+      fi
+    done
+  fi
+  # (2) 非公開のまま使う場合: rclone（SLIDES_RCLONE='gdrive:フォルダ'。中は 科目名/ に分けておく）
   [[ -n "${SLIDES_RCLONE:-}" ]] || return 0
   command -v rclone >/dev/null || { c_warn "SLIDES_RCLONE が設定されていますが rclone がありません（sudo apt install rclone）"; return 0; }
-  echo "講義資料を同期: $SLIDES_RCLONE → ${SLIDES_DIR:-slides}"
-  rclone copy "$SLIDES_RCLONE" "${SLIDES_DIR:-slides}" --include "*.{pdf,PDF,pptx,txt,md}" || c_warn "講義資料の同期に失敗しました"
+  echo "講義資料を同期: $SLIDES_RCLONE → $root"
+  rclone copy "$SLIDES_RCLONE" "$root" --include "*.{pdf,PDF,pptx,txt,md}" || c_warn "講義資料の同期に失敗しました"
 }
 
 # ---------------------------------------------------------------- ダウンロードからの取り込み

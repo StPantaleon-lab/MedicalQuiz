@@ -101,3 +101,22 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .sup { border-left: 3px solid var(--accent); padding: 4px 10px; margin: 8px 0; }
 .sups { margin-top: 10px; }
 #app input:not([type=checkbox]) { width: 100%; }
+
+/* Markdown 表示 */
+.md { white-space: normal; line-height: 1.7; }
+.md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
+.md p { margin: .5em 0; }
+.md h4, .md h5 { margin: .9em 0 .3em; font-size: 1.02em; }
+.md h4 { border-bottom: 1px solid var(--line, #ddd); padding-bottom: 2px; }
+.md ul, .md ol { margin: .4em 0; padding-left: 1.4em; }
+.md li { margin: .15em 0; }
+.md code { background: rgba(127,127,127,.15); padding: 1px 5px; border-radius: 4px; font-size: .92em; }
+.md pre.code { background: rgba(127,127,127,.13); padding: 10px 12px; border-radius: 8px; overflow-x: auto; white-space: pre; }
+.md pre.code code { background: none; padding: 0; }
+.md blockquote { margin: .5em 0; padding: 2px 12px; border-left: 3px solid var(--accent, #4a7); color: inherit; opacity: .9; }
+.md hr { border: 0; border-top: 1px solid rgba(127,127,127,.35); margin: .8em 0; }
+.md .tbl { overflow-x: auto; margin: .5em 0; }
+.md table { border-collapse: collapse; } .md th, .md td { border: 1px solid rgba(127,127,127,.4); padding: 4px 8px; vertical-align: top; }
+.md th { background: rgba(127,127,127,.12); }
+details.qa { border-top: 1px solid rgba(127,127,127,.25); padding: 8px 0; }
+details.qa summary { cursor: pointer; }

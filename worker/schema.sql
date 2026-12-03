@@ -55,3 +55,16 @@ CREATE TABLE IF NOT EXISTS users (          -- ユーザー名ごとの PIN（�
   locked_until INTEGER NOT NULL DEFAULT 0,
   at           INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS qa_log (         -- AIに質問した履歴（ユーザーごと・復習用）
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  user     TEXT NOT NULL,
+  subject  TEXT NOT NULL,
+  qid      TEXT,
+  label    TEXT,
+  unit     TEXT,
+  question TEXT NOT NULL,
+  answer   TEXT NOT NULL,
+  at       INTEGER
+);
+CREATE INDEX IF NOT EXISTS qa_log_user ON qa_log (user, subject, at);
