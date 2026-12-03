@@ -1,0 +1,303 @@
+// 医学クイズ API（Cloudflare Worker + D1 + KV）
+//  - 進捗の同期（ユーザー名ごと。全員の進捗は互いに見られる）
+//  - 「形式の不備」報告 → DeepSeek でその場で修正版を作る／手修正
+//  - AIへの質問（科目の学習ノート全文を固定の前置きにしてキャッシュを効かせる）
+//  - AI補足の保存
+// 認証: サイトのパスワードから作ったトークン（X-Access）。管理用は Bearer ADMIN_TOKEN。
+
+const JSON_H = { "content-type": "application/json; charset=utf-8" };
+const now = () => Date.now();
+const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10); // JST
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const cors = corsHeaders(req, env);
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    try {
+      let res;
+      if (url.pathname.startsWith("/admin/")) res = await admin(req, env, url);
+      else if (url.pathname.startsWith("/api/")) res = await api(req, env, url);
+      else res = json({ ok: true, name: "med-quiz-api" });
+      for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
+      return res;
+    } catch (e) {
+      const status = e.status || 500;
+      return new Response(JSON.stringify({ error: e.message || String(e) }), { status, headers: { ...JSON_H, ...cors } });
+    }
+  },
+};
+
+function corsHeaders(req, env) {
+  const origin = req.headers.get("origin") || "";
+  const allowed = (env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const ok = allowed.includes(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  return ok ? {
+    "access-control-allow-origin": origin,
+    "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
+    "access-control-allow-headers": "content-type,x-access,x-user,authorization",
+    "access-control-max-age": "86400",
+    vary: "origin",
+  } : {};
+}
+
+const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: JSON_H });
+const fail = (status, message) => Object.assign(new Error(message), { status });
+
+async function sha256hex(s) {
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+async function auth(req, env) {
+  const tok = req.headers.get("x-access") || "";
+  const want = await env.KV.get("cfg:access_hash");
+  if (!want || !tok || (await sha256hex(tok)) !== want) throw fail(401, "パスワードが違うか、まだ publish されていません");
+  const user = decodeURIComponent(req.headers.get("x-user") || "").trim();
+  if (!user || user.length > 32 || /[\u0000-\u001f]/.test(user)) throw fail(400, "ユーザー名が不正です");
+  return user;
+}
+
+// ====================================================================== API
+async function api(req, env, url) {
+  const user = await auth(req, env);
+  const p = url.pathname.slice(4); // "/api" を除く
+  const M = req.method;
+  const body = M === "POST" || M === "PUT" ? await req.json().catch(() => ({})) : {};
+
+  if (p === "/ping") return json({ ok: true, user });
+
+  // ------------------------------------------------ 進捗
+  if (p === "/progress" && M === "GET") {
+    const since = Number(url.searchParams.get("since") || 0);
+    const { results } = await env.DB.prepare("SELECT user, qid, rec FROM progress WHERE last > ?").bind(since).all();
+    const users = {};
+    for (const r of results) (users[r.user] ||= {})[r.qid] = JSON.parse(r.rec);
+    return json({ users, at: now() });
+  }
+  if (p === "/progress" && M === "POST") {
+    const recs = body.records || {};
+    const stmts = [];
+    for (const [qid, rec] of Object.entries(recs).slice(0, 2000)) {
+      if (!rec || typeof rec !== "object") continue;
+      const n = Number(rec.n) || 0, last = Number(rec.last) || 0;
+      stmts.push(env.DB.prepare(
+        `INSERT INTO progress (user, qid, rec, n, last) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(user, qid) DO UPDATE SET rec = excluded.rec, n = excluded.n, last = excluded.last
+         WHERE excluded.n > progress.n OR (excluded.n = progress.n AND excluded.last > progress.last)`,
+      ).bind(user, qid, JSON.stringify(rec), n, last));
+    }
+    for (let i = 0; i < stmts.length; i += 100) await env.DB.batch(stmts.slice(i, i + 100));
+    return json({ ok: true, n: stmts.length });
+  }
+
+  // ------------------------------------------------ 修正版
+  if (p === "/overrides" && M === "GET") {
+    const { results } = await env.DB.prepare("SELECT qid, data, kind, raw_hash, by, at FROM overrides").all();
+    return json({ overrides: results.map((r) => ({ ...r, data: JSON.parse(r.data) })) });
+  }
+  if (p === "/override" && M === "POST") {
+    const err = checkQuestion(body.data);
+    if (err) throw fail(400, err);
+    await putOverride(env, body.qid, body.data, "manual", body.raw_hash, user);
+    return json({ ok: true });
+  }
+  if (p === "/override" && M === "DELETE") {
+    await env.DB.prepare("DELETE FROM overrides WHERE qid = ?").bind(url.searchParams.get("qid")).run();
+    return json({ ok: true });
+  }
+
+  // ------------------------------------------------ 不備報告（＋AIでその場で修正）
+  if (p === "/report" && M === "POST") {
+    await bump(env, user, "report", 100);
+    const q = body.question || {};
+    await env.DB.prepare("INSERT INTO reports (qid, subject, label, comment, raw_hash, by, at) VALUES (?,?,?,?,?,?,?)")
+      .bind(body.qid, body.subject || "", q.label || "", body.comment || "", body.raw_hash || "", user, now()).run();
+    if (!body.ai) return json({ ok: true });
+    const fixed = await aiFix(env, q, body.raw || {}, body.comment || "");
+    if (!fixed.ok) return json({ ok: true, fixed: null, reason: fixed.reason });
+    await putOverride(env, body.qid, fixed.data, "ai", body.raw_hash, user);
+    return json({ ok: true, fixed: fixed.data });
+  }
+  if (p === "/reports" && M === "GET") {
+    const { results } = await env.DB.prepare("SELECT * FROM reports ORDER BY at DESC LIMIT 300").all();
+    return json({ reports: results });
+  }
+
+  // ------------------------------------------------ AI補足
+  if (p === "/supplements" && M === "GET") {
+    const { results } = await env.DB.prepare("SELECT * FROM supplements WHERE merged = 0 ORDER BY at").all();
+    return json({ supplements: results });
+  }
+  if (p === "/supplement" && M === "POST") {
+    if (!body.body || !body.subject) throw fail(400, "内容が空です");
+    const r = await env.DB.prepare("INSERT INTO supplements (subject, qid, unit, title, body, by, at) VALUES (?,?,?,?,?,?,?)")
+      .bind(body.subject, body.qid || null, body.unit || "", (body.title || "").slice(0, 300), body.body.slice(0, 20000), user, now()).run();
+    return json({ ok: true, id: r.meta.last_row_id });
+  }
+  if (p === "/supplement" && M === "DELETE") {
+    await env.DB.prepare("DELETE FROM supplements WHERE id = ?").bind(Number(url.searchParams.get("id"))).run();
+    return json({ ok: true });
+  }
+
+  // ------------------------------------------------ AIに質問（ストリーミング）
+  if (p === "/ask" && M === "POST") {
+    await bump(env, user, "ask", Number(env.ASK_DAILY_LIMIT || 200));
+    return ask(env, body);
+  }
+  throw fail(404, "not found");
+}
+
+async function bump(env, user, kind, limit) {
+  const day = today() + ":" + kind;
+  const r = await env.DB.prepare(
+    "INSERT INTO ask_count (user, day, n) VALUES (?, ?, 1) ON CONFLICT(user, day) DO UPDATE SET n = n + 1 RETURNING n",
+  ).bind(user, day).first();
+  if (r && r.n > limit) throw fail(429, `今日の上限（${limit}回）に達しました`);
+}
+
+async function putOverride(env, qid, data, kind, rawHash, user) {
+  if (!qid) throw fail(400, "qid がありません");
+  await env.DB.prepare(
+    `INSERT INTO overrides (qid, data, kind, raw_hash, by, at) VALUES (?,?,?,?,?,?)
+     ON CONFLICT(qid) DO UPDATE SET data = excluded.data, kind = excluded.kind, raw_hash = excluded.raw_hash, by = excluded.by, at = excluded.at`,
+  ).bind(qid, JSON.stringify(data), kind, rawHash || "", user, now()).run();
+}
+
+function checkQuestion(d) {
+  if (!d || typeof d !== "object") return "データがありません";
+  if (!d.stem || String(d.stem).length < 2) return "問題文が空です";
+  if (d.kind === "written") return null;
+  const opts = d.options || [];
+  if (opts.length < 2) return "選択肢が2つ未満です";
+  const ids = opts.map((o) => String(o.id));
+  if (new Set(ids).size !== ids.length) return "選択肢の記号が重複しています";
+  if (opts.some((o) => !String(o.text || "").trim())) return "空の選択肢があります";
+  const ans = (d.answer || []).map(String);
+  if (!ans.length || !ans.every((a) => ids.includes(a))) return "正解が選択肢にありません";
+  return null;
+}
+
+// ====================================================================== DeepSeek
+async function deepseek(env, messages, { stream = false, json: asJson = false, max_tokens = 2000 } = {}) {
+  const r = await fetch(env.DEEPSEEK_API_URL || "https://api.deepseek.com/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${env.DEEPSEEK_API_KEY}` },
+    body: JSON.stringify({
+      model: env.DEEPSEEK_MODEL || "deepseek-v4-flash", messages, stream, max_tokens, temperature: asJson ? 0.1 : 0.4,
+      ...(asJson ? { response_format: { type: "json_object" } } : {}),
+    }),
+  });
+  if (!r.ok) throw fail(502, `DeepSeek: ${r.status} ${(await r.text()).slice(0, 200)}`);
+  return r;
+}
+
+const FIX_SYSTEM = `あなたは医学試験問題データの整形係です。表示が崩れている1問を、元のExcelセルの内容から正しく作り直します。
+規則:
+- 医学的内容は変えない。分割・並べ替え・表記の統一だけを行う。
+- セルが次の行に「続き」として分かれていたり、前の問題の一部が混ざっていたりする場合は、本来の1問として組み立て直す。
+- 「正しいものを2つ選べ」などは answer に複数入れる。○×の文なら options は [{"id":"○","text":"正しい"},{"id":"×","text":"誤り"}]。
+- answer は options の id の配列。元の解答から決められなければ ok=false（推測しない）。
+- 各選択肢の expl は元の解説から移す。元にない場合だけ60字以内で補い、文頭に「（AI補足）」と付ける。
+- 選択肢のない記述問題は kind="written"、options=[]、explanation の先頭に「【解答】…」を置く。
+- 利用者のコメント（どこがおかしいか）を優先して直す。
+出力は {"ok":true,"kind":"past","stem":"","options":[{"id":"a","text":"","expl":""}],"answer":["a"],"explanation":"","hint":""} または {"ok":false,"reason":""} のJSONのみ。`;
+
+async function aiFix(env, q, raw, comment) {
+  const user = JSON.stringify({ 利用者のコメント: comment, 現在の表示: {
+    stem: q.stem, options: q.options, answer: q.answer, explanation: q.explanation, kind: q.kind }, 元のセル: raw });
+  const r = await deepseek(env, [{ role: "system", content: FIX_SYSTEM }, { role: "user", content: user }], { json: true, max_tokens: 4000 });
+  let d;
+  try { d = JSON.parse((await r.json()).choices[0].message.content); } catch { return { ok: false, reason: "AIの応答を読めませんでした" }; }
+  if (!d.ok) return { ok: false, reason: d.reason || "AIが修正できませんでした" };
+  const data = {
+    kind: d.kind === "written" ? "written" : (q.kind === "written" ? "past" : q.kind || "past"),
+    stem: String(d.stem || ""), options: (d.options || []).map((o) => ({ id: String(o.id), text: String(o.text || ""), expl: String(o.expl || "") })),
+    answer: (d.answer || []).map(String), explanation: String(d.explanation || ""), hint: String(d.hint || q.hint || ""),
+  };
+  const err = checkQuestion(data);
+  return err ? { ok: false, reason: "AIの修正版が不完全でした（" + err + "）" } : { ok: true, data };
+}
+
+const ASK_SYSTEM = `あなたは医学部生の試験勉強を手伝うチューターです。
+- 最初に渡す「学習ノート」（と講義資料）を第一の根拠にして答える。ノートと一般的な医学知識が食い違うときは、その旨をはっきり書く。
+- 回答の末尾に、根拠を【ノート】（シート名や問題の出典）と【一般知識】に分けて短く示す。ノートにない内容は【一般知識】とし、確信が持てなければそう書く。
+- 日本語で、簡潔に。箇条書きや表を使ってよい（Markdown）。`;
+
+async function ask(env, body) {
+  const subject = String(body.subject || "");
+  const ctx = (await env.KV.get("ctx:" + subject)) || "";
+  const msgs = [{ role: "system", content: ASK_SYSTEM }];
+  if (ctx) {
+    // ここまでは科目ごとに毎回同じ → DeepSeek のキャッシュが効く
+    msgs.push({ role: "user", content: `以下は科目「${subject}」の学習ノートです。以降の質問はこれを前提にしてください。\n\n${ctx}` });
+    msgs.push({ role: "assistant", content: "学習ノートを確認しました。質問をどうぞ。" });
+  }
+  const hist = Array.isArray(body.messages) ? body.messages.slice(-12) : [];
+  const q = body.question;
+  hist.forEach((m, i) => {
+    let content = String(m.content || "").slice(0, 8000);
+    if (i === 0 && q && m.role === "user") {
+      content = `【いま解いている問題】\n${JSON.stringify({ 出典: q.label, 問題: q.stem, 選択肢: q.options, 正解: q.answer, 解説: q.explanation }, null, 0)}\n\n【質問】\n${content}`;
+    }
+    msgs.push({ role: m.role === "assistant" ? "assistant" : "user", content });
+  });
+  const r = await deepseek(env, msgs, { stream: true, max_tokens: 2500 });
+  // DeepSeek の SSE を、本文だけのテキストストリームに変換
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  let buf = "";
+  const ts = new TransformStream({
+    transform(chunk, ctl) {
+      buf += dec.decode(chunk, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t.startsWith("data:")) continue;
+        const d = t.slice(5).trim();
+        if (d === "[DONE]") continue;
+        try { const c = JSON.parse(d).choices?.[0]?.delta?.content; if (c) ctl.enqueue(enc.encode(c)); } catch {}
+      }
+    },
+  });
+  return new Response(r.body.pipeThrough(ts), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+}
+
+// ====================================================================== 管理（publish.sh から）
+async function admin(req, env, url) {
+  const tok = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+  if (!env.ADMIN_TOKEN || tok !== env.ADMIN_TOKEN) throw fail(401, "admin token が違います");
+  const p = url.pathname.slice(6), M = req.method;
+  if (p === "/config" && M === "PUT") {
+    const b = await req.json();
+    if (b.access_hash) await env.KV.put("cfg:access_hash", b.access_hash);
+    return json({ ok: true });
+  }
+  if (p.startsWith("/context/") && M === "PUT") {
+    const subject = decodeURIComponent(p.slice(9));
+    await env.KV.put("ctx:" + subject, await req.text());
+    return json({ ok: true });
+  }
+  if (p === "/export" && M === "GET") {
+    const ov = await env.DB.prepare("SELECT * FROM overrides").all();
+    const rp = await env.DB.prepare("SELECT * FROM reports ORDER BY at").all();
+    const sp = await env.DB.prepare("SELECT * FROM supplements ORDER BY at").all();
+    const fmt = (t) => new Date(t + 9 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
+    return json({
+      overrides: ov.results.map((r) => ({ ...r, data: JSON.parse(r.data) })),
+      reports: rp.results,
+      supplements: sp.results.map((r) => ({ ...r, at_text: fmt(r.at) })),
+    });
+  }
+  if (p === "/supplements/merged" && M === "POST") {
+    const { ids = [] } = await req.json();
+    for (const id of ids) await env.DB.prepare("UPDATE supplements SET merged = 1 WHERE id = ?").bind(Number(id)).run();
+    return json({ ok: true });
+  }
+  if (p === "/reports/close" && M === "POST") {
+    const { ids = [] } = await req.json();
+    for (const id of ids) await env.DB.prepare("UPDATE reports SET status = 'closed' WHERE id = ?").bind(Number(id)).run();
+    return json({ ok: true });
+  }
+  throw fail(404, "not found");
+}

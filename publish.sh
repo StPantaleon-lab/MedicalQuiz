@@ -7,6 +7,7 @@
 #
 # オプション:
 #   --init      初回セットアップ（.env 作成・GitHub リポジトリ作成・Pages 有効化）
+#   --init-worker  Cloudflare Worker（同期・不備報告・AI質問）を作成してデプロイ
 #   --no-ai     DeepSeek を呼ばない（キャッシュ済みの補修結果は使う）
 #   -n, --no-push  ビルドだけして push しない
 #   --preview   ビルド後にローカルでサイトを開く（http://localhost:8000）
@@ -27,17 +28,18 @@ load_env() {
 }
 
 # ---------------------------------------------------------------- 引数
-INIT=0 NOAI=0 NOPUSH=0 PREVIEW=0 NOWAIT=0
+INIT=0 INITW=0 NOAI=0 NOPUSH=0 PREVIEW=0 NOWAIT=0
 REMOVE=() ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --init) INIT=1 ;;
+    --init-worker) INITW=1 ;;
     --no-ai) NOAI=1 ;;
     -n|--no-push) NOPUSH=1 ;;
     --preview) PREVIEW=1; NOPUSH=1 ;;
     --no-wait) NOWAIT=1 ;;
     --remove) shift; REMOVE+=("${1:?--remove には科目名が必要です}") ;;
-    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) ARGS+=("$1") ;;
   esac
   shift
@@ -105,6 +107,77 @@ enable_pages() {
   fi
 }
 
+# ---------------------------------------------------------------- Cloudflare Worker
+WRANGLER=(npx -y wrangler@4)
+set_env() {  # .env の KEY を書き換え（なければ追加）
+  python3 - "$1" "$2" <<'PY'
+import sys, re, pathlib
+k, v = sys.argv[1], sys.argv[2]
+p = pathlib.Path(".env"); s = p.read_text() if p.exists() else ""
+line = f"{k}='" + v.replace("'", "'\\''") + "'"
+s = re.sub(rf"(?m)^#?\s*{k}=.*$", lambda m: line, s) if re.search(rf"(?m)^#?\s*{k}=", s) else s.rstrip("\n") + "\n" + line + "\n"
+p.write_text(s)
+PY
+}
+
+init_worker() {
+  command -v npx >/dev/null || die "Node.js（npx）が必要です: sudo apt install nodejs npm"
+  load_env
+  cd worker
+  "${WRANGLER[@]}" whoami >/dev/null 2>&1 || "${WRANGLER[@]}" login
+  local name="${WORKER_NAME:-med-quiz-api}"
+  if [[ ! -f wrangler.toml ]]; then
+    echo "D1 データベースを作成…"
+    local d1; d1="$("${WRANGLER[@]}" d1 create "$name" 2>&1 || true)"
+    local d1id; d1id="$(grep -oE 'database_id"?[[:space:]]*[=:][[:space:]]*"[0-9a-f-]{36}"' <<<"$d1" | grep -oE '[0-9a-f-]{36}' | head -1)"
+    if [[ -z "$d1id" ]]; then  # 既にある場合
+      d1id="$("${WRANGLER[@]}" d1 list --json 2>/dev/null | python3 -c "import sys,json;print(next((d['uuid'] for d in json.load(sys.stdin) if d['name']=='$name'),''))")"
+    fi
+    [[ -n "$d1id" ]] || die "D1 の作成に失敗しました: $d1"
+    echo "KV を作成…"
+    local kv; kv="$("${WRANGLER[@]}" kv namespace create "${name}-kv" 2>&1 || true)"
+    local kvid; kvid="$(grep -oE 'id"?[[:space:]]*[=:][[:space:]]*"[0-9a-f]{32}"' <<<"$kv" | grep -oE '[0-9a-f]{32}' | head -1)"
+    if [[ -z "$kvid" ]]; then
+      kvid="$("${WRANGLER[@]}" kv namespace list 2>/dev/null | python3 -c "import sys,json;print(next((d['id'] for d in json.load(sys.stdin) if d['title'].endswith('${name}-kv')),''))")"
+    fi
+    [[ -n "$kvid" ]] || die "KV の作成に失敗しました: $kv"
+    local owner="${GITHUB_REPO%%/*}"
+    sed -e "s/__NAME__/$name/g" -e "s#__ORIGINS__#https://${owner,,}.github.io#" -e "s/__MODEL__/${DEEPSEEK_MODEL:-deepseek-v4-flash}/" \
+        -e "s/__D1_ID__/$d1id/" -e "s/__KV_ID__/$kvid/" wrangler.toml.tmpl > wrangler.toml
+  fi
+  "${WRANGLER[@]}" d1 execute "$name" --remote --file=schema.sql -y >/dev/null
+  [[ -n "${DEEPSEEK_API_KEY:-}" ]] && printf '%s' "$DEEPSEEK_API_KEY" | "${WRANGLER[@]}" secret put DEEPSEEK_API_KEY >/dev/null
+  local admin="${WORKER_ADMIN_TOKEN:-}"
+  if [[ -z "$admin" ]]; then admin="$(python3 -c 'import secrets;print(secrets.token_urlsafe(32))')"; fi
+  printf '%s' "$admin" | "${WRANGLER[@]}" secret put ADMIN_TOKEN >/dev/null
+  local out; out="$("${WRANGLER[@]}" deploy 2>&1)" || die "デプロイに失敗しました: $out"
+  local url; url="$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' <<<"$out" | head -1)"
+  cd "$ROOT"
+  [[ -n "$url" ]] || die "Worker の URL を取得できませんでした: $out"
+  set_env WORKER_URL "$url"; set_env WORKER_ADMIN_TOKEN "$admin"
+  [[ -n "${NOTE_OWNER:-}" ]] || { read -rp "xlsx の演習記録を引き継ぐユーザー名（あなたがサイトで使う名前）: " own; set_env NOTE_OWNER "$own"; }
+  worker_hash > .cache/worker.sha 2>/dev/null || { mkdir -p .cache; worker_hash > .cache/worker.sha; }
+  c_ok "Worker をデプロイしました: $url"
+}
+
+worker_hash() { cat worker/src/*.js worker/schema.sql 2>/dev/null | sha1sum | cut -c1-12; }
+
+maybe_redeploy_worker() {  # Worker のコードが変わっていたら自動で再デプロイ
+  [[ -f worker/wrangler.toml && -n "${WORKER_URL:-}" ]] || return 0
+  local h; h="$(worker_hash)"
+  [[ -f .cache/worker.sha && "$(cat .cache/worker.sha)" == "$h" ]] && return 0
+  echo "Worker のコードが更新されているので再デプロイします…"
+  (cd worker && "${WRANGLER[@]}" d1 execute "${WORKER_NAME:-med-quiz-api}" --remote --file=schema.sql -y >/dev/null && "${WRANGLER[@]}" deploy >/dev/null) \
+    && { mkdir -p .cache; echo "$h" > .cache/worker.sha; c_ok "Worker 再デプロイ完了"; } || c_warn "Worker の再デプロイに失敗しました（cd worker && npx wrangler deploy）"
+}
+
+sync_slides() {  # 講義資料を Google Drive などから取ってくる（rclone、任意）
+  [[ -n "${SLIDES_RCLONE:-}" ]] || return 0
+  command -v rclone >/dev/null || { c_warn "SLIDES_RCLONE が設定されていますが rclone がありません（sudo apt install rclone）"; return 0; }
+  echo "講義資料を同期: $SLIDES_RCLONE → ${SLIDES_DIR:-slides}"
+  rclone copy "$SLIDES_RCLONE" "${SLIDES_DIR:-slides}" --include "*.{pdf,PDF,pptx,txt,md}" || c_warn "講義資料の同期に失敗しました"
+}
+
 # ---------------------------------------------------------------- ダウンロードからの取り込み
 find_download_dir() {
   local cands=("${DOWNLOAD_DIR:-}" "$HOME/Downloads" "$HOME/Download" "$HOME/ダウンロード")
@@ -129,6 +202,7 @@ resolve_file() {
 # ================================================================= 本体
 load_env
 [[ $INIT -eq 1 ]] && do_init
+[[ $INITW -eq 1 ]] && { ensure_venv; init_worker; }
 load_env
 [[ -n "${QUIZ_PASSWORD:-}" ]] || die ".env がありません。まず ./publish.sh --init を実行してください"
 mkdir -p notes
@@ -152,6 +226,8 @@ for r in "${REMOVE[@]}"; do
 done
 
 ensure_venv
+maybe_redeploy_worker
+sync_slides
 BUILD_ARGS=()
 [[ $NOAI -eq 1 ]] && BUILD_ARGS+=(--no-ai)
 echo "ビルド中…"

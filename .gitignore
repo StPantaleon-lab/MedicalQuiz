@@ -5,3 +5,9 @@ notes/
 .venv/
 __pycache__/
 *.pyc
+notes_extra/
+slides/
+worker/wrangler.toml
+worker/.dev.vars
+worker/.wrangler/
+node_modules/

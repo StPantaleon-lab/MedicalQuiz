@@ -15,7 +15,7 @@ from pathlib import Path
 from notebook import Option, Question, validate, is_fatal, sha
 
 API_URL = os.environ.get("DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions")
-MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
+MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-flash")
 
 
 class AI:

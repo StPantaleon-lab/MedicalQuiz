@@ -88,3 +88,16 @@ kbd { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; paddin
 .opt:disabled { opacity: 1; cursor: default; }
 button.primary kbd { color: rgba(255,255,255,.8); border-color: rgba(255,255,255,.5); }
 @media (hover: none) { kbd { display: none; } }
+textarea { font: inherit; width: 100%; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+dialog { border: none; border-radius: var(--radius); padding: 0; width: min(640px, 94vw); background: var(--card); color: var(--ink); }
+dialog::backdrop { background: rgba(0,0,0,.4); }
+.dlg { padding: 18px; } .dlg h3 { margin: 0 0 4px; }
+.opt.tf { justify-content: center; } .opt.tf .lab { font-size: 22px; color: var(--ink); min-width: 0; }
+.opt.tf .optbody { flex: 0 1 auto; }
+.opts:has(.tf) { flex-direction: row; } .opts:has(.tf) .opt { flex: 1; flex-direction: column; align-items: center; }
+.chat .msg { margin: 0 0 12px; padding: 10px 12px; border-radius: 10px; }
+.chat .msg.user { background: var(--accent-weak); margin-left: 15%; }
+.chat .msg.assistant { background: var(--bg); margin-right: 5%; }
+.sup { border-left: 3px solid var(--accent); padding: 4px 10px; margin: 8px 0; }
+.sups { margin-top: 10px; }
+#app input:not([type=checkbox]) { width: 100%; }

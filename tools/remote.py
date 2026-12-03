@@ -1,0 +1,168 @@
+"""Cloudflare Worker とのやりとり（publish 時）と、AI質問用の文脈テキストの作成。
+
+- export(): サイトで付いた「形式の不備」報告・修正版・AI補足を取ってくる
+- push_context(): 科目ごとの学習ノート全文（＋講義スライドの文字）を Worker に置く
+- push_access(): サイトのパスワードから作ったアクセス用ハッシュを Worker に登録
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import openpyxl
+
+ACCESS_SALT = b"med-quiz-access-v1"
+ACCESS_ITER = 100_000
+
+
+def access_token(password: str) -> str:
+    """ブラウザ側（app.js）と同じ計算。Worker にはこの SHA-256 だけを置く。"""
+    return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), ACCESS_SALT, ACCESS_ITER).hex()
+
+
+class Remote:
+    def __init__(self, url: str, admin_token: str):
+        self.url = (url or "").rstrip("/")
+        self.token = admin_token or ""
+        self.enabled = bool(self.url and self.token)
+
+    def _req(self, method, path, body=None, ctype="application/json", timeout=60):
+        data = None
+        if body is not None:
+            data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(self.url + path, data=data, method=method, headers={
+            "Authorization": f"Bearer {self.token}", "Content-Type": ctype})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            txt = r.read().decode("utf-8")
+            return json.loads(txt) if txt else {}
+
+    def export(self) -> dict:
+        if not self.enabled:
+            return {}
+        try:
+            return self._req("GET", "/admin/export")
+        except Exception as e:  # noqa: BLE001
+            print(f"※ Worker から報告・補足を取得できませんでした: {e}")
+            return {}
+
+    def push_access(self, password: str):
+        if self.enabled:
+            h = hashlib.sha256(access_token(password).encode()).hexdigest()
+            self._req("PUT", "/admin/config", {"access_hash": h})
+
+    def push_context(self, subject: str, text: str):
+        if self.enabled:
+            self._req("PUT", "/admin/context/" + urllib.request.quote(subject), text.encode("utf-8"),
+                      ctype="text/plain; charset=utf-8", timeout=120)
+
+    def mark_merged(self, ids):
+        if self.enabled and ids:
+            self._req("POST", "/admin/supplements/merged", {"ids": list(ids)})
+
+
+# ---------------------------------------------------------------------------
+# 文脈テキスト
+# ---------------------------------------------------------------------------
+def _cell(v) -> str:
+    if v is None:
+        return ""
+    return str(v).replace("\r", "").strip()
+
+
+def notebook_text(path: Path) -> str:
+    """xlsx の全シートを、AI が読める素朴なテキストにする（シート名＋行ごとに「見出し: 値」）。"""
+    wb = openpyxl.load_workbook(path, data_only=True)
+    out = []
+    for ws in wb.worksheets:
+        rows = [[_cell(c) for c in r] for r in ws.iter_rows(values_only=True)]
+        rows = [r for r in rows if any(r)]
+        if not rows:
+            continue
+        # 見出し行＝埋まっているセルが最も多い先頭5行のうちの1行
+        hi = max(range(min(5, len(rows))), key=lambda i: sum(1 for x in rows[i] if x))
+        head = rows[hi]
+        out.append(f"\n## シート「{ws.title}」")
+        for r in rows[:hi]:
+            out.append(" ".join(x for x in r if x))
+        for r in rows[hi + 1:]:
+            cells = [f"{head[j] or f'列{j + 1}'}: {x}" for j, x in enumerate(r) if x and j < len(head)]
+            cells += [x for j, x in enumerate(r) if x and j >= len(head)]
+            out.append("- " + " ｜ ".join(cells))
+    return "\n".join(out)
+
+
+def slides_text(folder: Path) -> str:
+    """講義スライドなどの元ファイル（pdf / txt / md / pptx）から文字を取り出す。"""
+    if not folder.is_dir():
+        return ""
+    parts = []
+    for p in sorted(folder.rglob("*")):
+        if not p.is_file():
+            continue
+        t = ""
+        ext = p.suffix.lower()
+        try:
+            if ext == ".pdf" and shutil.which("pdftotext"):
+                t = subprocess.run(["pdftotext", "-layout", str(p), "-"], capture_output=True, text=True, timeout=120).stdout
+            elif ext == ".pdf":
+                try:
+                    import fitz  # type: ignore
+                    t = "\n".join(pg.get_text() for pg in fitz.open(p))
+                except ImportError:
+                    print(f"  ※ {p.name}: pdftotext も PyMuPDF もないため読めません（sudo apt install poppler-utils）")
+            elif ext in (".txt", ".md"):
+                t = p.read_text("utf-8", errors="ignore")
+            elif ext == ".pptx":
+                try:
+                    from pptx import Presentation  # type: ignore
+                    t = "\n".join(sh.text_frame.text for sl in Presentation(p).slides
+                                  for sh in sl.shapes if sh.has_text_frame)
+                except ImportError:
+                    print(f"  ※ {p.name}: python-pptx がないため読めません")
+        except Exception as e:  # noqa: BLE001
+            print(f"  ※ {p.name}: 読み取り失敗 {e}")
+        t = re.sub(r"[ \t]+", " ", t)
+        t = re.sub(r"\n{3,}", "\n\n", t).strip()
+        if t:
+            parts.append(f"\n## 講義資料「{p.relative_to(folder)}」\n{t}")
+    return "\n".join(parts)
+
+
+def norm_for_match(s: str) -> str:
+    return re.sub(r"[\s、。，,．.・：:（）()「」『』【】\-ー―]", "", s or "")
+
+
+# ---------------------------------------------------------------------------
+# AI補足の書き出し（本体とは別ファイル）
+# ---------------------------------------------------------------------------
+def write_supplements(path: Path, subject: str, sups: list, merged: set):
+    from openpyxl.styles import Alignment, Font, PatternFill, Border, Side
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "AI補足"
+    head = ["ID", "単元", "対象の問題", "質問", "補足内容", "作成者", "日時", "状態"]
+    ws.append(head)
+    for s in sups:
+        ws.append([s["id"], s.get("unit", ""), s.get("label", "") or s.get("qid", ""), s.get("title", ""),
+                   s.get("body", ""), s.get("by", ""), s.get("at_text", ""),
+                   "本体に取り込み済" if s["id"] in merged else "未取り込み"])
+    thin = Side(style="thin", color="BFBFBF")
+    for row in ws.iter_rows():
+        for c in row:
+            c.font = Font(name="Meiryo UI", size=10, bold=c.row == 1, color="FFFFFF" if c.row == 1 else "000000")
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+            c.border = Border(top=thin, bottom=thin, left=thin, right=thin)
+            if c.row == 1:
+                c.fill = PatternFill("solid", fgColor="4472C4")
+    for col, w in zip("ABCDEFGH", [7, 8, 22, 30, 70, 10, 16, 14]):
+        ws.column_dimensions[col].width = w
+    ws.freeze_panes = "A2"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)

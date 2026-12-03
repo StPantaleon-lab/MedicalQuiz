@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from notebook import SHEETS, load_notebook, is_fatal, subject_from_filename, sha  # noqa: E402
 from ai_fix import AI  # noqa: E402
+from notebook import Option, raw_hash, validate  # noqa: E402
+from remote import Remote, notebook_text, slides_text, norm_for_match, write_supplements  # noqa: E402
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC  # noqa: E402
@@ -42,6 +44,33 @@ def seal(key: bytes, obj) -> dict:
     iv = secrets.token_bytes(12)
     data = gzip.compress(json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), mtime=0)
     return {"iv": b64(iv), "ct": b64(AESGCM(key).encrypt(iv, data, None))}
+
+
+def root_dir() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def apply_override(q, ov) -> bool:
+    """サイト上で直した版（AI修正・手修正）を適用する。元のセルが変わっていたら適用しない。"""
+    if ov.get("raw_hash") and ov["raw_hash"] != raw_hash(q.raw):
+        return False
+    d = ov.get("data") or {}
+    if isinstance(d, str):
+        d = json.loads(d)
+    q.kind = d.get("kind", q.kind)
+    q.stem = d.get("stem", q.stem)
+    if "options" in d:
+        q.options = [Option(str(o.get("id", "")), o.get("text", ""), o.get("expl", "")) for o in d["options"]]
+    q.answer = [str(a) for a in d.get("answer", q.answer)]
+    q.explanation = d.get("explanation", q.explanation)
+    q.hint = d.get("hint", q.hint)
+    q.issues = validate(q)
+    q.fixed_by = "site"
+    if not (len(q.options) == 2 and {o.id for o in q.options} == {"○", "×"}):
+        q.flags = [f for f in q.flags if f != "○×"]
+    if "修正済" not in q.flags:
+        q.flags.append("修正済")
+    return True
 
 
 def unit_sort_key(u: str):
@@ -68,6 +97,7 @@ def main():
     ap.add_argument("--cache", default=str(root / ".cache"))
     ap.add_argument("--no-ai", action="store_true", help="DeepSeekを呼ばない（キャッシュは使う）")
     ap.add_argument("--plain", action="store_true", help="暗号化せずに .cache/plain/ にも書き出す（確認用）")
+    ap.add_argument("--no-remote", action="store_true", help="Worker（報告・補足・AI質問の文脈）とやりとりしない")
     args = ap.parse_args()
 
     password = os.environ.get("QUIZ_PASSWORD", "")
@@ -75,6 +105,14 @@ def main():
         sys.exit("QUIZ_PASSWORD（8文字以上）を .env に設定してください。")
     lecture_n = int(os.environ.get("GEN_LECTURE_QUESTIONS", "0") or 0)
     fix_soft = os.environ.get("AI_FIX_SOFT", "1") != "0"
+
+    remote = Remote(os.environ.get("WORKER_URL", ""), os.environ.get("WORKER_ADMIN_TOKEN", ""))
+    exp = remote.export() if not args.no_remote else {}
+    overrides = {o["qid"]: o for o in exp.get("overrides", [])}
+    reports = exp.get("reports", [])
+    sups_all = exp.get("supplements", [])
+    slides_root = Path(os.environ.get("SLIDES_DIR", "") or (root_dir() / "slides"))
+    extra_dir = Path(os.environ.get("EXTRA_DIR", "") or (root_dir() / "notes_extra"))
 
     notes = pick_latest(Path(args.notes))
     if not notes:
@@ -91,7 +129,10 @@ def main():
     key = derive(password, salt)
 
     report_lines = []
-    index = {"subjects": [], "built": time.strftime("%Y-%m-%d %H:%M")}
+    ctx_info = {}
+    applied_all = set()
+    index = {"subjects": [], "built": time.strftime("%Y-%m-%d %H:%M"), "api": remote.url or None,
+             "owner": os.environ.get("NOTE_OWNER", "") or None}
     files_written = set()
 
     print(f"{'科目':<14}{'過去問':>6}{'ｵﾘｼﾞﾅﾙ':>7}{'記述':>5}{'見取図':>6}{'検査':>5}{'AI講義':>6} | {'ルール':>5}{'AI補修':>6}{'除外':>5}")
@@ -110,8 +151,14 @@ def main():
                 nb = load_notebook(path, overrides)
 
         qs = nb.questions
+        applied = [q.id for q in qs if q.id in overrides and apply_override(q, overrides[q.id])]
+        applied_all.update(applied)
+        n_ov = len(applied)
+        if n_ov:
+            report_lines.append(f"[{subject}] サイトでの修正版を {n_ov} 問に適用")
+
         need = [q for q in qs if q.kind in ("past", "original", "written")
-                and (is_fatal(q.issues) or (fix_soft and set(q.issues) & SOFT_ISSUES))]
+                and q.fixed_by != "site" and (is_fatal(q.issues) or (fix_soft and set(q.issues) & SOFT_ISSUES))]
         if need:
             ai.fix_questions(need)
 
@@ -143,6 +190,37 @@ def main():
         print(f"{subject:<14}{c['past']:>6}{c['original']:>7}{c['written']:>5}{c['disease']:>6}{c['exam']:>5}{c['lecture']:>6} | "
               f"{by['rule']:>5}{by['ai']:>6}{len(dropped):>5}")
 
+        # AI質問用の文脈（ノート全文＋講義資料）を Worker に置く
+        ctx_note = notebook_text(path)
+        ctx_slides = slides_text(slides_root / subject)
+        if remote.enabled and not args.no_remote:
+            ctx = f"# 科目「{subject}」の学習ノート\n{ctx_note}"
+            if ctx_slides:
+                ctx += f"\n\n# 講義資料（スライド等の元ファイルから抽出）\n{ctx_slides}"
+            try:
+                remote.push_context(subject, ctx)
+                ctx_info[subject] = (len(ctx_note), len(ctx_slides))
+            except Exception as e:  # noqa: BLE001
+                report_lines.append(f"[{subject}] AI質問用の文脈を送れませんでした: {e}")
+
+        # AI補足：本体に取り込まれたものを検出し、別ファイルに書き出す
+        sups = [x for x in sups_all if x.get("subject") == subject]
+        if sups:
+            normed = norm_for_match(ctx_note)
+            merged = {x["id"] for x in sups if len(norm_for_match(x.get("body", ""))) >= 20
+                      and norm_for_match(x["body"])[:40] in normed}
+            byid = {q.id: q for q in kept}
+            for x in sups:
+                q = byid.get(x.get("qid"))
+                x["label"] = q.label if q else ""
+            write_supplements(extra_dir / f"{subject}_AI補足.xlsx", subject, sups, merged)
+            newly = [i for i in merged if not next((x for x in sups if x["id"] == i), {}).get("merged")]
+            try:
+                remote.mark_merged(newly)
+            except Exception:  # noqa: BLE001
+                pass
+            report_lines.append(f"[{subject}] AI補足 {len(sups)} 件（取り込み済 {len(merged)}）→ {extra_dir / (subject + '_AI補足.xlsx')}")
+
         units = defaultdict(int)
         for q in kept:
             units[q.unit] += 1
@@ -166,12 +244,33 @@ def main():
             "check": seal(key, {"ok": True}), "index": seal(key, index), "build": sha(str(time.time()), n=8)}
     (out / "meta.json").write_text(json.dumps(meta), "utf-8")
 
+    if remote.enabled and not args.no_remote:
+        try:
+            remote.push_access(password)
+        except Exception as e:  # noqa: BLE001
+            print(f"※ Worker にパスワード情報を送れませんでした: {e}")
+    for subj, (a, b) in ctx_info.items():
+        print(f"AI質問の文脈: {subj} ノート約{a // 1000}千字" + (f"＋講義資料 約{b // 1000}千字" if b else "（講義資料なし）"))
+    open_reports = [r for r in reports if r.get("status") != "closed"]
+    # 修正版がビルドに取り込まれた報告は閉じる
+    done = [r["id"] for r in open_reports if r.get("qid") in applied_all]
+    if done and remote.enabled:
+        try:
+            remote._req("POST", "/admin/reports/close", {"ids": done})
+        except Exception:  # noqa: BLE001
+            pass
+    for r in open_reports:
+        state = "修正版あり" if r.get("qid") in overrides else "未修正"
+        report_lines.append(f"[報告] {r.get('subject', '')} {r.get('label') or r.get('qid')}（{r.get('by', '')}）: {r.get('comment', '')} → {state}")
+
     rp = cache_dir / "build_report.txt"
     rp.parent.mkdir(parents=True, exist_ok=True)
     rp.write_text("\n".join(report_lines) + "\n", "utf-8")
     print(f"\nAI呼び出し {ai.calls} 回（キャッシュ利用 {ai.cache_hits} 件）")
     n_drop = sum(1 for l in report_lines if " 除外 " in l)
     n_chk = sum(1 for l in report_lines if " 要確認 " in l)
+    if open_reports:
+        print(f"サイトからの不備報告 {len(open_reports)} 件（うち修正版あり {sum(1 for r in open_reports if r.get('qid') in overrides)} 件）")
     print(f"除外 {n_drop} 件・要確認 {n_chk} 件 → 詳細: {rp}")
 
 

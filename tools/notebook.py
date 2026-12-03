@@ -39,17 +39,20 @@ def sha(*parts: str, n: int = 10) -> str:
 # ---------------------------------------------------------------------------
 # 選択肢ラベルの系列
 # ---------------------------------------------------------------------------
+CIRCLED = [chr(c) for c in range(0x2460, 0x2474)] + [chr(c) for c in range(0x3251, 0x3260)] + [chr(c) for c in range(0x32B1, 0x32C0)]
 FAMILIES = {
-    "latin": list("abcdefghij"),
-    "digit": list("123456789"),
-    "circled": list("①②③④⑤⑥⑦⑧⑨⑩"),
-    "kana": list("アイウエオカキクケコ"),
+    "latin": list("abcdefghijklmnopqrstuvwxyz"),
+    "digit": [str(i) for i in range(1, 10)],
+    "circled": CIRCLED,                       # ①〜㊿
+    "kana": list("アイウエオカキクケコサシスセソ"),
 }
+TF_OK = "○〇◯"
+TF_NG = "×✗✕✖Xx"
 
 
 def _label_class(fam: str) -> str:
     if fam == "latin":
-        return "a-jA-J"
+        return "a-zA-J"
     return "".join(FAMILIES[fam])
 
 
@@ -77,10 +80,13 @@ def find_markers(text: str, fam: str, loose: bool = False) -> list[Marker]:
         pats.append(rf"(?:^|(?<=[\s]))[(]?([{L}])[).:、][ \t]*")
         # 行頭の「a 」
         pats.append(rf"(?m)^[ \t]*[(]?([{L}])[ \t]+")
+        if fam == "latin":
+            # 改行のない並び「a 心室中隔欠損症 b 心内膜床欠損症 …」
+            pats.append(r"(?:^|(?<=[\s/、。]))([a-z])[ \t]+(?=\S)")
         if loose:
-            # 解説用：「×a」「a ×」「a（×）」「a→」
-            pats.append(rf"(?:^|(?<=[\s。/]))[○×◯✕〇]\s*([{L}])(?![A-Za-z])[).:、]?[ \t]*")
-            pats.append(rf"(?:^|(?<=[\s。/]))[(]?([{L}])[)]?\s*(?=[○×◯✕〇]|→|[(][○×◯✕〇])")
+            # 解説用：「×a」「a ×」「a（×）」「a→」「／b 梅毒」
+            pats.append(rf"(?:^|(?<=[\s。/]))[○×◯✕✗✓〇]\s*([{L}])(?![A-Za-z])[).:、]?[ \t]*")
+            pats.append(rf"(?:^|(?<=[\s。/]))[(]?([{L}])[)]?\s*(?=[○×◯✕✗✓〇]|→|[(][○×◯✕✗✓〇])")
     found: dict[int, Marker] = {}
     labels = FAMILIES[fam]
     for p in pats:
@@ -173,9 +179,15 @@ class Question:
 
     def public(self) -> dict:
         d = asdict(self)
-        d.pop("issues"); d.pop("raw")
+        d.pop("issues")
+        d["rh"] = raw_hash(self.raw)
         d["options"] = [o if isinstance(o, dict) else asdict(o) for o in self.options]
         return d
+
+
+def raw_hash(raw: dict) -> str:
+    import json as _j
+    return sha(_j.dumps(raw, ensure_ascii=False, sort_keys=True), n=12)
 
 
 FATAL = {"no_stem", "no_options", "few_options", "no_answer", "answer_not_in_options", "dup_options"}
@@ -212,12 +224,13 @@ def validate(q: Question) -> list[str]:
         if len(t) > 300 or re.search(r"\s[b-e][.．)）]\s*\S", det(t)):
             issues.append("option_merged")
             break
-    if opts and q.kind in ("past", "original"):
-        expls = [(o.expl if isinstance(o, Option) else o.get("expl", "")) for o in opts]
+    if opts and q.kind in ("past", "original") and "○×" not in q.flags:
+        others = [o for o in opts if (o.id if isinstance(o, Option) else o["id"]) not in q.answer]
+        expls = [(o.expl if isinstance(o, Option) else o.get("expl", "")) for o in others]
         n = sum(1 for e in expls if e.strip())
-        if n == 0:
+        if others and n == 0:
             issues.append("expl_missing")
-        elif n < len(opts):
+        elif n < len(others):
             issues.append("expl_partial")
     return issues
 
@@ -240,7 +253,10 @@ def split_stem_options(text: str, answer_text: str = "") -> tuple[str, list[Opti
             opts = []
             for i, m in enumerate(run):
                 end = run[i + 1].start if i + 1 < len(run) else len(text)
-                opts.append(Option(m.label, text[m.end:end].strip()))
+                opts.append(Option(m.label, text[m.end:end].strip().rstrip("、，,").strip()))
+            # 最後の選択肢が後ろの文章（空行のあと）まで取り込まないようにする
+            if opts and "\n\n" in opts[-1].text.strip():
+                opts[-1].text = opts[-1].text.strip().split("\n\n")[0].strip()
             stem = text[:run[0].start].strip()
             ans = parse_answer(answer_text, fam) if answer_text else []
             consistent = bool(ans) and set(ans) <= {o.id for o in opts}
@@ -253,24 +269,69 @@ def split_stem_options(text: str, answer_text: str = "") -> tuple[str, list[Opti
     return stem, opts, ans, fam
 
 
+def _lis(ms):
+    """ラベル番号が増えていく最長の並び（解説中の選択肢ラベルの拾い出し用）。"""
+    n = len(ms)
+    if not n:
+        return []
+    best = [1] * n
+    prev = [-1] * n
+    for i in range(n):
+        for j in range(i):
+            if ms[j].idx < ms[i].idx and best[j] + 1 > best[i]:
+                best[i], prev[i] = best[j] + 1, j
+    k = max(range(n), key=lambda i: (best[i], -i))
+    out = []
+    while k >= 0:
+        out.append(ms[k]); k = prev[k]
+    return out[::-1]
+
+
+def _at_item_start(text, pos):
+    """行頭・「／」「、」の直後など、列挙の先頭にあるか。"""
+    before = text[:pos].rstrip(" \t　")
+    return not before or before[-1] in "\n／/、，,。：:"
+
+
 def split_explanation(expl: str, fam: str, option_ids: list[str]) -> tuple[str, dict[str, str]]:
-    """解説を「全体」と「選択肢ごと」に分ける。"""
+    """解説を「全体」と「選択肢ごと」に分ける。
+    「b クローン病、c 糖尿病、f Cushing症候群：いずれも器質的疾患」のようなまとめ書きは、
+    共通のコメントをそれぞれに付ける。"""
     if not expl or not fam:
         return expl, {}
     ms = [m for m in find_markers(expl, fam, loose=True) if m.label in option_ids]
-    chosen: list[Marker] = []
+    starts, seen = [], set()
     for m in ms:
-        if not chosen or m.idx > chosen[-1].idx:
-            chosen.append(m)
-    if len(chosen) < max(2, len(option_ids) // 2):
+        if _at_item_start(expl, m.start) and m.label not in seen:
+            starts.append(m); seen.add(m.label)
+    if len(starts) >= max(2, len(option_ids) // 3):
+        chosen = starts          # 列挙の先頭にあるラベルは順不同でも採用
+    else:
+        chosen = _lis(ms)
+    if len(chosen) < max(2, min(len(option_ids), 5) // 2):
         return expl, {}
-    per = {}
+    segs = []
     for i, m in enumerate(chosen):
         end = chosen[i + 1].start if i + 1 < len(chosen) else len(expl)
-        seg = expl[m.start:end].strip()
-        # 先頭のラベル（「a：」「(a)」）は外し、○×は残す
-        seg = re.sub(r"^[(（]?[^\s)）.．:：、○×◯✕〇]{1}[)）]?[.．:：、]?\s*", "", seg, count=1) if det(seg[:1]).lower() == m.label or seg[:1] in "(（" else seg
-        per[m.label] = seg.strip()
+        segs.append((m, expl[m.end:end]))
+    per = {}
+    pending = []
+    for m, seg in segs:
+        body = seg.strip()
+        same_line = "\n" not in seg.rstrip()
+        if same_line and body and body[-1] in "、，,／/" and len(body) < 40:
+            pending.append((m.label, body.rstrip("、，,／/ ")))
+            continue
+        per[m.label] = body
+        if pending:
+            first_line = body.split("\n")[0]
+            comment = re.split(r"[：:]", first_line, 1)
+            common = comment[1].strip() if len(comment) == 2 else ""
+            for lab, name in pending:
+                per[lab] = f"{name}：{common}" if common else name
+            pending = []
+    for lab, name in pending:
+        per[lab] = name
     overall = expl[:chosen[0].start].strip()
     return overall, per
 
@@ -281,8 +342,8 @@ def split_explanation(expl: str, fam: str, option_ids: list[str]) -> tuple[str, 
 SHEETS = {
     "past": (["問題解説"], {
         "source": ["出典"], "stem": ["問題文"], "answer": ["解答", "正解"], "expl": ["解説"],
-        "note": ["確度", "備考"], "related": ["関連知識"], "drill": ["演習"], "unit": ["分配単元"],
-        "topic": ["分配論点"],
+        "note": ["確度", "備考"], "related": ["関連知識"], "drill": ["演習"], "unit": ["分配単元", "進捗単元"],
+        "topic": ["分配論点", "進捗論点"], "lecref": ["対応講義"],
     }, ["stem", "answer"]),
     "original": (["オリジナル問題"], {
         "qid": ["問題ID"], "unit": ["単元"], "sub": ["小項目"], "topic": ["論点"], "stem": ["問題文"],
@@ -290,11 +351,11 @@ SHEETS = {
         "result": ["結果"],
     }, ["stem", "answer"]),
     "lecture": (["講義スライドまとめ", "講義まとめ"], {
-        "no": ["No", "番号"], "field": ["分野"], "title": ["タイトル"], "content": ["内容"],
+        "no": ["No", "番号", "講義"], "field": ["分野"], "title": ["タイトル"], "content": ["内容"],
         "terms": ["略語", "重要語句"], "quote": ["引用", "解説"],
     }, ["title"]),
     "disease": (["見取り図"], {
-        "cat": ["分類"], "name": ["疾患名"], "cause": ["病因", "機序"], "symptom": ["症状"],
+        "cat": ["分類"], "name": ["疾患名"], "cause": ["病因", "機序", "関連症候群", "原因"], "symptom": ["症状", "所見"],
         "dx": ["検査・診断", "診断"], "tx": ["治療"], "lec": ["対応講義"],
     }, ["name"]),
     "exam": (["重要な検査", "検査の流れ"], {
@@ -435,8 +496,10 @@ def load_notebook(path: Path, column_overrides: dict | None = None) -> Notebook:
     # 過去問
     ws, hr, cmap = get("past")
     if ws:
-        for i, row in enumerate(iter_rows(ws, hr, cmap)):
-            qs.append(_past_question(subject, row, i))
+        for i, row in enumerate(merge_continuations(iter_rows(ws, hr, cmap))):
+            if not row.get("stem"):
+                continue            # 見出し行（L1 新生児… など）
+            qs.extend(expand_past(subject, row))
 
     # オリジナル問題
     ws, hr, cmap = get("original")
@@ -465,47 +528,230 @@ def _related_unit(text: str) -> tuple[str, str]:
     return f"L{int(m.group(1))}", (m.group(2) or "")
 
 
-def _past_question(subject, row, i) -> Question:
-    src = row.get("source", "")
-    text = row.get("stem", "")
-    ans_text = row.get("answer", "")
-    expl = row.get("expl", "")
-    note = row.get("note", "")
+_BOILER = re.compile(r"\n?解答用紙(?:なし|はない)[^\n]*")
+CONT_RE = re.compile(r"^[（(]?続き[)）]?$")
+
+
+def merge_continuations(rows):
+    """「（続き）」行を直前の問題行に連結する（問題文・解説がセルをまたいでいる場合）。"""
+    prev = None
+    for row in rows:
+        if CONT_RE.match(det(row.get("source", "")).strip()) and prev is not None:
+            for k in ("stem", "answer", "expl", "note"):
+                v = row.get(k, "")
+                if v:
+                    prev[k] = (prev.get(k, "") + "\n" + v).strip()
+            continue
+        if prev is not None:
+            yield prev
+        prev = dict(row)
+    if prev is not None:
+        yield prev
+
+
+def _row_meta(row):
     unit = norm_unit(row.get("unit", ""))
     topic = row.get("topic", "")
     if not unit:
         unit, t2 = _related_unit(row.get("related", ""))
         topic = topic or t2
+    if not unit:
+        unit = norm_unit(row.get("lecref", ""))
+    if not topic:
+        lr = row.get("lecref", "").split("\n")
+        topic = lr[1] if len(lr) > 1 else ""
+    return unit or "未分類", topic
+
+
+def _flags(text, note):
+    f = []
+    if re.search(r"画像|写真|図|別冊|心電図|組織像", det(note)) or re.search(r"写真|画像|図を示す|別冊|を示す。|右側に示す", text):
+        f.append("画像")
+    if "確度中" in note or "確度低" in note or "要確認" in note:
+        f.append("確度中")
+    return f
+
+
+def _new_past(subject, row, src, idkey, text, ans_text, expl, extra_raw=None) -> Question:
+    unit, topic = _row_meta(row)
+    note = row.get("note", "")
     q = Question(
-        id=f"{subject}|P|{sha(src, text[:80])}", subject=subject, kind="past",
-        unit=unit or "未分類", topic=topic, source=src,
+        id=f"{subject}|P|{idkey}", subject=subject, kind="past", unit=unit, topic=topic, source=src,
         label=f"過去問 {src}".strip(), note=note,
-        raw={"問題文・選択肢": text, "解答": ans_text, "解説": expl, "確度・備考": note},
+        raw={"問題文・選択肢": row.get("stem", ""), "解答": row.get("answer", ""), "解説": row.get("expl", ""),
+             "確度・備考": note, **(extra_raw or {})},
         seed=_seed_from(row.get("drill", "")),
     )
-    stem, opts, ans, fam = split_stem_options(text, ans_text)
+    q.flags = _flags(text, note)
+    _fill_mcq(q, text, ans_text, expl)
+    q.hint = _rule_hint(q)
+    return q
+
+
+def _fill_mcq(q: Question, text, ans_text, expl):
+    ans_main = _BOILER.sub("", ans_text).strip()
+    stem, opts, ans, fam = split_stem_options(text, ans_main)
     q.stem, q.options, q.answer = stem, opts, ans
-    if not opts and _looks_mcq(text, ans_text):
-        # 選択式に見えるのに選択肢を取り出せない → 失敗としてAI補修へ
+    if not opts and _looks_mcq(text, ans_main):
         q.stem = text.strip()
         q.issues = ["no_options"]
     elif not opts:
-        # 選択肢のない問題（記述・穴埋め）→ 自己採点カード
         q.kind = "written"
         q.stem = text.strip()
         q.answer = []
-        q.explanation = (f"【解答】{ans_text}\n\n{expl}").strip() if ans_text else expl
+        q.explanation = (f"【解答】{ans_main}\n\n{expl}").strip() if ans_main else expl
     else:
         overall, per = split_explanation(expl, fam, [o.id for o in opts])
         q.explanation = overall
         for o in opts:
             o.expl = per.get(o.id, "")
-    q.hint = _rule_hint(q)
-    if re.search(r"画像|写真|図|別冊|心電図|組織像", det(note)) or re.search(r"写真|画像|図を示す|別冊|を示す。", text):
-        q.flags.append("画像")
-    if "確度中" in note or "確度低" in note:
-        q.flags.append("確度中")
-    return q
+
+
+def expand_past(subject, row) -> list:
+    """1行の過去問を、必要なら複数の問題に分ける。
+    - 【2024後期 問29】【2025後期 問51】のように複数年度が1セル → 年度ごと（同じ選択肢なら1問にまとめる）
+    - 症例1〜5 の記述問題 → 症例ごとの記述カード
+    - 「正しいものに〇、誤りに×」の列挙 → 1文1問の○×問題
+    """
+    src = row.get("source", "")
+    text = row.get("stem", "")
+    base = sha(src, text[:80])
+    out = _split_blocks(subject, row, base)
+    if out:
+        return out
+    out = _split_tf(subject, row, base)
+    if out:
+        return out
+    out = _split_cases(subject, row, base)
+    if out:
+        return out
+    return [_new_past(subject, row, src, base, text, row.get("answer", ""), row.get("expl", ""))]
+
+
+BLOCK_RE = re.compile(r"【\s*(?:20)?(\d{2})\s*(前期|後期|前|後)?\s*問\s*(\d+)\s*】")
+
+
+def _split_blocks(subject, row, base):
+    text = row.get("stem", "")
+    ms = list(BLOCK_RE.finditer(det(text)))
+    if len(ms) < 2:
+        return []
+    ans_all = _BOILER.sub("", row.get("answer", "")).strip()
+    expl = row.get("expl", "")
+    items = []
+    for i, m in enumerate(ms):
+        end = ms[i + 1].start() if i + 1 < len(ms) else len(text)
+        body = text[m.end():end].strip()
+        yy, term, num = m.group(1), (m.group(2) or "")[:1], m.group(3)
+        src = f"{yy}{term} 問{num}"
+        am = re.search(rf"問\s*{num}\s*[：:]\s*([^／/\n]+)", det(ans_all))
+        ans = am.group(1).strip() if am else ans_all
+        # 解説も年度ごとに分かれていれば分ける
+        em = re.search(rf"【[^】]*問\s*{num}\s*】(.*?)(?=【[^】]*問\s*\d+\s*】|$)", expl, re.S)
+        ex = em.group(1).strip() if em else expl
+        q = _new_past(subject, row, src, f"{base}#b{num}", body, ans, ex)
+        items.append(q)
+    # 同じ選択肢・同じ正解の重複（年度違いの同一問題）はまとめる
+    merged = []
+    for q in items:
+        if q.options:
+            key = (tuple(_normopt(o.text) for o in q.options), tuple(q.answer))
+        else:   # 記述：解答が同じなら同一問題とみなす
+            key = ("w", _normopt(q.explanation.split("\n")[0]))
+        dup = next((m for m in merged if key and m[0] == key), None)
+        if dup:
+            dup[1].source += " / " + q.source
+            dup[1].label = f"過去問 {dup[1].source}"
+            if len(q.stem) > len(dup[1].stem) and not q.options:
+                dup[1].stem = q.stem
+        else:
+            merged.append((key, q))
+    return [q for _, q in merged]
+
+
+def _normopt(t):
+    return re.sub(r"[\s、。，,.．]", "", det(t))
+
+
+TF_HEAD = re.compile(r"[○〇◯].{0,14}[×✕✗].{0,30}(記入|つけ|付け|答え)")
+
+
+def _tf_tokens(ans):
+    a = det(_BOILER.sub("", ans))
+    a = re.sub(r"^[^：:]*[：:]", "", a.split("\n")[0])
+    return ["ok" if c in TF_OK else "ng" for c in a if c in TF_OK + TF_NG]
+
+
+def _split_tf(subject, row, base):
+    text = row.get("stem", "")
+    lines = [l.strip() for l in text.split("\n") if l.strip()]
+    if not lines or not TF_HEAD.search(lines[0]):
+        return []
+    head, items = lines[0], lines[1:]
+    # 先頭の番号・空カッコを外す
+    items = [re.sub(r"^(?:[(（]\s*[)）]|\d+[.．)）]|[①-⑳])\s*", "", l) for l in items]
+    toks = _tf_tokens(row.get("answer", ""))
+    if len(toks) != len(items) or len(items) < 2:
+        return []      # 数が合わなければ通常処理（→検証で失敗→AI補修）
+    expl = row.get("expl", "")
+    per = {}
+    for m in re.finditer(r"(?m)^\s*(\d+)\s*[.．)）]?\s*([○〇◯×✕✗].*?)(?=^\s*\d+\s*[.．)）]?\s*[○〇◯×✕✗]|\Z)", expl, re.S):
+        per[int(m.group(1))] = m.group(2).strip()
+    src = row.get("source", "")
+    unit, topic = _row_meta(row)
+    out = []
+    for k, (st, tk) in enumerate(zip(items, toks), start=1):
+        q = Question(
+            id=f"{subject}|P|{base}#t{k}", subject=subject, kind="past", unit=unit, topic=topic,
+            source=f"{src}（{k}/{len(items)}）", label=f"過去問 {src} ○×{k}", note=row.get("note", ""),
+            raw={"問題文・選択肢": text, "解答": row.get("answer", ""), "解説": expl, "対象": f"{k}番目の文"},
+            seed=_seed_from(row.get("drill", "")),
+            stem=f"{st}", options=[Option("○", "正しい"), Option("×", "誤り")],
+            answer=["○" if tk == "ok" else "×"], flags=["○×"],
+        )
+        q.hint = _rule_hint(q)
+        e = per.get(k, "")
+        q.explanation = e
+        q.options[0 if tk == "ok" else 1].expl = e
+        out.append(q)
+    return out
+
+
+CASE_RE = re.compile(r"症例\s*(\d+)\s*[：:]")
+
+
+def _split_cases(subject, row, base):
+    text = row.get("stem", "")
+    ms = list(CASE_RE.finditer(det(text)))
+    if len(ms) < 2:
+        return []
+    ans = _BOILER.sub("", row.get("answer", "")).strip()
+    amap = {int(m.group(1)): m.group(2).strip() for m in re.finditer(r"症例\s*(\d+)\s*[：:]\s*([^／/\n]+)", det(ans))}
+    nums = [int(m.group(1)) for m in ms]
+    if not all(n in amap for n in nums):
+        return []
+    intro = text[:ms[0].start()].strip()
+    expl = row.get("expl", "")
+    src = row.get("source", "")
+    unit, topic = _row_meta(row)
+    out = []
+    for i, m in enumerate(ms):
+        end = ms[i + 1].start() if i + 1 < len(ms) else len(text)
+        body = text[m.start():end].strip()
+        body = re.sub(r"[（(]\s*疾患名[：:]?\s*[)）]", "", body).strip()
+        n = nums[i]
+        em = re.search(rf"【症例\s*{n}】(.*?)(?=【症例\s*\d+】|\Z)", expl, re.S)
+        q = Question(
+            id=f"{subject}|P|{base}#c{n}", subject=subject, kind="written", unit=unit, topic=topic,
+            source=f"{src} 症例{n}", label=f"過去問 {src} 症例{n}", note=row.get("note", ""),
+            raw={"問題文・選択肢": text, "解答": row.get("answer", ""), "解説": expl, "対象": f"症例{n}"},
+            seed=_seed_from(row.get("drill", "")),
+            stem=(intro + "\n\n" + body).strip(),
+            explanation=f"【解答】{amap[n]}\n\n" + (em.group(1).strip() if em else ""),
+        )
+        q.flags = _flags(body, row.get("note", ""))
+        out.append(q)
+    return out
 
 
 def _original_question(subject, row, i) -> Question:
@@ -593,7 +839,8 @@ def _short(s: str, n: int) -> str:
 
 def _mc_from_rows(subject, kind, rows, name_key, cat_key, fields, stem_tpl, hint_tpl, per_row, label_src):
     out = []
-    names = [r.get(name_key, "") for r in rows]
+    for r in rows:
+        r[name_key] = r.get(name_key, "").lstrip("★☆ ").strip()
     for i, r in enumerate(rows):
         name = r.get(name_key, "")
         if not name:

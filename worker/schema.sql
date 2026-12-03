@@ -1,0 +1,49 @@
+-- 医学クイズ Worker（D1）
+CREATE TABLE IF NOT EXISTS progress (
+  user TEXT NOT NULL,
+  qid  TEXT NOT NULL,
+  rec  TEXT NOT NULL,          -- {n, ok, ng, box, due, res, last}
+  n    INTEGER NOT NULL DEFAULT 0,
+  last INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user, qid)
+);
+
+CREATE TABLE IF NOT EXISTS overrides (     -- サイトで直した問題（AI修正・手修正）
+  qid      TEXT PRIMARY KEY,
+  data     TEXT NOT NULL,
+  kind     TEXT NOT NULL,                  -- ai / manual
+  raw_hash TEXT,
+  by       TEXT,
+  at       INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS reports (       -- 「形式の不備」報告
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  qid      TEXT NOT NULL,
+  subject  TEXT,
+  label    TEXT,
+  comment  TEXT,
+  raw_hash TEXT,
+  by       TEXT,
+  at       INTEGER,
+  status   TEXT DEFAULT 'open'
+);
+
+CREATE TABLE IF NOT EXISTS supplements (   -- AIとのやりとりから保存した補足
+  id      INTEGER PRIMARY KEY AUTOINCREMENT,
+  subject TEXT NOT NULL,
+  qid     TEXT,
+  unit    TEXT,
+  title   TEXT,
+  body    TEXT NOT NULL,
+  by      TEXT,
+  at      INTEGER,
+  merged  INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS ask_count (
+  user TEXT NOT NULL,
+  day  TEXT NOT NULL,
+  n    INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user, day)
+);

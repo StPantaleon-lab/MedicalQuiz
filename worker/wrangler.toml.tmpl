@@ -1,0 +1,18 @@
+# publish.sh --init-worker が wrangler.toml を作ります（git には入りません）
+name = "__NAME__"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+ALLOWED_ORIGINS = "__ORIGINS__"
+DEEPSEEK_MODEL = "__MODEL__"
+ASK_DAILY_LIMIT = "200"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "__NAME__"
+database_id = "__D1_ID__"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "__KV_ID__"
