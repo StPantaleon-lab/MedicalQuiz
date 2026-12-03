@@ -53,10 +53,42 @@ class Remote:
             print(f"※ Worker から報告・補足を取得できませんでした: {e}")
             return {}
 
-    def push_access(self, password: str):
+    def push_access(self, password: str, owner: str | None = None):
         if self.enabled:
             h = hashlib.sha256(access_token(password).encode()).hexdigest()
-            self._req("PUT", "/admin/config", {"access_hash": h})
+            body = {"access_hash": h}
+            if owner is not None:
+                body["owner"] = owner
+            self._req("PUT", "/admin/config", body)
+
+    # --- サイトから追加されたデータ
+    def contrib_list(self) -> list:
+        if not self.enabled:
+            return []
+        return self._req("GET", "/admin/contrib").get("items", [])
+
+    def contrib_file(self, cid: str, n: int) -> bytes:
+        req = urllib.request.Request(f"{self.url}/admin/contrib/{cid}/{n}", headers={
+            "Authorization": f"Bearer {self.token}", "User-Agent": "med-quiz-publish/1.0"})
+        with urllib.request.urlopen(req, timeout=600) as r:
+            return r.read()
+
+    def contrib_report(self, items: list):
+        if self.enabled and items:
+            self._req("POST", "/admin/contrib/report", {"items": items})
+
+    # --- 問題の画像
+    def list_imgs(self) -> set:
+        if not self.enabled:
+            return set()
+        return set(self._req("GET", "/admin/imgs").get("ids", []))
+
+    def put_img(self, iid: str, data: bytes, ctype: str):
+        self._req("PUT", "/admin/img/" + iid, data, ctype=ctype, timeout=300)
+
+    def add_imgs(self, ids):
+        if self.enabled and ids:
+            self._req("POST", "/admin/imgs", {"ids": list(ids)})
 
     def push_context(self, subject: str, text: str):
         if self.enabled:

@@ -78,3 +78,20 @@ CREATE TABLE IF NOT EXISTS slide_pins (     -- 「このページを関連スラ
   by   TEXT,
   at   INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS contribs (         -- サイトから追加されたデータ（xlsx / pdf）。publish 時に取り込む
+  id           TEXT PRIMARY KEY,
+  user         TEXT NOT NULL,                 -- 追加したユーザー
+  subject      TEXT NOT NULL,                 -- 入れる分野（移動するとここが変わる）
+  orig_subject TEXT,
+  note         TEXT,
+  files        TEXT,                          -- JSON [{name,size,ok}]（本体は KV の contrib:<id>:<n>）
+  status       TEXT NOT NULL,                 -- uploading / pending / active / failed / removed
+  n_q          INTEGER DEFAULT 0,             -- 取り込めた問題数
+  n_new        INTEGER DEFAULT 0,             -- そのうち新しい問題
+  n_merged     INTEGER DEFAULT 0,             -- 既存の問題と統合した数
+  msg          TEXT,
+  at           INTEGER,
+  built        INTEGER,
+  changed      INTEGER
+);

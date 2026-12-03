@@ -17,6 +17,7 @@
 #   --memos        AI補修メモ（ai_memos/）を Claude に渡す zip にまとめる
 #   --reset-pin 名前  そのユーザー名の PIN を解除（次のログインで再設定）
 #   --no-wait   push 後に Pages の反映完了を待たない
+#   --if-pending  サイトから追加されたデータが「取り込み待ち」のときだけ実行（cron で定期実行する用）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -33,7 +34,7 @@ load_env() {
 
 # ---------------------------------------------------------------- 引数
 INIT=0 INITW=0 NOAI=0 NOPUSH=0 PREVIEW=0 NOWAIT=0
-REMOVE=() ARGS=() RESETPIN="" MEMOS=0 REFRESH_SLIDES=""
+REMOVE=() ARGS=() RESETPIN="" MEMOS=0 REFRESH_SLIDES="" IFPENDING=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --init) INIT=1 ;;
@@ -43,11 +44,12 @@ while [[ $# -gt 0 ]]; do
     --preview) PREVIEW=1; NOPUSH=1 ;;
     --no-wait) NOWAIT=1 ;;
     --memos) MEMOS=1 ;;
+    --if-pending) IFPENDING=1 ;;
     --retry-ai) export AI_RETRY_FAILED=1 ;;
     --refresh-slides) REFRESH_SLIDES=1 ;;
     --reset-pin) shift; RESETPIN="${1:?--reset-pin にはユーザー名が必要です}" ;;
     --remove) shift; REMOVE+=("${1:?--remove には科目名が必要です}") ;;
-    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) ARGS+=("$1") ;;
   esac
   shift
@@ -272,6 +274,23 @@ for r in "${REMOVE[@]}"; do
 done
 
 ensure_venv
+if [[ $IFPENDING -eq 1 ]]; then   # cron 用: 取り込み待ちの追加データ（または取り除き・移動の変更）がなければ何もしない
+  n=$(.venv/bin/python - <<'PY'
+import os, sys
+sys.path.insert(0, "tools")
+from remote import Remote
+r = Remote(os.environ.get("WORKER_URL", ""), os.environ.get("WORKER_ADMIN_TOKEN", ""))
+try:
+    items = r.contrib_list()
+except Exception:
+    items = []
+print(sum(1 for x in items if x.get("status") == "pending" or (x.get("status") == "removed" and (x.get("changed") or 0) > (x.get("built") or 0))))
+PY
+)
+  [[ "${n:-0}" -gt 0 ]] || exit 0
+  echo "取り込み待ちの追加データ ${n} 件"
+  IMPORTED+=("追加データ${n}件")
+fi
 maybe_redeploy_worker
 sync_slides
 BUILD_ARGS=()

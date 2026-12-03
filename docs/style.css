@@ -174,3 +174,44 @@ body.sp-side .top { padding-right: 10px; }
 }
 details.qa.arch summary { opacity: .65; }
 details.qa .tag { font-size: 11px; margin-right: 4px; }
+
+/* 問題の画像 */
+.qimgs { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+.qimgs figure { margin: 0; flex: 1 1 260px; max-width: 100%; }
+.qimgs img { max-width: 100%; height: auto; max-height: 60vh; object-fit: contain; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: zoom-in; display: block; }
+.qimgs figcaption { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+/* 出典（押すと同じ回の問題一覧） */
+.tag.srcbtn { border: 0; font: inherit; font-size: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.tag.srcbtn:hover { color: var(--accent); }
+.glist { display: flex; flex-direction: column; gap: 4px; max-height: 65vh; overflow: auto; margin-top: 8px; }
+.gitem { display: flex; gap: 10px; align-items: center; text-align: left; padding: 8px 10px; }
+.gitem.cur { border-color: var(--accent); background: var(--accent-weak); }
+.gnum { font-weight: 700; min-width: 4.2em; }
+.gst.ok { color: var(--ok); } .gst.ng { color: var(--ng); } .gst.due { color: var(--warn); }
+#gv .opt { cursor: default; }
+
+/* 複数ユーザーの解説 */
+.exv { border-left: 3px solid var(--line); padding: 4px 0 4px 10px; margin: 10px 0; }
+.exv.main { border-left-color: var(--accent); }
+.exby { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 2px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.exsrc { margin-top: 6px; }
+.exothers { margin-top: 12px; color: var(--muted); font-size: 13px; }
+.exothers .exv { opacity: .9; }
+
+/* データの追加・管理 */
+.crow { padding: 8px 0; border-top: 1px solid var(--line); }
+.advrow { padding-bottom: 6px; }
+details.adv summary { cursor: pointer; }
+
+/* みんなの進捗 */
+.bar.big { height: 12px; }
+.bar .b-due { background: var(--warn); }
+.erow { display: grid; grid-template-columns: minmax(80px, 160px) 1fr; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.erow.me .ename { font-weight: 700; }
+.ename { overflow-wrap: anywhere; }
+.estat { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; margin-top: 4px; }
+.lg { display: inline-flex; align-items: center; gap: 4px; margin-right: 12px; }
+.lg i { width: 12px; height: 12px; border-radius: 3px; background: var(--line); display: inline-block; }
+.lg i.b-ok { background: var(--ok); } .lg i.b-ng { background: var(--ng); } .lg i.b-due { background: var(--warn); }
+@media (max-width: 600px) { .erow { grid-template-columns: 1fr; gap: 4px; } }

@@ -206,10 +206,19 @@ class Question:
     issues: list = field(default_factory=list)    # 検証で見つかった問題（出力しない）
     raw: dict = field(default_factory=dict)       # AI補修用の元データ（出力しない）
     fixed_by: str = "rule"
+    fmt: str = ""             # "written" = 選択肢のない記述・計算形式（国試の計算問題など）
+    images: list = field(default_factory=list)    # [{"id","w","h","cap"}]（問題に付く画像）
+    keys: list = field(default_factory=list)      # 試験の出典キー [[回・期, 問番号, 小問]]（重複判定・同じ回の問題一覧）
+    ex: list = field(default_factory=list)        # ユーザーごとの解説 [{"by","at","e","o":{id:解説},"n","ans"}]
+    aka: list = field(default_factory=list)       # 統合で消えた別ID（進捗の引き継ぎ用）
+    by: str = ""              # 最初にこの問題を入れたユーザー
 
     def public(self) -> dict:
         d = asdict(self)
         d.pop("issues")
+        for k in ("fmt", "images", "keys", "ex", "aka", "by"):
+            if not d.get(k):
+                d.pop(k, None)
         d["rh"] = raw_hash(self.raw)
         d["options"] = [o if isinstance(o, dict) else asdict(o) for o in self.options]
         return d
@@ -226,7 +235,7 @@ FATAL = {"no_stem", "no_options", "few_options", "no_answer", "answer_not_in_opt
 def validate(q: Question) -> list[str]:
     """失敗判定。FATAL のものはAI補修しないと出題できない。"""
     issues = []
-    if q.kind == "written":
+    if q.kind == "written" or q.fmt == "written":
         if not q.stem:
             issues.append("no_stem")
         if not q.explanation and not q.answer:
@@ -463,11 +472,38 @@ def sheet_headers_and_samples(ws, n=3):
     return rows
 
 
-def iter_rows(ws, hr, cmap):
-    for r in ws.iter_rows(min_row=hr + 1, values_only=True):
+def iter_rows(ws, hr, cmap, with_rows=False):
+    for n, r in enumerate(ws.iter_rows(min_row=hr + 1, values_only=True), start=hr + 1):
         row = {k: clean(r[j]) if j < len(r) else "" for k, j in cmap.items()}
         if any(row.values()):
+            if with_rows:
+                row["_r"] = [n]
             yield row
+
+
+def sheet_images(ws) -> list[tuple[int, bytes]]:
+    """シートに貼られた画像 [(行番号, 画像データ)]。"""
+    out = []
+    for img in getattr(ws, "_images", []) or []:
+        try:
+            r = img.anchor._from.row + 1
+            data = img._data()
+        except Exception:  # noqa: BLE001
+            continue
+        if data:
+            out.append((r, data))
+    return out
+
+
+def images_by_row(ws, data_rows: list[int]) -> dict[int, list[bytes]]:
+    """画像を「その位置以前で最も近いデータ行」に割り当てる（問題行の下の空き行に貼られた画像も拾う）。"""
+    rows = sorted(set(data_rows))
+    out: dict[int, list[bytes]] = {}
+    for r, data in sheet_images(ws):
+        cand = [x for x in rows if x <= r]
+        if cand:
+            out.setdefault(cand[-1], []).append(data)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -515,9 +551,10 @@ def _seed_from(text: str) -> str:
     return ""
 
 
-def load_notebook(path: Path, column_overrides: dict | None = None) -> Notebook:
-    """column_overrides: {kind: {key: col_index}}（AIによる列対応の結果）"""
-    subject = subject_from_filename(path)
+def load_notebook(path: Path, column_overrides: dict | None = None, subject: str | None = None) -> Notebook:
+    """column_overrides: {kind: {key: col_index}}（AIによる列対応の結果）
+    subject: 科目名（省略時はファイル名から）。各問題の q._imgs に、その行に貼られた画像データが入る。"""
+    subject = subject or subject_from_filename(path)
     wb = openpyxl.load_workbook(path, data_only=True, read_only=False)
     qs: list[Question] = []
     units: dict[str, str] = {}
@@ -553,19 +590,28 @@ def load_notebook(path: Path, column_overrides: dict | None = None) -> Notebook:
     # 過去問
     ws, hr, cmap = get("past")
     if ws:
-        for i, row in enumerate(merge_continuations(iter_rows(ws, hr, cmap))):
+        rows = list(merge_continuations(iter_rows(ws, hr, cmap, with_rows=True)))
+        imgs = images_by_row(ws, [row["_r"][0] for row in rows])
+        for i, row in enumerate(rows):
+            rr = row.pop("_r", [])
             if not row.get("stem"):
                 continue            # 見出し行（L1 新生児… など）
+            pics = [d for r in rr for d in imgs.get(r, [])]
             for q in expand_past(subject, row):
                 q._src = ("past", dict(row))
+                q._imgs = pics
                 qs.append(q)
 
     # オリジナル問題
     ws, hr, cmap = get("original")
     if ws:
-        for i, row in enumerate(iter_rows(ws, hr, cmap)):
+        rows = list(iter_rows(ws, hr, cmap, with_rows=True))
+        imgs = images_by_row(ws, [row["_r"][0] for row in rows])
+        for i, row in enumerate(rows):
+            rr = row.pop("_r", [])
             q = _original_question(subject, row, i)
             q._src = ("original", dict(row), i)
+            q._imgs = [d for r in rr for d in imgs.get(r, [])]
             qs.append(q)
 
     # 疾患見取り図・検査の流れ（ルールで自動出題）
@@ -602,6 +648,8 @@ def merge_continuations(rows):
                 v = row.get(k, "")
                 if v:
                     prev[k] = (prev.get(k, "") + "\n" + v).strip()
+            if "_r" in row:
+                prev["_r"] = prev.get("_r", []) + row["_r"]
             continue
         if prev is not None:
             yield prev
@@ -728,6 +776,9 @@ def expand_past(subject, row) -> list:
     src = row.get("source", "")
     text = row.get("stem", "")
     base = sha(src, text[:80])
+    out = _split_ruidai(subject, row, base)
+    if out:
+        return out
     out = _split_blocks(subject, row, base)
     if out:
         return out
@@ -742,7 +793,66 @@ def expand_past(subject, row) -> list:
         return out
     q = _new_past(subject, row, src, base, text, row.get("answer", ""), row.get("expl", ""))
     _single_tf(q, text, row.get("answer", ""), row.get("expl", ""))
+    _mark_tf(q, text, row.get("answer", ""), row.get("expl", ""))
     return [q]
+
+
+# 「【○×】文」1文の○×問題（解答は ○ / ×）— 追加データ（友人のノート）の形式
+MARK_TF = re.compile(r"^\s*【\s*[○〇◯]\s*[×✕✗Xx]\s*】\s*")
+
+
+def _mark_tf(q: Question, text: str, ans: str, expl: str) -> None:
+    m = MARK_TF.match(det(text))
+    if not m:
+        return
+    toks = _tf_tokens(ans or "")
+    if not toks:
+        return
+    ok = toks[0] == "ok"
+    q.stem = det(text)[m.end():].strip()
+    q.options = [Option("○", "正しい"), Option("×", "誤り")]
+    q.answer = ["○" if ok else "×"]
+    q.kind = "past"
+    q.flags = [f for f in q.flags if f != "○×"] + ["○×"]
+    e = re.sub(r"^\s*正解\s*[○〇◯×✕✗]\s*\n?", "", (expl or "").strip())
+    q.explanation = e
+    q.options[0 if ok else 1].expl = e
+    q.issues = validate(q)
+    q.hint = _rule_hint(q)
+
+
+# 1つのセルに本問＋「【類題 25後 問1】」の別年度の問題が続く形式（解答は「類題 25後 問1：a」）— 追加データの形式
+RUIDAI_RE = re.compile(r"【\s*類題\s*([^】]+?)\s*】")
+
+
+def _split_ruidai(subject, row, base):
+    text = row.get("stem", "")
+    ms = list(RUIDAI_RE.finditer(text))
+    if not ms:
+        return []
+    ans_all = _BOILER.sub("", row.get("answer", "")).strip()
+    expl = row.get("expl", "")
+    main_ans = "\n".join(l for l in ans_all.split("\n") if not det(l).lstrip().startswith("類題"))
+    em = RUIDAI_RE.search(expl)
+    main_ex = expl[:em.start()].strip() if em else expl
+    parts = [(row.get("source", ""), text[:ms[0].start()].strip(), main_ans, main_ex, base)]
+    for k, m in enumerate(ms):
+        src = m.group(1).strip()
+        end = ms[k + 1].start() if k + 1 < len(ms) else len(text)
+        body = text[m.end():end].strip()
+        am = re.search(r"類題\s*" + re.escape(det(src)) + r"\s*[：:]\s*([^\n]+)", det(ans_all))
+        xm = re.search(r"【\s*類題\s*" + re.escape(src) + r"\s*】(.*?)(?=【\s*類題|$)", expl, re.S)
+        ex = xm.group(1).strip() if xm else ""
+        parts.append((src, body, am.group(1).strip() if am else "", ex, f"{base}#r{k + 1}"))
+    out = []
+    for src, body, ans, ex, idk in parts:
+        if not body:
+            continue
+        ex = re.sub(r"^\s*正解\s*[a-eａ-ｅ○〇◯×✕✗]+\s*[：:]?\s*", "", ex) if ex and len(ex) < 400 else ex
+        q = _new_past(subject, row, src, idk, body, ans, ex)
+        _mark_tf(q, body, ans, ex)
+        out.append(q)
+    return out
 
 
 # 1つのセルに小問が番号つきで並ぶ（病理の過去問など）— AI補修メモより

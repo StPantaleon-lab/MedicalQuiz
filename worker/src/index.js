@@ -63,7 +63,8 @@ async function api(req, env, url) {
   const user = await auth(req, env);
   const p = url.pathname.slice(4); // "/api" を除く
   const M = req.method;
-  const body = M === "POST" || M === "PUT" ? await req.json().catch(() => ({})) : {};
+  const rawUpload = M === "PUT" && /^\/contrib\/[0-9a-f]{12}\/\d+$/.test(p); // ファイル本体のアップロード（JSONではない）
+  const body = (M === "POST" || M === "PUT") && !rawUpload ? await req.json().catch(() => ({})) : {};
 
   // ------------------------------------------------ PIN（ユーザー名の本人確認）
   const urow = await env.DB.prepare("SELECT * FROM users WHERE user = ?").bind(user).first();
@@ -169,6 +170,86 @@ async function api(req, env, url) {
     return json({ ok: true });
   }
 
+  // ------------------------------------------------ 問題の画像（publish 時に取り込んだもの）
+  if (p.startsWith("/img/") && M === "GET") {
+    const id = p.slice(5);
+    if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
+    const r = await env.KV.getWithMetadata("img:" + id, { type: "stream" });
+    if (!r.value) throw fail(404, "画像が見つかりません");
+    return new Response(r.value, { headers: { "content-type": r.metadata?.type || "image/jpeg", "cache-control": "private, max-age=2592000, immutable" } });
+  }
+
+  // ------------------------------------------------ データの追加（誰でも。publish 時に取り込まれる）
+  if (p.startsWith("/contrib")) {
+    await contribMigrate(env);
+    const owner = (await env.KV.get("cfg:owner")) || "";
+    const row = async (id) => {
+      const r = await env.DB.prepare("SELECT * FROM contribs WHERE id = ?").bind(id).first();
+      if (!r) throw fail(404, "見つかりません");
+      return r;
+    };
+    if (p === "/contrib" && M === "GET") {
+      const { results } = await env.DB.prepare("SELECT * FROM contribs WHERE status != 'uploading' OR user = ? ORDER BY at DESC LIMIT 500").bind(user).all();
+      return json({ items: results.map((r) => ({ ...r, files: JSON.parse(r.files || "[]"), mine: r.user === user, can: r.user === user || (owner && user === owner) })), owner });
+    }
+    if (p === "/contrib" && M === "POST") {
+      const subject = String(body.subject || "").trim().slice(0, 60);
+      const files = (Array.isArray(body.files) ? body.files : []).slice(0, 12).map((f) => ({ name: String(f.name || "").slice(0, 120), size: Number(f.size) || 0 }));
+      if (!subject || /[\/\\\u0000-\u001f]/.test(subject)) throw fail(400, "分野（科目）名が不正です");
+      if (!files.length) throw fail(400, "ファイルがありません");
+      for (const f of files) {
+        if (!/\.(xlsx|xlsm|pdf|png|jpe?g)$/i.test(f.name)) throw fail(400, `${f.name}: xlsx / pdf / 画像 だけ追加できます`);
+        if (f.size > 24 * 1048576) throw fail(400, `${f.name}: 24MB までです`);
+      }
+      const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM contribs WHERE user = ? AND at > ?").bind(user, now() - 864e5).first();
+      if (recent.n >= 20) throw fail(429, "1日に追加できるのは20回までです");
+      const id = [...crypto.getRandomValues(new Uint8Array(6))].map((x) => x.toString(16).padStart(2, "0")).join("");
+      await env.DB.prepare("INSERT INTO contribs (id, user, subject, orig_subject, note, files, status, at, changed) VALUES (?,?,?,?,?,?, 'uploading', ?, ?)")
+        .bind(id, user, subject, subject, String(body.note || "").slice(0, 500), JSON.stringify(files), now(), now()).run();
+      return json({ ok: true, id });
+    }
+    const m = p.match(/^\/contrib\/([0-9a-f]{12})(?:\/(\w+))?$/);
+    if (!m) throw fail(404, "not found");
+    const c = await row(m[1]);
+    const files = JSON.parse(c.files || "[]");
+    if (rawUpload) {
+      const n = Number(m[2]);
+      if (c.user !== user || c.status !== "uploading") throw fail(403, "このデータには追加できません");
+      if (!files[n]) throw fail(400, "ファイル番号が不正です");
+      const buf = await req.arrayBuffer();
+      if (buf.byteLength > 24 * 1048576) throw fail(413, "24MB までです");
+      await env.KV.put(`contrib:${c.id}:${n}`, buf);
+      files[n].ok = true; files[n].size = buf.byteLength;
+      await env.DB.prepare("UPDATE contribs SET files = ? WHERE id = ?").bind(JSON.stringify(files), c.id).run();
+      return json({ ok: true });
+    }
+    if (m[2] === "submit" && M === "POST") {
+      if (c.user !== user || c.status !== "uploading") throw fail(403, "送信済みです");
+      if (!files.every((f) => f.ok)) throw fail(400, "送信できていないファイルがあります");
+      await env.DB.prepare("UPDATE contribs SET status = 'pending', changed = ? WHERE id = ?").bind(now(), c.id).run();
+      return json({ ok: true });
+    }
+    if (m[2] === "action" && M === "POST") {
+      if (!(c.user === user || (owner && user === owner))) throw fail(403, "追加した本人（またはノートの持ち主）だけが操作できます");
+      const a = body.action;
+      if (a === "cancel") { // 送信途中・未反映のものを取り消す
+        if (!["uploading", "pending", "failed"].includes(c.status)) throw fail(400, "反映済みのものは「取り除く」を使ってください");
+        for (let i = 0; i < files.length; i++) await env.KV.delete(`contrib:${c.id}:${i}`);
+        await env.DB.prepare("DELETE FROM contribs WHERE id = ?").bind(c.id).run();
+      } else if (a === "remove") {
+        await env.DB.prepare("UPDATE contribs SET status = 'removed', changed = ? WHERE id = ?").bind(now(), c.id).run();
+      } else if (a === "restore") {
+        await env.DB.prepare("UPDATE contribs SET status = 'pending', changed = ? WHERE id = ?").bind(now(), c.id).run();
+      } else if (a === "move") {
+        const to = String(body.subject || "").trim().slice(0, 60);
+        if (!to || /[\/\\\u0000-\u001f]/.test(to)) throw fail(400, "移動先の分野名が不正です");
+        await env.DB.prepare("UPDATE contribs SET subject = ?, status = CASE WHEN status = 'removed' THEN 'removed' ELSE 'pending' END, changed = ? WHERE id = ?").bind(to, now(), c.id).run();
+      } else throw fail(400, "不明な操作です");
+      return json({ ok: true });
+    }
+    throw fail(404, "not found");
+  }
+
   // ------------------------------------------------ 講義スライド（PDF）
   if (p.startsWith("/slide/") && M === "GET") {
     const id = p.slice(7);
@@ -233,6 +314,14 @@ async function api(req, env, url) {
   throw fail(404, "not found");
 }
 
+let contribReady = false;
+async function contribMigrate(env) { // 古いDBにもテーブルを作る（schema.sql を流す前に使われた場合の保険）
+  if (contribReady) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS contribs (id TEXT PRIMARY KEY, user TEXT NOT NULL, subject TEXT NOT NULL,
+    orig_subject TEXT, note TEXT, files TEXT, status TEXT NOT NULL, n_q INTEGER DEFAULT 0, n_new INTEGER DEFAULT 0,
+    n_merged INTEGER DEFAULT 0, msg TEXT, at INTEGER, built INTEGER, changed INTEGER)`).run();
+  contribReady = true;
+}
 let qaReady = false;
 async function qaMigrate(env) { // 既存のDBに共有・アーカイブの列を足す（初回だけ。既にあればエラーを無視）
   if (qaReady) return;
@@ -374,6 +463,45 @@ async function admin(req, env, url) {
     await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
     return json({ ok: true });
   }
+  if (p === "/imgs" && M === "GET") {
+    return json({ ids: JSON.parse((await env.KV.get("cfg:imgs")) || "[]") });
+  }
+  if (p === "/imgs" && M === "POST") { // 一覧への登録はまとめて1回（KV の書き込み回数を節約）
+    const { ids = [] } = await req.json();
+    const all = new Set(JSON.parse((await env.KV.get("cfg:imgs")) || "[]")); ids.forEach((x) => all.add(x));
+    await env.KV.put("cfg:imgs", JSON.stringify([...all]));
+    return json({ ok: true });
+  }
+  if (p.startsWith("/img/") && M === "PUT") {
+    const id = p.slice(5);
+    if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
+    await env.KV.put("img:" + id, await req.arrayBuffer(), { metadata: { type: req.headers.get("content-type") || "image/jpeg" } });
+    return json({ ok: true });
+  }
+  if (p === "/contrib" && M === "GET") {
+    await contribMigrate(env);
+    const { results } = await env.DB.prepare("SELECT * FROM contribs WHERE status != 'uploading' ORDER BY at").all();
+    return json({ items: results.map((r) => ({ ...r, files: JSON.parse(r.files || "[]") })) });
+  }
+  if (p.startsWith("/contrib/") && M === "GET") {
+    const m = p.match(/^\/contrib\/([0-9a-f]{12})\/(\d+)$/);
+    if (!m) throw fail(400, "不正な ID");
+    const b = await env.KV.get(`contrib:${m[1]}:${m[2]}`, { type: "stream" });
+    if (!b) throw fail(404, "ファイルがありません");
+    return new Response(b, { headers: { "content-type": "application/octet-stream" } });
+  }
+  if (p === "/contrib/report" && M === "POST") { // ビルド結果（問題数・統合数）を書き戻す
+    await contribMigrate(env);
+    const { items = [] } = await req.json();
+    for (const it of items) {
+      if (it.touch) { await env.DB.prepare("UPDATE contribs SET built = ? WHERE id = ?").bind(now(), String(it.id)).run(); continue; }
+      await env.DB.prepare(`UPDATE contribs SET status = CASE WHEN status IN ('pending', 'failed', 'active') THEN ?2 ELSE status END,
+        n_q = ?3, n_new = ?4, n_merged = ?5, msg = ?6, built = ?7 WHERE id = ?1`)
+        .bind(String(it.id), it.ok === false ? "failed" : "active", Number(it.n_q) || 0, Number(it.n_new) || 0, Number(it.n_merged) || 0,
+          String(it.msg || "").slice(0, 2000), now()).run();
+    }
+    return json({ ok: true });
+  }
   if (p === "/pin/reset" && M === "POST") { // 忘れた PIN の解除（次のログインで再設定）
     const b = await req.json();
     await env.DB.prepare("DELETE FROM users WHERE user = ?").bind(String(b.user || "")).run();
@@ -382,6 +510,7 @@ async function admin(req, env, url) {
   if (p === "/config" && M === "PUT") {
     const b = await req.json();
     if (b.access_hash) await env.KV.put("cfg:access_hash", b.access_hash);
+    if (typeof b.owner === "string") await env.KV.put("cfg:owner", b.owner);
     return json({ ok: true });
   }
   if (p.startsWith("/context/") && M === "PUT") {

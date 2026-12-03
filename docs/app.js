@@ -1,7 +1,10 @@
 // 医学クイズ — 暗号化された問題データをブラウザで復号して出題する。
 // Worker（任意）があれば：ユーザー名で進捗を同期／不備報告とその場修正／AIに質問／AI補足。
 
-const KIND = { past: "過去問", original: "オリジナル", written: "記述", disease: "見取り図", exam: "検査", lecture: "AI講義" };
+const KIND = { past: "定期試験過去問", kokushi: "国試過去問", cbt: "CBT過去問", original: "オリジナル", written: "記述", disease: "見取り図", exam: "検査", lecture: "AI講義" };
+const HIDDEN_KINDS = new Set(["kokushi", "cbt"]); // 用意だけしてまだ表示しない（.env の SHOW_KINDS=kokushi,cbt で表示）
+const EX_MODES = { single: "単独表示", prefer: "優先表示", parallel: "並列表示" };
+const SHORT_EX = 15; // これ以下の短い解説は、ほかに詳しい解説があれば使わない
 const INTERVAL_DAYS = [0, 1, 2, 4, 8, 16, 32];
 const LS = { pw: "mq.pw", user: "mq.user", set: "mq.settings.v1", oldProg: "mq.progress.v1" };
 const ACCESS_SALT = "med-quiz-access-v1", ACCESS_ITER = 100000;
@@ -10,7 +13,8 @@ const S = {
   meta: null, key: null, index: null, subjects: {}, byId: {}, orig: {},
   user: "", access: "", pin: "", names: [], api: null, online: false,
   progress: {}, dirty: new Set(), all: {}, sups: [], qa: [], pins: {}, chats: {},
-  settings: load(LS.set, { n: 5, kinds: {}, units: {} }),
+  settings: Object.assign({ n: 5, kinds: {}, units: {}, exMode: "prefer", exUser: "" }, load(LS.set, {})),
+  contrib: [], removed: new Set(), hidden: {},
   session: null, view: "lock",
 };
 
@@ -163,14 +167,20 @@ async function unlock(pw, user, remember) {
   const v = S.meta.build;
   await Promise.all(S.index.subjects.map(async (s) => {
     const b = await open(await (await fetch(`data/${s.file}?v=${v}`)).json());
+    const show = new Set(S.index.show_kinds || []);
+    S.hidden[s.name] = b.questions.filter((q) => HIDDEN_KINDS.has(q.kind) && !show.has(q.kind));
+    b.questions = b.questions.filter((q) => !HIDDEN_KINDS.has(q.kind) || show.has(q.kind));
     S.subjects[s.name] = b;
     for (const q of b.questions) { S.byId[q.id] = q; S.orig[q.id] = JSON.parse(JSON.stringify(q)); }
   }));
   // 端末内の進捗（旧形式からの引き継ぎを含む）
   S.progress = load(progKey(), null);
   if (!S.progress) { S.progress = load(LS.oldProg, {}); save(progKey(), S.progress); localStorage.removeItem(LS.oldProg); }
+  S.allSubjects = S.index.subjects;
+  S.index.subjects = S.index.subjects.filter((s) => S.subjects[s.name].questions.length);
   S.api = S.index.api || null;
   if (S.api) { S.access = await accessToken(pw); await connect(); }
+  applyRemoved();
   $("#nav-home").hidden = false; $("#nav-settings").hidden = false;
   renderHome();
   return true;
@@ -194,7 +204,7 @@ async function connect() {
     if (st !== "ok") throw new Error("PIN が確認できません");
     localStorage.setItem("mq.pin:" + S.user, S.pin);
     S.online = true;
-    await Promise.all([pullProgress(), pullOverrides(), pullSups(), pullQa(), pullPins()]);
+    await Promise.all([pullProgress(), pullOverrides(), pullSups(), pullQa(), pullPins(), pullContrib()]);
     await pushProgress(true);
   } catch (e) {
     S.online = false;
@@ -250,8 +260,9 @@ async function pushProgress(force) {
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") pushProgress(); });
 
 const seedFor = (u) => !S.index.owner || u === S.index.owner; // xlsx の演習記録はノートの持ち主だけに使う
+const progOf = (p, q) => p[q.id] || (q.aka || []).map((a) => p[a]).filter(Boolean).sort((a, b) => (b.last || 0) - (a.last || 0))[0]; // 統合前のIDの記録も引き継ぐ
 function rec(q) {
-  const r = S.progress[q.id];
+  const r = progOf(S.progress, q);
   if (r) return r;
   if (!seedFor(S.user)) return null;
   if (q.seed === "ok") return { n: 1, ok: 1, ng: 0, box: 2, due: Infinity, res: "ok", seeded: true };
@@ -351,7 +362,7 @@ function renderHome() {
     <div class="row" style="margin-top:12px">
       <button class="primary" data-go="quiz" data-s="">全科目から ${S.settings.n} 問</button>
       <button data-go="review" data-s="" ${sAll.due ? "" : "disabled"}>復習（${sAll.due}）</button>
-      ${S.online ? `<button id="everyone">みんなの進捗</button>` : ""}</div></div>`;
+      ${S.online ? `<button id="everyone">みんなの進捗</button><button id="addd">＋ データを追加</button>` : ""}</div></div>`;
   for (const s of S.index.subjects) {
     const sum = summarize(S.subjects[s.name].questions);
     html += `<button class="card subject" data-subj="${esc(s.name)}"><h3>${esc(s.name)}</h3>${bar(sum)}${statsLine(sum)}</button>`;
@@ -360,6 +371,7 @@ function renderHome() {
   app().innerHTML = html;
   app().querySelectorAll("[data-subj]").forEach((b) => (b.onclick = () => renderSubject(b.dataset.subj)));
   $("#everyone") && ($("#everyone").onclick = renderEveryone);
+  $("#addd") && ($("#addd").onclick = () => renderAdd(""));
   bindGo();
 }
 
@@ -400,7 +412,7 @@ function renderSubject(name) {
       <button data-go="review" data-s="${esc(name)}" ${sp.due ? "" : "disabled"}>復習（${sp.due}）</button>
       <button data-go="cards" data-s="${esc(name)}">フラッシュカード</button>
       <button data-go="cards-review" data-s="${esc(name)}" ${sp.due ? "" : "disabled"}>復習カード</button>
-      ${S.online ? `<button data-go="ask" data-s="${esc(name)}">AIに質問</button>` : ""}
+      ${S.online ? `<button data-go="ask" data-s="${esc(name)}">AIに質問</button><button class="ghost" id="addd">＋ データを追加</button>` : ""}
     </div>
   </div>
   <div class="card"><b>単元ごとの進捗</b>
@@ -417,6 +429,7 @@ function renderSubject(name) {
   bindSupDelete(() => renderSubject(name));
   if (S.online) { drawQaLog(name, ""); pullQa().then(() => { if (S.view === "subject" && $("#qalog")) drawQaLog(name, $("#qaf")?.value || ""); }).catch(() => {}); }
   app().querySelectorAll("[data-slf]").forEach((x) => (x.onclick = () => openSlides(name, null, false, x.dataset.slf)));
+  $("#addd") && ($("#addd").onclick = () => renderAdd(name));
   bindGo();
 }
 function drawQaLog(name, filter) {
@@ -465,28 +478,182 @@ function drawQaLog(name, filter) {
   }));
 }
 
+// ---------------------------------------------------------------- 追加データ（誰でも追加できる）
+async function pullContrib() {
+  const d = await call("GET", "/api/contrib");
+  S.contrib = d.items || []; S.contribOwner = d.owner || "";
+  S.removed = new Set(S.contrib.filter((c) => c.status === "removed").map((c) => c.id));
+}
+function applyRemoved() { // 取り除いたデータ群だけから来た問題は、次の更新を待たずに隠す
+  if (!S.removed.size) return;
+  for (const b of Object.values(S.subjects)) {
+    b.questions = b.questions.filter((q) => {
+      const gone = q.bt && q.bt.every((x) => S.removed.has(x));
+      if (gone) delete S.byId[q.id];
+      return !gone;
+    });
+  }
+  S.index.subjects = S.index.subjects.filter((s) => S.subjects[s.name].questions.length);
+}
+const C_STATUS = { uploading: "送信途中", pending: "取り込み待ち（次のデータ更新で反映）", active: "反映済み", failed: "取り込めませんでした", removed: "取り除き済み" };
+function contribLine(c) {
+  const d = new Date(c.at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const st = c.status === "active" ? `反映済み ${c.n_q}問（新規 ${c.n_new}・既存と統合 ${c.n_merged}）` : C_STATUS[c.status] || c.status;
+  return `<div class="crow"><div><b>${esc(c.subject)}</b> <span class="small muted">${d}・${esc(c.user)}</span>
+    ${c.subject !== c.orig_subject ? `<span class="small muted">（${esc(c.orig_subject)} から移動）</span>` : ""}</div>
+    <div class="small">${c.files.map((f) => esc(f.name)).join("、")}</div>
+    <div class="small ${c.status === "failed" ? "ng-t" : c.status === "active" ? "ok-t" : "muted"}">${esc(st)}</div>
+    ${c.msg && c.status !== "removed" ? `<div class="small muted pre">${esc(c.msg)}</div>` : ""}</div>`;
+}
+function renderAdd(subject) {
+  S.view = "add"; setTitle("データを追加");
+  if (!S.online) { app().innerHTML = `<div class="card">データの追加には同期サーバーへの接続が必要です。</div>`; return; }
+  const names = (S.allSubjects || S.index.subjects).map((x) => x.name);
+  const mine = S.contrib.filter((c) => c.mine);
+  app().innerHTML = `<div class="card"><b>データを追加</b>
+    <p class="small muted">学習ノート（xlsx）や、試験問題の PDF（問題冊子・別冊・正答表をまとめて）を送ると、次のデータ更新のときに問題として取り込まれます。
+    すでにある問題と同じものは自動でまとめられ、解説はユーザーごとに残ります（設定で表示方法を選べます）。</p>
+    <label class="field">入れる分野</label>
+    <select id="cs">${names.map((n) => `<option ${n === subject ? "selected" : ""}>${esc(n)}</option>`).join("")}<option value="__new">＋ 新しい分野…</option></select>
+    <input id="csn" placeholder="新しい分野の名前（例: 病理学）" hidden style="margin-top:6px">
+    <label class="field">ファイル（xlsx / pdf。1つ 24MB まで・複数可）</label>
+    <input type="file" id="cf" multiple accept=".xlsx,.xlsm,.pdf">
+    <label class="field">メモ（任意）</label><input id="cn" placeholder="例: 2025年度 後期の過去問">
+    <div class="row" style="margin-top:12px"><button class="primary" id="cup">送信</button><span id="cst" class="small muted"></span></div></div>
+    <div class="card"><b>あなたが追加したデータ</b>${mine.length ? mine.map(contribLine).join("") : `<p class="small muted">まだありません。</p>`}</div>`;
+  const sel = $("#cs");
+  sel.onchange = () => { $("#csn").hidden = sel.value !== "__new"; };
+  if (!names.length) { sel.value = "__new"; $("#csn").hidden = false; }
+  $("#cup").onclick = async () => {
+    const subj = (sel.value === "__new" ? $("#csn").value : sel.value).trim();
+    const files = [...$("#cf").files];
+    const st = $("#cst");
+    if (!subj) return toast("分野を選んでください");
+    if (!files.length) return toast("ファイルを選んでください");
+    const big = files.find((f) => f.size > 24 * 1048576);
+    if (big) return toast(`${big.name} は 24MB を超えています`);
+    $("#cup").disabled = true;
+    let id = null;
+    try {
+      st.textContent = "準備中…";
+      id = (await call("POST", "/api/contrib", { subject: subj, note: $("#cn").value, files: files.map((f) => ({ name: f.name, size: f.size })) })).id;
+      for (let i = 0; i < files.length; i++) {
+        st.textContent = `送信中 ${i + 1}/${files.length}: ${files[i].name}`;
+        const r = await fetch(`${S.api}/api/contrib/${id}/${i}`, { method: "PUT", body: files[i],
+          headers: { "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "", "content-type": "application/octet-stream" } });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+      }
+      await call("POST", `/api/contrib/${id}/submit`);
+      await pullContrib();
+      toast("送信しました。次のデータ更新で取り込まれます");
+      renderAdd(subj);
+    } catch (e) {
+      st.textContent = "送信できませんでした: " + e.message;
+      if (id) call("POST", `/api/contrib/${id}/action`, { action: "cancel" }).catch(() => {});
+      $("#cup").disabled = false;
+    }
+  };
+}
+function advancedHtml() { // 設定画面の奥：データ群の取り除き・移動（めったに使わない）
+  const items = S.contrib.filter((c) => c.status !== "uploading" || c.mine);
+  return `<details class="adv"><summary class="small muted">データの管理（上級者向け・ふだんは使いません）</summary>
+    <p class="small muted">追加したデータを丸ごと取り除いたり、別の分野へ移したりできます。操作できるのは、追加した本人とノートの持ち主だけです。
+    取り除いた問題はすぐ見えなくなり、移動は次のデータ更新で反映されます。</p>
+    ${items.length ? items.map((c) => `<div class="advrow">${contribLine(c)}${c.can ? `<div class="row" style="gap:6px">
+      ${c.status === "removed" ? `<button class="small" data-ca="restore" data-id="${c.id}">元に戻す</button>`
+        : ["pending", "uploading", "failed"].includes(c.status) ? `<button class="small" data-ca="cancel" data-id="${c.id}">取り消す</button>`
+        : `<button class="small" data-ca="remove" data-id="${c.id}">取り除く</button>`}
+      <button class="small" data-ca="move" data-id="${c.id}">別の分野へ移動</button></div>` : ""}</div>`).join("") : `<p class="small muted">追加されたデータはありません。</p>`}
+  </details>`;
+}
+function bindAdvanced(rerender) {
+  app().querySelectorAll("[data-ca]").forEach((b) => (b.onclick = async () => {
+    const c = S.contrib.find((x) => x.id === b.dataset.id), a = b.dataset.ca;
+    const body = { action: a };
+    if (a === "move") {
+      const to = prompt(`「${c.subject}」に入れたこのデータを、どの分野へ移しますか？（分野名を入力）`, c.subject);
+      if (!to || to.trim() === c.subject) return;
+      body.subject = to.trim();
+    } else if (!confirm({ remove: "このデータ群から来た問題・解説をまとめて取り除きます。よろしいですか？（あとで元に戻せます）",
+      restore: "取り除いたデータを元に戻します（次のデータ更新で反映）。", cancel: "この追加を取り消します（ファイルも削除されます）。" }[a])) return;
+    try {
+      await call("POST", `/api/contrib/${c.id}/action`, body);
+      await pullContrib(); applyRemoved();
+      toast({ remove: "取り除きました", restore: "元に戻しました（次のデータ更新で反映）", cancel: "取り消しました", move: "移動しました（次のデータ更新で反映）" }[a]);
+      rerender();
+    } catch (e) { toast("できませんでした: " + e.message); }
+  }));
+}
+
+// ---------------------------------------------------------------- 同じ回（例: 24後）のほかの問題を見る
+function openGroup(subject, grp, curId) {
+  const qs = (S.subjects[subject]?.questions || []).filter((q) => (q.keys || []).some((k) => k[0] === grp));
+  const num = (q) => { const k = q.keys.find((x) => x[0] === grp); return [k[1], k[2] || ""]; };
+  qs.sort((a, b) => num(a)[0] - num(b)[0] || num(a)[1].localeCompare(num(b)[1], "ja"));
+  const d = dialog(`<div id="gv"></div>`);
+  const box = $("#gv", d);
+  const list = () => {
+    box.innerHTML = `<div class="row"><b class="grow">${esc(grp)} の問題（${qs.length}問）</b><button class="ghost" id="gx">閉じる</button></div>
+      <div class="glist">${qs.map((q, i) => { const [n, sub] = num(q); const st = status(q);
+        return `<button class="gitem ${q.id === curId ? "cur" : ""}" data-gi="${i}"><span class="gnum">問${n}${sub ? `(${esc(sub)})` : ""}</span>
+          <span class="small grow">${esc(q.stem.slice(0, 60))}${q.stem.length > 60 ? "…" : ""}</span><span class="gst ${st}">${{ new: "", ok: "○", ng: "×", due: "△" }[st]}</span></button>`; }).join("")}</div>`;
+    $("#gx", box).onclick = () => d.close();
+    box.querySelectorAll("[data-gi]").forEach((b) => (b.onclick = () => view(+b.dataset.gi, false)));
+    const cur = box.querySelector(".gitem.cur"); if (cur) cur.scrollIntoView({ block: "center" });
+  };
+  const view = (i, shown) => {
+    const q = qs[i], [n, sub] = num(q);
+    box.innerHTML = `<div class="row"><button class="ghost" id="gl">← 一覧</button><b class="grow center">${esc(grp)} 問${n}${sub ? `(${esc(sub)})` : ""}</b><button class="ghost" id="gx">閉じる</button></div>
+      <div class="qhead">${tags(q)}</div><div class="stem pre">${esc(q.stem)}</div>${imgsHtml(q)}
+      <div class="opts">${q.options.map((o) => `<div class="opt ${shown && q.answer.includes(o.id) ? "correct" : ""}"><span class="lab">${esc(o.id)}</span>
+        <span class="optbody"><span class="pre">${esc((q.flags || []).includes("○×") ? "" : o.text)}</span>${shown && optExpl(q, o) ? `<span class="expl pre">${esc(optExpl(q, o))}</span>` : ""}</span></div>`).join("")}</div>
+      ${shown ? `${isW(q) ? "" : `<p class="small">正解: <b>${esc(q.answer.join(", "))}</b></p>`}${explainHtml(q)}` : ""}
+      <div class="row" style="margin-top:10px"><button id="gp" ${i ? "" : "disabled"}>‹ 前の問題</button><span class="grow"></span>
+        ${shown ? "" : `<button class="primary" id="gs">答えと解説を見る</button>`}<button id="gn" ${i + 1 < qs.length ? "" : "disabled"}>次の問題 ›</button></div>`;
+    $("#gl", box).onclick = list; $("#gx", box).onclick = () => d.close();
+    $("#gp", box).onclick = () => view(i - 1, false); $("#gn", box).onclick = () => view(i + 1, false);
+    $("#gs", box) && ($("#gs", box).onclick = () => view(i, true));
+    box.querySelectorAll("[data-grp]").forEach((b) => (b.onclick = () => { if (b.dataset.grp !== grp) { d.close(); openGroup(subject, b.dataset.grp, q.id); } else list(); }));
+    bindImgs(box);
+    d.scrollTop = 0;
+  };
+  list();
+}
+
 function renderEveryone() {
   S.view = "everyone"; setTitle("みんなの進捗");
-  const users = Object.keys(S.all).sort((a, b) => (a === S.user ? -1 : b === S.user ? 1 : a.localeCompare(b)));
+  const users = Object.keys(S.all);
   for (const n of S.names) if (!users.includes(n)) users.push(n);
-  if (!users.includes(S.user)) users.unshift(S.user);
-  const subs = S.index.subjects.map((s) => s.name);
-  const cell = (u, qs) => {
-    const p = u === S.user ? S.progress : S.all[u] || {};
-    const s = summarize(qs, (q) => (u === S.user ? rec(q) : p[q.id] || (seedFor(u) && q.seed ? { res: q.seed, due: q.seed === "ok" ? Infinity : 0 } : null)));
-    const acc = s.done ? Math.round((100 * (s.done - s.ng)) / s.done) : null;
-    return `<td class="num">${s.done}/${s.total}<br><span class="small muted">${acc === null ? "" : acc + "%"}</span></td>`;
-  };
+  if (!users.includes(S.user)) users.push(S.user);
+  const recOf = (u) => (u === S.user ? rec : (q) => progOf(S.all[u] || {}, q) || (seedFor(u) && q.seed ? { res: q.seed, due: q.seed === "ok" ? Infinity : 0 } : null));
   const lastOf = (u) => {
     const p = u === S.user ? S.progress : S.all[u] || {};
     const t = Math.max(0, ...Object.values(p).map((r) => r.last || 0));
     return t ? new Date(t).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" }) : "-";
   };
-  app().innerHTML = `<div class="card"><p class="small muted">解答済／問題数（下段は正答率）。</p><div style="overflow-x:auto">
-    <table><tr><th>ユーザー</th><th class="num">全体</th>${subs.map((s) => `<th class="num">${esc(s)}</th>`).join("")}<th class="num">最終</th></tr>
-    ${users.map((u) => `<tr><td>${u === S.user ? "<b>" + esc(u) + "</b>" : esc(u)}</td>${cell(u, Object.values(S.byId))}
-      ${subs.map((s) => cell(u, S.subjects[s].questions)).join("")}<td class="num small">${lastOf(u)}</td></tr>`).join("")}
-    </table></div></div><div class="row"><button id="reload">最新にする</button></div>`;
+  const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
+  const block = (title, qs) => {
+    const rows = users.map((u) => ({ u, s: summarize(qs, recOf(u)) })).filter((r) => r.u === S.user || r.s.done)
+      .sort((a, b) => b.s.done - a.s.done || (a.u === S.user ? -1 : 1));
+    const best = Math.max(1, ...rows.map((r) => r.s.done));
+    return `<div class="card"><div class="row"><b class="grow">${esc(title)}</b><span class="small muted">全 ${qs.length} 問</span></div>
+      ${rows.map(({ u, s }) => {
+        const dueOnly = s.due - s.ng, okFresh = s.done - s.ng - dueOnly, w = (x) => (s.total ? (100 * x) / s.total : 0);
+        const acc = s.done ? pct(s.done - s.ng, s.done) : null;
+        return `<div class="erow ${u === S.user ? "me" : ""}"><div class="ename">${esc(u)}${u === S.user ? ' <span class="tag">自分</span>' : ""}
+            ${s.done === best && s.done ? ' <span title="いちばん進んでいる">🏅</span>' : ""}</div>
+          <div class="ebar"><div class="bar big"><i class="b-ok" style="width:${w(okFresh)}%"></i><i class="b-due" style="width:${w(dueOnly)}%"></i><i class="b-ng" style="width:${w(s.ng)}%"></i></div>
+          <div class="estat"><span><b>${pct(s.done, s.total)}%</b> 解答済 ${s.done}/${s.total}</span>
+            <span>正答率 <b class="${acc === null ? "" : acc >= 80 ? "ok-t" : acc < 60 ? "ng-t" : ""}">${acc === null ? "-" : acc + "%"}</b></span>
+            <span>要復習 ${s.ng}</span><span class="muted">最終 ${lastOf(u)}</span></div></div></div>`;
+      }).join("")}
+      ${rows.length <= 1 ? `<p class="small muted">ほかのユーザーの記録はまだありません。</p>` : ""}</div>`;
+  };
+  app().innerHTML = `<div class="card small"><div class="row"><span class="grow">
+      <span class="lg"><i class="b-ok"></i>正解済</span><span class="lg"><i class="b-due"></i>復習期限</span><span class="lg"><i class="b-ng"></i>要復習</span><span class="lg"><i></i>未着手</span></span>
+      <button id="reload" class="small">最新にする</button></div></div>
+    ${block("全科目", Object.values(S.byId))}
+    ${S.index.subjects.map((s) => block(s.name, S.subjects[s.name].questions)).join("")}`;
   $("#reload").onclick = async () => { await pullProgress(); renderEveryone(); };
 }
 
@@ -496,12 +663,91 @@ function startQuiz(qs, subject) {
   S.session = { qs, i: 0, results: [], subject, picked: new Set(), answered: false, hint: false };
   renderQuestion();
 }
+const isW = (q) => q.kind === "written" || q.fmt === "written"; // 選択肢のない記述・計算形式
+const keyLabel = (k) => `${k[0]} 問${k[1]}${k[2] ? `(${k[2]})` : ""}`;
 function tags(q) {
   const t = [`<span class="tag">${KIND[q.kind] || q.kind}</span>`];
   if (q.unit) t.push(`<span class="tag gray">${esc(q.unit)}</span>`);
-  t.push(`<span class="tag gray">${esc(q.kind === "original" ? q.label : q.source)}</span>`);
-  for (const f of q.flags || []) t.push(`<span class="tag warn">${esc(f === "画像" ? "画像あり（未掲載）" : f)}</span>`);
+  if (q.keys?.length && q.kind !== "original") {
+    for (const k of q.keys) t.push(`<button class="tag gray srcbtn" data-grp="${esc(k[0])}" data-num="${k[1]}" data-sub="${esc(k[2])}" title="同じ回のほかの問題を見る">${esc(keyLabel(k))}</button>`);
+  } else t.push(`<span class="tag gray">${esc(q.kind === "original" ? q.label : q.source)}</span>`);
+  for (const f of q.flags || []) {
+    if (f === "画像" && q.images?.length) continue;
+    t.push(`<span class="tag warn">${esc(f === "画像" ? "画像あり（未掲載）" : f)}</span>`);
+  }
   return t.join("");
+}
+function bindSrc(root, q) {
+  root.querySelectorAll("[data-grp]").forEach((b) => (b.onclick = (e) => { e.stopPropagation(); openGroup(q.subject, b.dataset.grp, q.id); }));
+}
+
+// ---------------------------------------------------------------- 問題の画像
+const IMG = new Map();
+function imgUrl(id) {
+  if (!IMG.has(id)) {
+    const p = call("GET", "/api/img/" + id, null, true).then((r) => r.blob()).then((b) => URL.createObjectURL(b));
+    p.catch(() => IMG.delete(id));
+    IMG.set(id, p);
+  }
+  return IMG.get(id);
+}
+function imgsHtml(q) {
+  if (!q.images?.length) return "";
+  if (!S.online) return `<p class="small muted">（画像 ${q.images.length} 枚：同期サーバーに接続すると表示されます）</p>`;
+  return `<div class="qimgs">${q.images.map((i) => `<figure><img data-img="${esc(i.id)}" alt="${esc(i.cap || "画像")}" ${i.w ? `width="${i.w}" height="${i.h}"` : ""} loading="lazy">
+    ${i.cap ? `<figcaption>${esc(i.cap)}</figcaption>` : ""}</figure>`).join("")}</div>`;
+}
+function bindImgs(root = app()) {
+  root.querySelectorAll("img[data-img]").forEach(async (el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const d = dialog(`<img src="${el.src}" style="width:100%;height:auto;display:block"><p class="small muted">${esc(el.alt)}</p><div class="row end"><button class="primary" id="x">閉じる</button></div>`);
+      d.querySelector("#x").onclick = () => d.close();
+    };
+    try { el.src = await imgUrl(el.dataset.img); } catch { el.alt = "画像を読み込めません"; el.removeAttribute("width"); el.removeAttribute("height"); }
+  });
+}
+
+// ---------------------------------------------------------------- 解説（複数ユーザー由来）
+function exRich(q, v) {
+  const e = exText(q, v), o = Object.values(exOpts(q, v)).join("");
+  return (e + o).replace(/\s/g, "").length;
+}
+const exIsBase = (q, v) => q.ex && v === q.ex[0]; // 最初の版は、サイトでの修正版が当たった本体の値を使う
+const exText = (q, v) => (exIsBase(q, v) ? q.explanation : v.e) || "";
+const exOpts = (q, v) => (exIsBase(q, v) ? Object.fromEntries(q.options.filter((o) => o.expl).map((o) => [o.id, o.expl])) : v.o || {});
+function exPick(q) { // → { main, others } / null（解説が1つだけの問題）
+  if (!q.ex || q.ex.length < 2) return null;
+  let vs = q.ex.filter((v) => !S.removed.has(v.b));
+  if (vs.length < 2) return vs.length ? { main: vs[0], others: [] } : null;
+  if (vs.some((v) => exRich(q, v) > SHORT_EX)) vs = vs.filter((v) => exRich(q, v) > SHORT_EX); // 極端に短い解説は捨てる
+  const prefs = [S.settings.exUser, S.user, S.index.owner].filter(Boolean);
+  const latest = [...vs].sort((a, b) => (b.at || 0) - (a.at || 0))[0];
+  const main = prefs.map((u) => vs.find((v) => v.by === u)).find(Boolean) || latest;
+  return { main, others: vs.filter((v) => v !== main).sort((a, b) => (b.at || 0) - (a.at || 0)) };
+}
+const optExpl = (q, o) => { const P = exPick(q); return P ? exOpts(q, P.main)[o.id] || "" : o.expl || ""; };
+function exBlock(q, v, withOpts, cls = "") {
+  const opts = withOpts ? Object.entries(exOpts(q, v)).sort() : [];
+  return `<div class="exv ${cls}"><div class="exby">${esc(v.by || "（不明）")} の解説${v.ans ? `<span class="tag warn">この解説での正解: ${esc(v.ans.join(", "))}</span>` : ""}</div>
+    ${exText(q, v) ? `<div class="pre">${esc(exText(q, v))}</div>` : ""}
+    ${opts.length ? `<div class="pre small">${opts.map(([id, t]) => `${esc(id)}: ${esc(t)}`).join("\n")}</div>` : ""}
+    ${v.n ? `<div class="note pre">${esc(v.n)}</div>` : ""}</div>`;
+}
+function explainHtml(q, sups = []) {
+  const P = exPick(q), mode = S.settings.exMode;
+  let body;
+  if (!P) body = q.explanation ? `<div class="pre">${esc(q.explanation)}</div>` : "";
+  else if (mode === "parallel") body = [P.main, ...P.others].map((v, i) => exBlock(q, v, i > 0, i ? "" : "main")).join("");
+  else {
+    body = `${exText(q, P.main) ? `<div class="pre">${esc(exText(q, P.main))}</div>` : ""}
+      ${P.main.ans ? `<p class="small"><span class="tag warn">この解説での正解: ${esc(P.main.ans.join(", "))}</span></p>` : ""}
+      ${P.others.length ? `<p class="small muted exsrc">解説: ${esc(P.main.by)}${mode === "single" ? `（ほか ${P.others.length} 人の解説あり）` : ""}</p>` : ""}`;
+    if (mode === "prefer" && P.others.length) body += `<div class="exothers"><div class="small">他のユーザーの解説：</div>${P.others.map((v) => exBlock(q, v, true)).join("")}</div>`;
+  }
+  if (!body && !q.note && !sups.length) return "";
+  return `<div class="explain">${body}${q.note ? `<div class="note pre">${esc(q.note)}</div>` : ""}
+    ${sups.length ? `<div class="sups"><b class="small">AI補足</b>${sups.map(supHtml).join("")}</div>` : ""}</div>`;
 }
 function dots() {
   const s = S.session;
@@ -529,22 +775,21 @@ function renderQuestion() {
       if (q.answer.includes(o.id)) { cls += " correct"; mark = "正解"; }
       else if (s.picked.has(o.id)) { cls += " wrong"; mark = "×"; }
     }
-    const ex = s.answered && o.expl ? `<span class="expl pre">${esc(o.expl)}</span>` : "";
+    const oe = s.answered ? optExpl(q, o) : "";
+    const ex = oe ? `<span class="expl pre">${esc(oe)}</span>` : "";
     const tf = (q.flags || []).includes("○×");
     return `<button class="${cls}${tf ? " tf" : ""}" data-o="${esc(o.id)}" ${s.answered ? "disabled" : ""}>
       <span class="lab">${esc(o.id)}</span><span class="optbody"><span class="pre">${esc(tf ? "" : o.text)}</span>${ex}</span><span class="mark">${mark}</span></button>`;
   }).join("");
   let after = "";
-  if (s.answered && q.kind !== "written") {
+  if (s.answered && !isW(q)) {
     const r = s.results[s.i];
     after = `<div class="verdict ${r.ok ? "ok" : "ng"}">${r.ok ? "正解" : "不正解"}　<span class="small muted">正解: ${esc(q.answer.join(", "))}</span></div>`;
   }
   const sups = s.answered ? supsFor(q) : [];
-  const explain = s.answered && (q.explanation || q.note || sups.length)
-    ? `<div class="explain"><div class="pre">${esc(q.explanation)}</div>${q.note ? `<div class="note pre">${esc(q.note)}</div>` : ""}
-       ${sups.length ? `<div class="sups"><b class="small">AI補足</b>${sups.map(supHtml).join("")}</div>` : ""}</div>` : "";
+  const explain = s.answered ? explainHtml(q, sups) : "";
   let buttons;
-  if (q.kind === "written") {
+  if (isW(q)) {
     buttons = s.answered ? `<button data-self="0">できなかった</button><button class="primary" data-self="1">できた</button>`
       : `<button class="primary" id="reveal">答えを見る</button>`;
   } else {
@@ -556,7 +801,7 @@ function renderQuestion() {
       <button class="ghost small" id="report">形式の不備を報告</button></div>
     <div class="card">
       <div class="qhead">${tags(q)}</div>
-      <div class="stem pre">${esc(q.stem)}</div>
+      <div class="stem pre">${esc(q.stem)}</div>${imgsHtml(q)}
       ${multi && !s.answered ? `<p class="small muted">${q.answer.length}つ選んでください</p>` : ""}
       <div class="opts">${optHtml}</div>
       ${s.hint || s.answered ? (q.hint ? `<div class="hint pre">💡 ${esc(q.hint)}</div>` : "") : ""}
@@ -583,6 +828,7 @@ function renderQuestion() {
     s.results[s.i] = { q, ok, picked: ok ? "自己採点○" : "自己採点×" }; record(q, ok); next();
   }));
   bindSupDelete(renderQuestion);
+  bindSrc(app(), q); bindImgs();
   if (S.chats[q.id]?.length) mountChat($("#askbox"), q.subject, q);
   window.scrollTo({ top: 0 });
 }
@@ -1012,12 +1258,12 @@ function renderCard() {
   const ans = q.options.filter((o) => q.answer.includes(o.id));
   const tf = (q.flags || []).includes("○×");
   const front = `<div class="face-label">問題（タップで裏返す）</div><div class="qhead">${tags(q)}</div>
-    <div class="stem pre">${esc(q.stem)}</div>
+    <div class="stem pre">${esc(q.stem)}</div>${imgsHtml(q)}
     ${q.options.length && !tf ? `<div class="small pre muted">${q.options.map((o) => `${o.id}. ${esc(o.text)}`).join("\n")}</div>` : ""}`;
   const back = `<div class="face-label">答え</div>
     ${ans.length ? `<div class="answer-big pre">${ans.map((o) => (tf ? esc(o.id) : `${esc(o.id)}. ${esc(o.text)}`)).join("\n")}</div>` : ""}
-    ${ans.map((o) => (o.expl ? `<div class="pre small">${esc(o.expl)}</div>` : "")).join("")}
-    <div class="explain pre">${esc(q.explanation)}</div>${q.note ? `<div class="note pre">${esc(q.note)}</div>` : ""}`;
+    ${ans.map((o) => (optExpl(q, o) ? `<div class="pre small">${esc(optExpl(q, o))}</div>` : "")).join("")}
+    ${explainHtml(q)}`;
   app().innerHTML = `<div class="card flash" id="fc">${s.flipped ? back : front}</div>
    <div class="actions row">
      ${s.flipped && hasSlides(q) ? `<button id="slb">スライド</button>` : ""}
@@ -1025,6 +1271,7 @@ function renderCard() {
                  : `<button id="flip" class="primary grow">裏返す <kbd>Space</kbd></button>`}
    </div>`;
   $("#fc").onclick = () => { s.flipped = !s.flipped; renderCard(); };
+  bindSrc($("#fc"), q); bindImgs($("#fc"));
   $("#flip") && ($("#flip").onclick = () => { s.flipped = true; renderCard(); });
   const mark = (ok) => {
     record(q, ok); s.results.push({ q, ok, picked: ok ? "カード○" : "カード×" });
@@ -1050,6 +1297,11 @@ function renderCardsDone() {
 }
 
 // ---------------------------------------------------------------- settings
+function exUsers() {
+  const set = new Set();
+  for (const q of Object.values(S.byId)) for (const v of q.ex || []) if (v.by) set.add(v.by);
+  return [...set].sort();
+}
 function renderSettings() {
   S.view = "settings"; setTitle("設定");
   const n = Object.keys(S.progress).length;
@@ -1058,9 +1310,19 @@ function renderSettings() {
     <div class="row" style="margin-top:8px"><button id="switch">ユーザーを切り替え／ログアウト</button>${S.api ? `<button id="resync">今すぐ同期</button>` : ""}${S.online ? `<button id="chpin">PIN を変更</button>` : ""}</div></div>
     <div class="card"><b>進捗データ</b><p class="small muted">記録 ${n} 問。バックアップや手動の引っ越し用。</p>
     <div class="row"><button id="exp">書き出す（JSON）</button><button id="impb">読み込む</button><input type="file" id="imp" accept=".json" hidden></div></div>
+    <div class="card"><b>解説の表示</b><p class="small muted">同じ問題に複数のユーザーの解説があるときの表示方法（すべての問題に適用）。15文字以下のごく短い解説は、詳しい解説があればそちらを使います。</p>
+      <div class="chips">${Object.entries(EX_MODES).map(([k, v]) => `<button class="chip ${S.settings.exMode === k ? "on" : ""}" data-exm="${k}">${v}</button>`).join("")}</div>
+      <p class="small muted" style="margin-top:6px">${{ single: "選んだユーザーの解説だけを表示（その人の解説がなければ、いちばん新しく追加された解説）。",
+        prefer: "選んだユーザーの解説を表示し、その下に他のユーザーの解説を目立たない色で並べます。", parallel: "すべてのユーザーの解説を、区切って並べます。" }[S.settings.exMode]}</p>
+      <label class="field">優先するユーザー</label>
+      <select id="exu"><option value="">自分 → ノートの持ち主 → 最新の順</option>${exUsers().map((u) => `<option ${u === S.settings.exUser ? "selected" : ""}>${esc(u)}</option>`).join("")}</select></div>
     <div class="card"><b>その他</b><div class="row" style="margin-top:8px"><button id="reset">この端末の進捗を消去</button></div></div>
+    ${S.online ? `<div class="card">${advancedHtml()}</div>` : ""}
     <p class="small muted">データ更新: ${esc(S.index.built)}</p>`;
   $("#switch").onclick = () => { localStorage.removeItem(LS.pw); sessionStorage.removeItem(LS.pw); location.reload(); };
+  app().querySelectorAll("[data-exm]").forEach((b) => (b.onclick = () => { S.settings.exMode = b.dataset.exm; save(LS.set, S.settings); renderSettings(); }));
+  $("#exu").onchange = (e) => { S.settings.exUser = e.target.value; save(LS.set, S.settings); };
+  if (S.online) { bindAdvanced(renderSettings); const det = app().querySelector("details.adv"); if (S._advOpen) det.open = true; det.ontoggle = () => (S._advOpen = det.open); }
   $("#chpin") && ($("#chpin").onclick = async () => {
     const pin = await askPin("change");
     if (pin !== null) { try { const t = await pinToken(pin, S.user); await call("POST", "/api/pin", { pin: t }); S.pin = t; localStorage.setItem("mq.pin:" + S.user, t); toast("PIN を変更しました"); } catch (e) { toast("変更できません: " + e.message); } }
@@ -1091,7 +1353,7 @@ document.addEventListener("keydown", (e) => {
   const s = S.session;
   if (S.view === "quiz" && s) {
     const q = s.qs[s.i];
-    if (e.key === "Enter") { e.preventDefault(); if (q.kind === "written") { if (!s.answered) { s.answered = true; renderQuestion(); } } else s.answered ? next() : submit(); return; }
+    if (e.key === "Enter") { e.preventDefault(); if (isW(q)) { if (!s.answered) { s.answered = true; renderQuestion(); } } else s.answered ? next() : submit(); return; }
     if (e.key.toLowerCase() === "h" && !s.answered && q.hint) { s.hint = true; renderQuestion(); return; }
     const k = e.key.toLowerCase();
     if ((q.flags || []).includes("○×") && (k === "o" || k === "x")) { choose(k === "o" ? "○" : "×"); return; }

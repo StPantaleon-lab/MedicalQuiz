@@ -1,0 +1,363 @@
+"""PDF の試験問題（問題冊子・別冊（画像）・正答表）をルールで問題データにする。AI は使わない。
+
+想定している形（医師国家試験の配布 PDF と同じ並び。定期試験の PDF でも同じ形なら読める）:
+  問題冊子 : 「1 〜はどれか。」の行で問題が始まり、「ａ　…」〜「ｅ　…」が選択肢。
+             計算問題は「解答：①．②③ g/gCr」と数字の欄（選択肢なし）。
+             画像は「（別冊No. 1Ａ）を別に示す」→ 別冊 PDF に載っている。
+  別冊     : 各ページに「No. 1 Ａ（A 問題 16）」の見出しと画像。見出しの下の範囲を切り出す。
+  正答表   : 「A001 A」「A013 CE」「A074 040」のように 冊子記号＋問題番号 と 正答。
+問題冊子のページに直接画像が貼られている場合は、その画像の位置の直前で始まった問題に付ける。
+"""
+from __future__ import annotations
+
+import io
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from notebook import Option, Question, sha, validate
+
+CIRC = "①②③④⑤⑥⑦⑧⑨⑩"
+FW_OPT = "ａｂｃｄｅｆｇｈ"
+
+
+def _n(s: str) -> str:
+    return unicodedata.normalize("NFKC", s or "")
+
+
+def _fitz():
+    try:
+        import pymupdf as fitz  # type: ignore
+    except ImportError:
+        import fitz  # type: ignore
+    return fitz
+
+
+@dataclass
+class Line:
+    page: int
+    y: float
+    x: float
+    text: str
+
+
+@dataclass
+class PdfSet:
+    questions: list = field(default_factory=list)   # Question（q._imgs = [(bytes, cap)]）
+    report: list = field(default_factory=list)
+    kind: str = "past"
+
+
+# ---------------------------------------------------------------------------
+def page_lines(doc) -> list[Line]:
+    """ページごとに、同じ高さの文字をつないだ行。上下の余白（ページ番号・柱）は除く。"""
+    out = []
+    for pn, page in enumerate(doc):
+        H = page.rect.height
+        rows: list[list] = []
+        for b in page.get_text("dict")["blocks"]:
+            for l in b.get("lines", []):
+                t = "".join(s["text"] for s in l["spans"])
+                if not t.strip():
+                    continue
+                x0, y0, x1, y1 = l["bbox"]
+                if y0 < H * 0.06 or y1 > H * 0.93:
+                    continue
+                for r in rows:
+                    if abs(r[0] - y0) < 3:
+                        r[1].append((x0, t))
+                        break
+                else:
+                    rows.append([y0, [(x0, t)]])
+        for y, parts in sorted(rows, key=lambda r: r[0]):
+            parts.sort()
+            out.append(Line(pn, y, parts[0][0], " ".join(t for _, t in parts).strip()))
+    # 柱・ページ番号（数字を除くと多くのページに出てくる短い行）を除く
+    from collections import Counter
+    key = lambda t: re.sub(r"[\d０-９\s#]+", "", re.sub(r"[\d０-９]+", "#", _n(t))) + ("#" if re.search(r"\d", _n(t)) else "")
+    cnt = Counter()
+    for pn in {l.page for l in out}:
+        cnt.update({key(l.text) for l in out if l.page == pn})
+    n_pages = max(1, len({l.page for l in out}))
+    common = {k for k, c in cnt.items() if c >= max(3, n_pages * 0.3) and len(k) < 40 and re.search(r"#", k)}
+    return [l for l in out if key(l.text) not in common]
+
+
+def classify(doc) -> str:
+    """questions / figures / answers / ""（読めない）"""
+    text = "".join(p.get_text() for p in doc)
+    if re.search(r"[A-F]\d{3}\s+[A-E0-9]", text) and re.search(r"正答|正解|解答", text):
+        return "answers"
+    if len(re.findall(r"No\.\s*\d+[\s\S]{0,14}?問題\s*\d+", _n(text))) >= 2:
+        return "figures"
+    if len(re.findall(r"(?m)^\s*[ａ-ｅ]　", text)) >= 10 or len(re.findall(r"(?m)^\s*[a-e][\s.．)）]", _n(text))) >= 10:
+        return "questions"
+    return ""
+
+
+def exam_id(doc, fallback: str) -> tuple[str, str]:
+    """(回, 冊子記号)。例: ("120", "A")"""
+    t = _n(doc[0].get_text())
+    m = re.search(r"(?m)^\s*(\d{2,3})\s*\n?\s*([A-F])\s*$", t)
+    if m:
+        return m.group(1), m.group(2)
+    m = re.search(r"第\s*(\d{2,3})\s*回", t)
+    return (m.group(1) if m else fallback), ""
+
+
+# ---------------------------------------------------------------------------
+Q_RE = re.compile(r"^\s*(\d{1,3})\s+(?![.．、)）])(\S.*)$")
+OPT_RE = re.compile(r"^\s*([a-hａ-ｈ])[\s　.．)）]\s*(.*)$")
+GRID_RE = re.compile(r"^[\s　\d①-⑳]+$")
+
+
+@dataclass
+class RawQ:
+    num: int
+    page: int
+    y: float
+    stem: list = field(default_factory=list)
+    opts: list = field(default_factory=list)   # [[id, text]]
+    figs: list = field(default_factory=list)   # 別冊の No.
+    done: bool = False
+
+
+def parse_questions(lines: list[Line]) -> list[RawQ]:
+    qs: list[RawQ] = []
+    cur: RawQ | None = None
+    expect = 1
+    after_bessatsu = False
+    for ln in lines:
+        t = ln.text
+        m = Q_RE.match(t)
+        if m and cur is not None and int(m.group(1)) == cur.num and not cur.opts and not cur.figs:
+            # 同じ番号で始まる行がまた来た → 前のは説明文などの誤検出だった（例: 表紙の記入例）
+            qs.pop()
+            expect = cur.num
+            cur = None
+        if m and int(m.group(1)) == expect and (cur is None or len(cur.opts) >= 2 or _is_calc(cur)):
+            cur = RawQ(expect, ln.page, ln.y, [m.group(2).strip()])
+            qs.append(cur)
+            expect += 1
+            after_bessatsu = False
+            continue
+        if cur is None:
+            continue
+        if re.match(r"^[\s　]*別[\s　]*冊[\s　]*$", t):
+            after_bessatsu = True
+            cur.done = True
+            continue
+        if after_bessatsu:
+            for no in re.findall(r"No\.\s*(\d+)", _n(t)):
+                cur.figs.append(int(no))
+            continue
+        mo = OPT_RE.match(t)
+        nxt = chr(ord("a") + len(cur.opts))
+        if mo and _n(mo.group(1)).lower() == nxt and (cur.opts or len(cur.stem) >= 1):
+            cur.opts.append([nxt, mo.group(2).strip()])
+            continue
+        if GRID_RE.match(t) and _is_calc(cur):
+            continue
+        if cur.opts:
+            cur.opts[-1][1] += ("\n" if cur.opts[-1][1] else "") + t.strip()
+        else:
+            cur.stem.append(t.strip())
+    return qs
+
+
+def _is_calc(q: RawQ) -> bool:
+    return any("解答" in s and re.search(r"[①-⑳]", s) for s in q.stem)
+
+
+def _join(lines) -> str:
+    out = ""
+    for s in lines:
+        s = s.replace("　", " ").strip()
+        if not s:
+            continue
+        # 日本語の途中で折り返した行はそのままつなぐ／英文はスペースで
+        if out and re.search(r"[A-Za-z0-9,.]$", out) and re.match(r"[A-Za-z0-9(]", s):
+            out += " " + s
+        elif out and (out.endswith("。") or out.endswith("？") or re.match(r"^[（(]?[①-⑳]|^[ａ-ｅ]", s) or s.startswith("指導医") or s.startswith("研修医")):
+            out += "\n" + s
+        else:
+            out += s
+    return out
+
+
+def parse_answers(doc) -> dict[str, dict[int, str]]:
+    """{冊子記号: {問題番号: 正答}}"""
+    text = "\n".join(p.get_text() for p in doc)
+    out: dict[str, dict[int, str]] = {}
+    for b, n, a in re.findall(r"\b([A-F])(\d{3})\s+([A-E]{1,5}|\d{1,4})(?=\s|$)", text):
+        out.setdefault(b, {})[int(n)] = a
+    if not out:   # 「問1 a」「1 a」形式
+        for n, a in re.findall(r"(?m)^\s*問?\s*(\d{1,3})\s*[:：.．\s]\s*([a-eａ-ｅA-E]{1,5}|\d{1,4})\s*$", _n(text)):
+            out.setdefault("", {})[int(n)] = a
+    return out
+
+
+def fill_calc(template: str, digits: str) -> str:
+    t = template
+    for i, d in enumerate(digits):
+        t = t.replace(CIRC[i], d, 1)
+    t = _n(t)
+    t = re.sub(r"(?<=[\d.])\s+(?=\d)", "", t)
+    return t.strip()
+
+
+# ---------------------------------------------------------------------------
+LABEL_RE = re.compile(r"No\.\s*(\d+)\s*([A-ZＡ-Ｚ])?\s*[（(]\s*([A-FＡ-Ｆ])?\s*問題\s*(\d+)\s*[)）]")
+
+
+def figure_regions(doc) -> list[tuple[str, int, str, bytes]]:
+    """別冊 → [(冊子記号, 問題番号, 見出し, PNG)]"""
+    fitz = _fitz()
+    out = []
+    for page in doc:
+        H, W = page.rect.height, page.rect.width
+        labels = []
+        for b in page.get_text("dict")["blocks"]:
+            txt = _n("".join(s["text"] for l in b.get("lines", []) for s in l["spans"]))
+            m = LABEL_RE.search(txt)
+            if m:
+                dirs = [l.get("dir", (1, 0)) for l in b.get("lines", [])]
+                labels.append((b["bbox"], m, dirs[0] if dirs else (1, 0)))
+        if not labels:
+            continue
+        labels.sort(key=lambda x: x[0][1])
+        imgs = [r for x in page.get_images() for r in page.get_image_rects(x[0])]
+        above = bool(imgs) and min(r.y0 for r in imgs) < labels[0][0][1] - 5   # 見出しが画像の下にある配置
+        top, bottom = H * 0.06, H * 0.89
+        for i, (bb, m, d) in enumerate(labels):
+            vertical = abs(d[1]) > abs(d[0])
+            if len(labels) == 1 and vertical:
+                y0, y1 = top, bottom
+            elif len(labels) == 1:
+                y0, y1 = (top, bb[1]) if above else (bb[3], bottom)
+            elif above:
+                y0 = labels[i - 1][0][3] if i else top
+                y1 = bb[1]
+            else:
+                y0 = bb[3]
+                y1 = labels[i + 1][0][1] if i + 1 < len(labels) else bottom
+            clip = fitz.Rect(W * 0.05, y0, W * 0.95, y1)
+            pix = page.get_pixmap(dpi=150, clip=clip)
+            png = _trim(pix.tobytes("png"), rotate=(d[1] != 0 and abs(d[1]) > abs(d[0])) and d[1])
+            no, sub, book, qn = m.group(1), _n(m.group(2) or ""), _n(m.group(3) or ""), int(m.group(4))
+            out.append((book, qn, f"別冊 No.{no}{(' ' + sub) if sub else ''}", png))
+    return out
+
+
+def _trim(png: bytes, rotate=0) -> bytes:
+    """白い余白を切り、縦書きの見出しのページ（横長の図）は回転して正立させる。"""
+    try:
+        from PIL import Image, ImageChops  # type: ignore
+    except ImportError:
+        return png
+    im = Image.open(io.BytesIO(png)).convert("RGB")
+    bg = Image.new("RGB", im.size, (255, 255, 255))
+    diff = ImageChops.difference(im, bg).convert("L").point(lambda v: 255 if v > 24 else 0)
+    box = diff.getbbox()
+    if box:
+        pad = 8
+        im = im.crop((max(0, box[0] - pad), max(0, box[1] - pad), min(im.width, box[2] + pad), min(im.height, box[3] + pad)))
+    if rotate:
+        im = im.rotate(-90 if rotate < 0 else 90, expand=True)
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    return b.getvalue()
+
+
+def inline_images(doc, raws: list[RawQ]) -> dict[int, list[bytes]]:
+    """問題冊子のページに直接貼られた画像 → 直前に始まった問題へ。"""
+    fitz = _fitz()
+    out: dict[int, list[bytes]] = {}
+    starts = sorted((r.page, r.y, r.num) for r in raws)
+    for pn, page in enumerate(doc):
+        for x in page.get_images():
+            for rect in page.get_image_rects(x[0]):
+                if rect.width < 60 or rect.height < 40:
+                    continue
+                prev = [s for s in starts if (s[0], s[1]) <= (pn, rect.y0 + 1)]
+                if not prev:
+                    continue
+                pix = page.get_pixmap(dpi=150, clip=rect)
+                out.setdefault(prev[-1][2], []).append(pix.tobytes("png"))
+    return out
+
+
+# ---------------------------------------------------------------------------
+def parse_pdf_set(paths: list[Path], subject: str, cat_hint: str = "") -> PdfSet:
+    fitz = _fitz()
+    res = PdfSet()
+    books, figs, answers = [], [], {}
+    for p in paths:
+        try:
+            doc = fitz.open(p)
+        except Exception as e:  # noqa: BLE001
+            res.report.append(f"{p.name}: PDF を開けません（{e}）")
+            continue
+        c = classify(doc)
+        alltext = "".join(pg.get_text() for pg in doc[:3])
+        if "国家試験" in alltext or "DKIX" in alltext:
+            res.kind = "kokushi"
+        elif re.search(r"\bCBT\b", alltext):
+            res.kind = "cbt"
+        if c == "questions":
+            books.append((p, doc))
+        elif c == "figures":
+            figs.append((p, doc))
+        elif c == "answers":
+            for b, d in parse_answers(doc).items():
+                answers.setdefault(b, {}).update(d)
+        else:
+            res.report.append(f"{p.name}: 問題・別冊・正答表のどれか判別できませんでした（読み飛ばし）")
+    if cat_hint in ("kokushi", "cbt", "past"):
+        res.kind = cat_hint
+    fig_by: dict[tuple, list] = {}
+    for p, doc in figs:
+        for book, qn, cap, png in figure_regions(doc):
+            fig_by.setdefault((book, qn), []).append((png, cap))
+    for p, doc in books:
+        exam, book = exam_id(doc, p.stem)
+        lines = page_lines(doc)
+        raws = parse_questions(lines)
+        inl = inline_images(doc, raws)
+        ans = answers.get(book) or answers.get("") or {}
+        group = f"第{exam}回{book}" if exam.isdigit() else exam
+        tag = {"kokushi": "国試", "cbt": "CBT"}.get(res.kind, "")
+        nfig = 0
+        for r in raws:
+            stem = _join(r.stem)
+            src = f"{group} 問{r.num}"
+            q = Question(id=f"{subject}|K|{sha(group, str(r.num), stem[:60])}", subject=subject, kind=res.kind,
+                         unit="未分類", source=src, label=f"{tag} {src}".strip(),
+                         raw={"問題文": stem, "選択肢": r.opts})
+            a = ans.get(r.num, "")
+            if _is_calc(r):
+                m = re.search(r"解答[:：]\s*(.+)", stem)
+                tpl = m.group(1).strip() if m else ""
+                q.stem = re.sub(r"\n?解答[:：].*", "", stem).strip() + (f"\n（解答欄: {tpl}）" if tpl else "")
+                q.fmt = "written"
+                q.explanation = f"正解: {fill_calc(tpl, a) if tpl and a.isdigit() else a}" if a else ""
+                q.answer = [a] if a else []
+            else:
+                q.stem = stem
+                q.options = [Option(i, _join(t.split("\n"))) for i, t in r.opts]
+                q.answer = [c.lower() for c in a] if a and not a.isdigit() else []
+            pics = [(png, cap) for png, cap in fig_by.get((book, r.num), [])]
+            pics += [(b, "") for b in inl.get(r.num, [])]
+            q._imgs = pics
+            nfig += len(pics)
+            if re.search(r"別冊|(?:写真|図|像)(?:を|とを)?(?:別に)?示す", stem):
+                q.flags.append("画像")
+            if not a:
+                q.issues.append("no_answer")
+            q.issues = sorted(set(q.issues) | set(validate(q)))
+            res.questions.append(q)
+        res.report.append(f"{p.name}: {group} {len(raws)} 問（正答あり {sum(1 for r in raws if r.num in ans)}、画像 {nfig} 枚）")
+    if not books:
+        res.report.append("問題冊子の PDF が見つかりませんでした")
+    return res
