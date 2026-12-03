@@ -8,7 +8,7 @@ const ACCESS_SALT = "med-quiz-access-v1", ACCESS_ITER = 100000;
 
 const S = {
   meta: null, key: null, index: null, subjects: {}, byId: {}, orig: {},
-  user: "", access: "", api: null, online: false,
+  user: "", access: "", pin: "", names: [], api: null, online: false,
   progress: {}, dirty: new Set(), all: {}, sups: [], chats: {},
   settings: load(LS.set, { n: 5, kinds: {}, units: {} }),
   session: null, view: "lock",
@@ -41,6 +41,33 @@ async function accessToken(pw) {
   const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: new TextEncoder().encode(ACCESS_SALT), iterations: ACCESS_ITER, hash: "SHA-256" }, base, 256);
   return [...new Uint8Array(bits)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
+async function pinToken(pin, user) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: new TextEncoder().encode("med-quiz-pin-v1:" + user), iterations: 100000, hash: "SHA-256" }, base, 256);
+  return [...new Uint8Array(bits)].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+function askPin(mode, msg = "") { // mode: new | enter | change → PIN 文字列 / null（あとで）
+  return new Promise((res) => {
+    const title = { new: "PIN を決める", enter: "PIN を入力", change: "PIN を変更" }[mode];
+    const note = {
+      new: `「${esc(S.user)}」は、まだ PIN が登録されていません。この名前を自分だけが使えるよう、PIN（4文字以上。数字でも可）を決めてください。<b>別の人の名前を間違えて入力していないか</b>も確認してください。`,
+      enter: `「${esc(S.user)}」の PIN を入力してください。ユーザー名を打ち間違えている場合は「戻る」から入り直してください。`,
+      change: `新しい PIN を入力してください。`,
+    }[mode];
+    app().innerHTML = `<form class="card lock" id="pf"><h2 style="margin-top:0">${title}</h2><p class="small">${note}</p>
+      <input type="password" id="p1" autocomplete="${mode === "enter" ? "current-password" : "new-password"}" minlength="4" maxlength="32" required>
+      ${mode !== "enter" ? `<label class="field">もう一度</label><input type="password" id="p2" autocomplete="new-password" minlength="4" maxlength="32" required>` : ""}
+      <p class="small" id="pm" style="color:#c0392b">${esc(msg)}</p>
+      <div class="row end"><button type="button" id="pc">${mode === "enter" ? "戻る" : "あとで（この端末だけで使う）"}</button><button class="primary">決定</button></div></form>`;
+    $("#p1").focus();
+    $("#pc").onclick = () => res(null);
+    $("#pf").onsubmit = (e) => {
+      e.preventDefault();
+      if ($("#p2") && $("#p2").value !== $("#p1").value) { $("#pm").textContent = "2つの PIN が一致しません。"; return; }
+      res($("#p1").value);
+    };
+  });
+}
 async function open(blob, key = S.key) {
   const buf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(blob.iv) }, key, b64(blob.ct));
   const stream = new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"));
@@ -51,7 +78,7 @@ async function open(blob, key = S.key) {
 async function call(method, path, body, raw = false) {
   const r = await fetch(S.api + path, {
     method, body: body ? JSON.stringify(body) : undefined,
-    headers: { "content-type": "application/json", "x-access": S.access, "x-user": encodeURIComponent(S.user) },
+    headers: { "content-type": "application/json", "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "" },
   });
   if (raw) { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status); return r; }
   const d = await r.json().catch(() => ({}));
@@ -97,7 +124,21 @@ async function unlock(pw, user, remember) {
 
 async function connect() {
   try {
-    await call("GET", "/api/ping");
+    S.pin = localStorage.getItem("mq.pin:" + S.user) || "";
+    let st = (await call("GET", "/api/ping")).pin, msg = "";
+    for (let i = 0; st !== "ok" && i < 5; i++) {
+      const pin = await askPin(st === "none" ? "new" : "enter", msg);
+      if (pin === null) {
+        if (st === "bad") { localStorage.removeItem(LS.pw); sessionStorage.removeItem(LS.pw); location.reload(); await new Promise(() => {}); }
+        throw new Error("PIN が未設定です");
+      }
+      S.pin = await pinToken(pin, S.user);
+      if (st === "none") await call("POST", "/api/pin", { pin: S.pin });
+      st = (await call("GET", "/api/ping")).pin;
+      msg = st === "ok" ? "" : "PIN が違います。";
+    }
+    if (st !== "ok") throw new Error("PIN が確認できません");
+    localStorage.setItem("mq.pin:" + S.user, S.pin);
     S.online = true;
     await Promise.all([pullProgress(), pullOverrides(), pullSups()]);
     await pushProgress(true);
@@ -133,7 +174,7 @@ function better(a, b) { // a の方が新しい記録か
 }
 async function pullProgress() {
   const d = await call("GET", "/api/progress");
-  S.all = d.users || {};
+  S.all = d.users || {}; S.names = d.names || [];
   const mine = S.all[S.user] || {};
   for (const [qid, r] of Object.entries(mine)) if (better(r, S.progress[qid])) S.progress[qid] = r;
   for (const [qid, r] of Object.entries(S.progress)) if (better(r, mine[qid])) S.dirty.add(qid);
@@ -320,6 +361,7 @@ function renderSubject(name) {
 function renderEveryone() {
   S.view = "everyone"; setTitle("みんなの進捗");
   const users = Object.keys(S.all).sort((a, b) => (a === S.user ? -1 : b === S.user ? 1 : a.localeCompare(b)));
+  for (const n of S.names) if (!users.includes(n)) users.push(n);
   if (!users.includes(S.user)) users.unshift(S.user);
   const subs = S.index.subjects.map((s) => s.name);
   const cell = (u, qs) => {
@@ -666,12 +708,17 @@ function renderSettings() {
   const n = Object.keys(S.progress).length;
   app().innerHTML = `<div class="card"><b>${esc(S.user)}</b> でログイン中。
     ${S.api ? (S.online ? "進捗は同期サーバーに保存され、同じユーザー名ならどの端末でも共有されます。" : "同期サーバーに接続できていません（この端末に保存中。接続できたときにまとめて送ります）。") : "同期サーバーは未設定です（進捗はこの端末だけ）。"}
-    <div class="row" style="margin-top:8px"><button id="switch">ユーザーを切り替え／ログアウト</button>${S.api ? `<button id="resync">今すぐ同期</button>` : ""}</div></div>
+    <div class="row" style="margin-top:8px"><button id="switch">ユーザーを切り替え／ログアウト</button>${S.api ? `<button id="resync">今すぐ同期</button>` : ""}${S.online ? `<button id="chpin">PIN を変更</button>` : ""}</div></div>
     <div class="card"><b>進捗データ</b><p class="small muted">記録 ${n} 問。バックアップや手動の引っ越し用。</p>
     <div class="row"><button id="exp">書き出す（JSON）</button><button id="impb">読み込む</button><input type="file" id="imp" accept=".json" hidden></div></div>
     <div class="card"><b>その他</b><div class="row" style="margin-top:8px"><button id="reset">この端末の進捗を消去</button></div></div>
     <p class="small muted">データ更新: ${esc(S.index.built)}</p>`;
   $("#switch").onclick = () => { localStorage.removeItem(LS.pw); sessionStorage.removeItem(LS.pw); location.reload(); };
+  $("#chpin") && ($("#chpin").onclick = async () => {
+    const pin = await askPin("change");
+    if (pin !== null) { try { const t = await pinToken(pin, S.user); await call("POST", "/api/pin", { pin: t }); S.pin = t; localStorage.setItem("mq.pin:" + S.user, t); toast("PIN を変更しました"); } catch (e) { toast("変更できません: " + e.message); } }
+    renderSettings();
+  });
   $("#resync") && ($("#resync").onclick = async () => { await connect(); toast(S.online ? "同期しました" : "接続できません"); renderSettings(); });
   $("#exp").onclick = () => {
     const blob = new Blob([JSON.stringify({ user: S.user, progress: S.progress, settings: S.settings }, null, 1)], { type: "application/json" });

@@ -38,7 +38,8 @@ class Remote:
         if body is not None:
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(self.url + path, data=data, method=method, headers={
-            "Authorization": f"Bearer {self.token}", "Content-Type": ctype})
+            "Authorization": f"Bearer {self.token}", "Content-Type": ctype,
+            "User-Agent": "med-quiz-publish/1.0"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             txt = r.read().decode("utf-8")
             return json.loads(txt) if txt else {}

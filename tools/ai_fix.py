@@ -48,7 +48,8 @@ class AI:
         }).encode("utf-8")
         for attempt in range(3):
             req = urllib.request.Request(API_URL, data=body, headers={
-                "Content-Type": "application/json", "Authorization": f"Bearer {self.key}"})
+                "Content-Type": "application/json", "Authorization": f"Bearer {self.key}",
+                "User-Agent": "med-quiz-publish/1.0"})
             try:
                 self.calls += 1
                 with urllib.request.urlopen(req, timeout=180) as r:

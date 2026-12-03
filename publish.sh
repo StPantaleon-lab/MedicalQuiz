@@ -12,6 +12,7 @@
 #   -n, --no-push  ビルドだけして push しない
 #   --preview   ビルド後にローカルでサイトを開く（http://localhost:8000）
 #   --remove 科目  その科目をサイトから外す
+#   --reset-pin 名前  そのユーザー名の PIN を解除（次のログインで再設定）
 #   --no-wait   push 後に Pages の反映完了を待たない
 set -euo pipefail
 
@@ -29,7 +30,7 @@ load_env() {
 
 # ---------------------------------------------------------------- 引数
 INIT=0 INITW=0 NOAI=0 NOPUSH=0 PREVIEW=0 NOWAIT=0
-REMOVE=() ARGS=()
+REMOVE=() ARGS=() RESETPIN=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --init) INIT=1 ;;
@@ -38,6 +39,7 @@ while [[ $# -gt 0 ]]; do
     -n|--no-push) NOPUSH=1 ;;
     --preview) PREVIEW=1; NOPUSH=1 ;;
     --no-wait) NOWAIT=1 ;;
+    --reset-pin) shift; RESETPIN="${1:?--reset-pin にはユーザー名が必要です}" ;;
     --remove) shift; REMOVE+=("${1:?--remove には科目名が必要です}") ;;
     -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) ARGS+=("$1") ;;
@@ -202,6 +204,13 @@ resolve_file() {
 # ================================================================= 本体
 load_env
 [[ $INIT -eq 1 ]] && do_init
+if [[ -n "$RESETPIN" ]]; then
+  load_env; [[ -n "${WORKER_URL:-}" ]] || die "WORKER_URL が未設定です（--init-worker）"
+  curl -fsS -X POST "$WORKER_URL/admin/pin/reset" -H "Authorization: Bearer $WORKER_ADMIN_TOKEN" -H "User-Agent: med-quiz-publish/1.0" \
+    -H 'content-type: application/json' -d "$(python3 -c 'import json,sys;print(json.dumps({"user":sys.argv[1]}))' "$RESETPIN")" >/dev/null \
+    && c_ok "「$RESETPIN」の PIN を解除しました（次のログインで再設定）" || die "解除に失敗しました"
+  exit 0
+fi
 [[ $INITW -eq 1 ]] && { ensure_venv; init_worker; }
 load_env
 [[ -n "${QUIZ_PASSWORD:-}" ]] || die ".env がありません。まず ./publish.sh --init を実行してください"

@@ -35,7 +35,7 @@ function corsHeaders(req, env) {
   return ok ? {
     "access-control-allow-origin": origin,
     "access-control-allow-methods": "GET,POST,PUT,DELETE,OPTIONS",
-    "access-control-allow-headers": "content-type,x-access,x-user,authorization",
+    "access-control-allow-headers": "content-type,x-access,x-user,x-pin,authorization",
     "access-control-max-age": "86400",
     vary: "origin",
   } : {};
@@ -65,7 +65,35 @@ async function api(req, env, url) {
   const M = req.method;
   const body = M === "POST" || M === "PUT" ? await req.json().catch(() => ({})) : {};
 
-  if (p === "/ping") return json({ ok: true, user });
+  // ------------------------------------------------ PIN（ユーザー名の本人確認）
+  const urow = await env.DB.prepare("SELECT * FROM users WHERE user = ?").bind(user).first();
+  const ptok = req.headers.get("x-pin") || "";
+  const pinState = async () => {
+    if (!urow) return "none";
+    if (urow.locked_until > now()) throw fail(429, "PIN を続けて間違えたため、しばらく使えません（15分後にやり直してください）");
+    if (ptok && (await sha256hex(ptok)) === urow.pin_hash) {
+      if (urow.fails) await env.DB.prepare("UPDATE users SET fails = 0 WHERE user = ?").bind(user).run();
+      return "ok";
+    }
+    if (!ptok) return "bad";
+    const f = urow.fails + 1;
+    await env.DB.prepare("UPDATE users SET fails = ?, locked_until = ? WHERE user = ?")
+      .bind(f >= 5 ? 0 : f, f >= 5 ? now() + 15 * 60e3 : 0, user).run();
+    return "bad";
+  };
+  if (p === "/ping") return json({ ok: true, user, pin: await pinState() });
+  if (p === "/pin" && M === "POST") { // 新規登録、または（現在の PIN が合えば）変更
+    const st = await pinState();
+    if (st === "bad") throw fail(403, "PIN が違います");
+    const np = String(body.pin || "");
+    if (!/^[0-9a-f]{64}$/.test(np)) throw fail(400, "PIN が不正です");
+    await env.DB.prepare(
+      "INSERT INTO users (user, pin_hash, at) VALUES (?1, ?2, ?3) ON CONFLICT(user) DO UPDATE SET pin_hash = ?2, fails = 0, locked_until = 0, at = ?3",
+    ).bind(user, await sha256hex(np), now()).run();
+    return json({ ok: true });
+  }
+  if ((await pinState()) !== "ok") throw Object.assign(fail(403, "このユーザー名の PIN が必要です"), { code: "pin" });
+
 
   // ------------------------------------------------ 進捗
   if (p === "/progress" && M === "GET") {
@@ -73,7 +101,8 @@ async function api(req, env, url) {
     const { results } = await env.DB.prepare("SELECT user, qid, rec FROM progress WHERE last > ?").bind(since).all();
     const users = {};
     for (const r of results) (users[r.user] ||= {})[r.qid] = JSON.parse(r.rec);
-    return json({ users, at: now() });
+    const reg = await env.DB.prepare("SELECT user FROM users").all();
+    return json({ users, names: reg.results.map((r) => r.user), at: now() });
   }
   if (p === "/progress" && M === "POST") {
     const recs = body.records || {};
@@ -268,6 +297,11 @@ async function admin(req, env, url) {
   const tok = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
   if (!env.ADMIN_TOKEN || tok !== env.ADMIN_TOKEN) throw fail(401, "admin token が違います");
   const p = url.pathname.slice(6), M = req.method;
+  if (p === "/pin/reset" && M === "POST") { // 忘れた PIN の解除（次のログインで再設定）
+    const b = await req.json();
+    await env.DB.prepare("DELETE FROM users WHERE user = ?").bind(String(b.user || "")).run();
+    return json({ ok: true });
+  }
   if (p === "/config" && M === "PUT") {
     const b = await req.json();
     if (b.access_hash) await env.KV.put("cfg:access_hash", b.access_hash);

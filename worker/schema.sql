@@ -47,3 +47,11 @@ CREATE TABLE IF NOT EXISTS ask_count (
   n    INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (user, day)
 );
+
+CREATE TABLE IF NOT EXISTS users (          -- ユーザー名ごとの PIN（本人確認）
+  user         TEXT PRIMARY KEY,
+  pin_hash     TEXT NOT NULL,
+  fails        INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER NOT NULL DEFAULT 0,
+  at           INTEGER
+);
