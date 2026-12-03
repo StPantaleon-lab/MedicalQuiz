@@ -172,3 +172,5 @@ body.sp-side .top { padding-right: 10px; }
     background: var(--card, #fff); border: 1px solid rgba(127,127,127,.35); border-radius: 8px; padding: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.25); max-width: 70vw; }
   #slidepanel .sp-view { padding: 4px 4px 6px; }
 }
+details.qa.arch summary { opacity: .65; }
+details.qa .tag { font-size: 11px; margin-right: 4px; }

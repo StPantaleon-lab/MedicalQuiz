@@ -415,26 +415,52 @@ function renderSubject(name) {
   app().querySelectorAll("[data-u]").forEach((x) => (x.onclick = () => toggle(S.settings.units, x.dataset.u)));
   $("#n").onchange = (e) => { S.settings.n = +e.target.value; save(LS.set, S.settings); };
   bindSupDelete(() => renderSubject(name));
-  if (S.online) drawQaLog(name, "");
+  if (S.online) { drawQaLog(name, ""); pullQa().then(() => { if (S.view === "subject" && $("#qalog")) drawQaLog(name, $("#qaf")?.value || ""); }).catch(() => {}); }
   app().querySelectorAll("[data-slf]").forEach((x) => (x.onclick = () => openSlides(name, null, false, x.dataset.slf)));
   bindGo();
 }
 function drawQaLog(name, filter) {
   const box = $("#qalog"); if (!box) return;
-  const all = S.qa.filter((x) => x.subject === name);
+  const tab = S.qaTab || "mine", arch = !!S.qaArch;
+  const inSubj = S.qa.filter((x) => x.subject === name);
+  const mine = inSubj.filter((x) => x.mine), shared = inSubj.filter((x) => !x.mine || x.shared);
+  const base = tab === "mine" ? mine.filter((x) => arch || !x.archived) : shared;
   const f = filter.trim().toLowerCase();
-  const list = f ? all.filter((x) => (x.question + x.answer + (x.label || "")).toLowerCase().includes(f)) : all;
+  const list = f ? base.filter((x) => (x.question + x.answer + (x.label || "")).toLowerCase().includes(f)) : base;
   const d = (t) => new Date(t).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
-  box.innerHTML = `<b>AIに質問した履歴</b> <span class="small muted">${all.length}件（自分の分だけ。新しい順）</span>
-    ${all.length ? `<input id="qaf" placeholder="履歴を検索" value="${esc(filter)}" style="margin:8px 0">` : `<p class="small muted">まだありません。問題の解説画面や「AIに質問」から質問すると、ここに残ります。</p>`}
-    ${list.map((x) => `<details class="qa"><summary><span class="muted small">${d(x.at)}${x.label ? " ・" + esc(x.label) : ""}</span> ${esc(x.question.length > 70 ? x.question.slice(0, 70) + "…" : x.question)}</summary>
+  const nArch = mine.filter((x) => x.archived).length;
+  box.innerHTML = `<b>AIへの質問</b>
+    <div class="row" style="margin:6px 0;gap:6px;flex-wrap:wrap">
+      <button class="chip small ${tab === "mine" ? "on" : ""}" data-qatab="mine">自分の質問 ${mine.filter((x) => !x.archived).length}</button>
+      <button class="chip small ${tab === "all" ? "on" : ""}" data-qatab="all">みんなの質問 ${shared.length}</button>
+      ${tab === "mine" && nArch ? `<label class="small muted"><input type="checkbox" id="qaarch" ${arch ? "checked" : ""}> アーカイブも表示（${nArch}）</label>` : ""}</div>
+    <p class="small muted">${tab === "mine" ? "自分の質問は、ふだん匿名でみんなに共有されます。共有をやめたいものは「共有解除」できます。" : "共有された質問です。誰の質問かは表示されません。"}</p>
+    ${base.length ? `<input id="qaf" placeholder="質問を検索" value="${esc(filter)}" style="margin:4px 0 8px">` : `<p class="small muted">まだありません。問題の解説画面や「AIに質問」から質問すると、ここに残ります。</p>`}
+    ${list.map((x) => `<details class="qa${x.archived ? " arch" : ""}"><summary><span class="muted small">${d(x.at)}${x.label ? " ・" + esc(x.label) : ""}</span>
+      ${x.mine ? (tab === "all" ? `<span class="tag">自分</span>` : x.shared ? `<span class="tag">共有中</span>` : `<span class="tag gray">非共有</span>`) : ""}${x.archived ? `<span class="tag gray">アーカイブ</span>` : ""}
+      ${esc(x.question.length > 70 ? x.question.slice(0, 70) + "…" : x.question)}</summary>
       <div class="small muted" style="margin-top:6px">質問: ${esc(x.question)}</div><div class="pre" style="margin-top:6px">${md(x.answer)}</div>
-      <div class="row end"><button class="ghost small" data-qadel="${x.id}">削除</button></div></details>`).join("")}`;
+      ${x.mine ? `<div class="row end" style="gap:6px">
+        <button class="ghost small" data-qaset="${x.id}" data-f="shared" data-v="${!x.shared}">${x.shared ? "共有解除" : "共有する"}</button>
+        <button class="ghost small" data-qaset="${x.id}" data-f="archived" data-v="${!x.archived}">${x.archived ? "アーカイブから戻す" : "アーカイブ（非表示）"}</button>
+        <button class="ghost small" data-qadel="${x.id}">削除</button></div>` : ""}</details>`).join("")}`;
+  const redraw = () => drawQaLog(name, $("#qaf", box)?.value ?? filter);
+  box.querySelectorAll("[data-qatab]").forEach((b) => (b.onclick = () => { S.qaTab = b.dataset.qatab; drawQaLog(name, ""); }));
+  const ca = $("#qaarch", box); if (ca) ca.onchange = () => { S.qaArch = ca.checked; redraw(); };
   const qaf = $("#qaf", box);
   if (qaf) qaf.oninput = () => { const pos = qaf.selectionStart; drawQaLog(name, qaf.value); const n = $("#qaf"); n.focus(); n.setSelectionRange(pos, pos); };
+  box.querySelectorAll("[data-qaset]").forEach((b) => (b.onclick = async () => {
+    const id = +b.dataset.qaset, fld = b.dataset.f, v = b.dataset.v === "true";
+    try {
+      await call("PUT", "/api/qa", { id, [fld]: v });
+      const x = S.qa.find((y) => y.id === id); if (x) x[fld] = v;
+      toast(fld === "shared" ? (v ? "みんなに共有しました（匿名）" : "共有を解除しました") : (v ? "アーカイブしました" : "アーカイブから戻しました"));
+      redraw();
+    } catch (e) { toast("変更できません: " + e.message); }
+  }));
   box.querySelectorAll("[data-qadel]").forEach((b) => (b.onclick = async () => {
-    if (!confirm("この履歴を削除しますか？")) return;
-    try { await call("DELETE", "/api/qa?id=" + b.dataset.qadel); S.qa = S.qa.filter((x) => String(x.id) !== b.dataset.qadel); drawQaLog(name, filter); }
+    if (!confirm("この質問を削除しますか？（共有分からも消えます）")) return;
+    try { await call("DELETE", "/api/qa?id=" + b.dataset.qadel); S.qa = S.qa.filter((x) => String(x.id) !== b.dataset.qadel); redraw(); }
     catch (e) { toast("削除できません: " + e.message); }
   }));
 }
@@ -694,7 +720,10 @@ function mountChat(box, subject, q) {
   const key = q ? q.id : "subj:" + subject;
   const hist = (S.chats[key] ||= []);
   const draw = () => {
+    const others = q && S.online ? S.qa.filter((x) => x.qid === q.id && (!x.mine || x.shared) && !hist.some((m) => m.role === "user" && m.content === x.question)) : [];
     box.innerHTML = `<div class="card chat">
+      ${others.length ? `<details class="qa"><summary class="small">この問題へのみんなの質問（${others.length}件）</summary>${others.map((x) =>
+        `<div class="msg user"><div class="pre">${esc(x.question)}</div></div><div class="msg assistant"><div class="pre">${md(x.answer)}</div></div>`).join("")}</details>` : ""}
       ${hist.map((m, i) => `<div class="msg ${m.role}"><div class="pre">${m.role === "assistant" ? md(m.content) : esc(m.content)}</div>
         ${m.role === "assistant" && m.content && !m.pending ? `<div class="row end"><button class="ghost small" data-save="${i}">${m.saved ? "保存済み" : "補足に保存"}</button></div>` : ""}</div>`).join("")}
       <div class="row"><textarea id="askq" class="grow" rows="2" placeholder="${q ? "この問題について質問（例：選択肢cがなぜ誤りか）" : "質問を入力"}"></textarea>
@@ -728,7 +757,7 @@ function mountChat(box, subject, q) {
     ans.pending = false; draw();
     if (ans.content && !ans.content.startsWith("（エラー")) { // 復習用の履歴に残す
       call("POST", "/api/qa", { subject, qid: q ? q.id : null, label: q ? q.label : "", unit: q ? q.unit : "", question: text, answer: ans.content })
-        .then((r) => S.qa.unshift({ id: r.id, subject, qid: q ? q.id : null, label: q ? q.label : "", unit: q ? q.unit : "", question: text, answer: ans.content, at: now() }))
+        .then((r) => S.qa.unshift({ id: r.id, subject, qid: q ? q.id : null, label: q ? q.label : "", unit: q ? q.unit : "", question: text, answer: ans.content, at: now(), mine: true, shared: true, archived: false }))
         .catch(() => {});
     }
     box.scrollIntoView({ block: "end" });

@@ -191,20 +191,34 @@ async function api(req, env, url) {
     return json({ ok: true });
   }
 
-  // ------------------------------------------------ AIに質問の履歴（自分の分だけ）
+  // ------------------------------------------------ AIに質問の履歴（自分の分＋みんなの共有分。共有分は質問者を返さない）
   if (p === "/qa" && M === "GET") {
+    await qaMigrate(env);
     const { results } = await env.DB.prepare(
-      "SELECT id, subject, qid, label, unit, question, answer, at FROM qa_log WHERE user = ? ORDER BY at DESC LIMIT 1000").bind(user).all();
-    return json({ qa: results });
+      `SELECT id, subject, qid, label, unit, question, answer, at, shared, archived, (user = ?1) AS mine FROM qa_log
+       WHERE user = ?1 OR shared = 1 ORDER BY at DESC LIMIT 3000`).bind(user).all();
+    return json({ qa: results.map((x) => x.mine ? { ...x, mine: true, shared: !!x.shared, archived: !!x.archived }
+      : { id: x.id, subject: x.subject, qid: x.qid, label: x.label, unit: x.unit, question: x.question, answer: x.answer, at: x.at, mine: false }) });
   }
   if (p === "/qa" && M === "POST") {
+    await qaMigrate(env);
     const q = String(body.question || "").slice(0, 4000), a = String(body.answer || "").slice(0, 30000);
     if (!q || !a || !body.subject) throw fail(400, "内容がありません");
     const r = await env.DB.prepare(
-      "INSERT INTO qa_log (user, subject, qid, label, unit, question, answer, at) VALUES (?,?,?,?,?,?,?,?) RETURNING id",
+      "INSERT INTO qa_log (user, subject, qid, label, unit, question, answer, at, shared, archived) VALUES (?,?,?,?,?,?,?,?,?,0) RETURNING id",
     ).bind(user, String(body.subject).slice(0, 100), body.qid ? String(body.qid).slice(0, 100) : null,
-      String(body.label || "").slice(0, 200), String(body.unit || "").slice(0, 100), q, a, now()).first();
+      String(body.label || "").slice(0, 200), String(body.unit || "").slice(0, 100), q, a, now(), body.shared === false ? 0 : 1).first();
     return json({ ok: true, id: r.id });
+  }
+  if (p === "/qa" && M === "PUT") { // 自分の質問だけ：共有する／共有解除、アーカイブ／戻す
+    await qaMigrate(env);
+    const id = Number(body.id), sets = [], vals = [];
+    if (typeof body.shared === "boolean") { sets.push("shared = ?"); vals.push(body.shared ? 1 : 0); }
+    if (typeof body.archived === "boolean") { sets.push("archived = ?"); vals.push(body.archived ? 1 : 0); }
+    if (!id || !sets.length) throw fail(400, "変更内容がありません");
+    const r = await env.DB.prepare(`UPDATE qa_log SET ${sets.join(", ")} WHERE id = ? AND user = ?`).bind(...vals, id, user).run();
+    if (!r.meta.changes) throw fail(404, "自分の質問ではないか、見つかりません");
+    return json({ ok: true });
   }
   if (p === "/qa" && M === "DELETE") {
     await env.DB.prepare("DELETE FROM qa_log WHERE id = ? AND user = ?").bind(Number(url.searchParams.get("id")), user).run();
@@ -219,6 +233,14 @@ async function api(req, env, url) {
   throw fail(404, "not found");
 }
 
+let qaReady = false;
+async function qaMigrate(env) { // 既存のDBに共有・アーカイブの列を足す（初回だけ。既にあればエラーを無視）
+  if (qaReady) return;
+  for (const c of ["shared INTEGER NOT NULL DEFAULT 1", "archived INTEGER NOT NULL DEFAULT 0"])
+    try { await env.DB.prepare("ALTER TABLE qa_log ADD COLUMN " + c).run(); } catch (e) {}
+  try { await env.DB.prepare("CREATE INDEX IF NOT EXISTS qa_log_shared ON qa_log (shared, subject, at)").run(); } catch (e) {}
+  qaReady = true;
+}
 async function bump(env, user, kind, limit) {
   const day = today() + ":" + kind;
   const r = await env.DB.prepare(
