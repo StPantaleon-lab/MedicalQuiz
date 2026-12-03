@@ -71,18 +71,22 @@ class AI:
 - overall には選択肢別でない解説（総論）を入れる。
 - hint は正解を直接言わない短い手がかり（40字以内）。
 - 選択肢のない記述・穴埋め問題なら written=true にし、options は空、answer_text に解答を入れる。
-出力は {"items":[{"key":..., "ok":true, "written":false, "stem":..., "options":[{"id":..,"text":..,"expl":..}], "answer":[..], "overall":..., "hint":..., "answer_text":"", "reason":""}]} の形のJSONのみ。"""
+- pattern には、元のセルの何が崩れていて、どういう決まりなら機械的（正規表現や分割規則）に直せるかを短く書く。rule_possible は、同じ崩れ方が他の問題にも出そうで、規則で直せそうなら true。
+出力は {"items":[{"key":..., "ok":true, "written":false, "stem":..., "options":[{"id":..,"text":..,"expl":..}], "answer":[..], "overall":..., "hint":..., "answer_text":"", "reason":"",
+ "pattern":{"what":"崩れていた点（40字以内）","rule":"機械的に直す規則の案（80字以内）","rule_possible":true}}]} の形のJSONのみ。"""
 
     def fix_questions(self, qs: list[Question], fill_expl: bool = True) -> dict:
         """失敗した問題をまとめて補修。戻り値: 統計"""
         stats = {"fixed": 0, "failed": 0, "cached": 0}
         todo = []
+        self.fixlog = getattr(self, "fixlog", [])
         for q in qs:
             k = "fix:" + sha(json.dumps(q.raw, ensure_ascii=False, sort_keys=True), q.kind, n=16)
             if k in self.cache:
                 self.cache_hits += 1
                 stats["cached"] += 1
                 self._apply_fix(q, self.cache[k])
+                self.fixlog.append((k, q, self.cache[k]))
             else:
                 todo.append((k, q))
         if not self.enabled:
@@ -99,6 +103,7 @@ class AI:
                     continue
                 self.cache[k] = it
                 self._apply_fix(q, it)
+                self.fixlog.append((k, q, it))
             self.save()
         return stats
 

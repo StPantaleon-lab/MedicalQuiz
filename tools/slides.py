@@ -116,6 +116,19 @@ def load_folder(folder: Path, cache: Path) -> list[SlideFile]:
         seen_hash.add(h)
         ext = p.suffix.lower()
         rel = str(p.relative_to(folder))
+        # 同じ中身なら前回抜き出した文字を使う（pdftotext・変換を省く）
+        tc = cache / f"text_{h[:20]}.json"
+        if tc.exists():
+            try:
+                import json as _j
+                d = _j.loads(tc.read_text("utf-8"))
+                pdf = Path(d["pdf"]) if d.get("pdf") else None
+                if pdf is None or pdf.exists():
+                    f = SlideFile(rel, p, d["pages"], pdf=pdf, id=d.get("id", ""), size=d.get("size", 0))
+                    files.append(f)
+                    continue
+            except Exception:  # noqa: BLE001
+                pass
         try:
             if ext == ".pdf":
                 f = SlideFile(rel, p, _pdf_pages(p), pdf=p)
@@ -142,6 +155,13 @@ def load_folder(folder: Path, cache: Path) -> list[SlideFile]:
             f.id = hashlib.sha1(b).hexdigest()[:20]
             f.size = len(b)
         files.append(f)
+        try:
+            import json as _j
+            cache.mkdir(parents=True, exist_ok=True)
+            tc.write_text(_j.dumps({"pages": f.pages, "pdf": str(f.pdf) if f.pdf else None, "id": f.id, "size": f.size},
+                                   ensure_ascii=False), "utf-8")
+        except OSError:
+            pass
     return files
 
 

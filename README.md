@@ -71,6 +71,23 @@ SLIDES_GDRIVE='成長と発達=https://drive.google.com/drive/folders/XXXX;消�
 SLIDES_RCLONE='gdrive:医学/講義スライド'
 ```
 
+手元にすでにあるファイルは Drive に問い合わせずに飛ばします（フォルダの一覧だけ毎回取得）。Drive 側で同じ名前のファイルを差し替えたときは `./publish.sh --refresh-slides 科目` で取り直してください。
+
+### AI補修メモ（DeepSeek の仕事を減らしていく）
+
+DeepSeek がルール処理の代わりに直したとき（publish 時の補修・列の対応付け、サイトの「AIでその場で直す」）は、
+`ai_memos/〔科目〕/` に1件1ファイルのメモを残します。中身は、元の行・ルール処理の結果・AI の結果と、
+AI 自身の見立て（何が崩れていたか、規則で直せそうか）です。同じ入力のメモは1回しか作りません。
+ノートの本文を含むので git には入れません。
+
+1. publish の最後に「AI補修メモ: 未対応 N 件」と出たら `./publish.sh --memos`
+   → `~/Downloads/med-quiz_AI補修メモ_日時.zip`（メモ＋いまの `tools/`＋Claude への依頼書）
+2. その zip を Claude のスレッドに添付して「AI補修メモをルール化して」と頼む
+3. 返ってきた zip（変更した `tools/` と、先頭行を `対応済み`／`対応不要` に書き換えたメモ）をこのフォルダに上書きして `./publish.sh`
+
+ルール化された崩れ方は、次からルール処理で通るので DeepSeek は呼ばれません。
+確認用に `python tools/replay_memos.py`（未対応のメモを今のルールで再処理して「解消／差異／未解消」を表示）があります。
+
 ## ふだんの更新
 
 Claude からノートをダウンロードしたら（`~/Downloads` に入る）:

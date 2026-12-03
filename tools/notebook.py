@@ -45,6 +45,7 @@ FAMILIES = {
     "digit": [str(i) for i in range(1, 10)],
     "circled": CIRCLED,                       # ①〜㊿
     "kana": list("アイウエオカキクケコサシスセソ"),
+    "roman": list("ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ"),               # AI補修メモより（Ⅰ〜Ⅹ の選択肢記号）
 }
 TF_OK = "○〇◯"
 TF_NG = "×✗✕✖Xx"
@@ -499,13 +500,17 @@ def load_notebook(path: Path, column_overrides: dict | None = None) -> Notebook:
         for i, row in enumerate(merge_continuations(iter_rows(ws, hr, cmap))):
             if not row.get("stem"):
                 continue            # 見出し行（L1 新生児… など）
-            qs.extend(expand_past(subject, row))
+            for q in expand_past(subject, row):
+                q._src = ("past", dict(row))
+                qs.append(q)
 
     # オリジナル問題
     ws, hr, cmap = get("original")
     if ws:
         for i, row in enumerate(iter_rows(ws, hr, cmap)):
-            qs.append(_original_question(subject, row, i))
+            q = _original_question(subject, row, i)
+            q._src = ("original", dict(row), i)
+            qs.append(q)
 
     # 疾患見取り図・検査の流れ（ルールで自動出題）
     ws, hr, cmap = get("disease")

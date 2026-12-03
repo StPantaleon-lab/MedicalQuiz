@@ -24,6 +24,7 @@ from ai_fix import AI  # noqa: E402
 from notebook import Option, raw_hash, validate  # noqa: E402
 from remote import Remote, notebook_text, norm_for_match, write_supplements  # noqa: E402
 import slides as SL  # noqa: E402
+from memos import Memos, snapshot  # noqa: E402
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC  # noqa: E402
@@ -114,6 +115,7 @@ def main():
     sups_all = exp.get("supplements", [])
     slides_root = Path(os.environ.get("SLIDES_DIR", "") or (root_dir() / "slides"))
     extra_dir = Path(os.environ.get("EXTRA_DIR", "") or (root_dir() / "notes_extra"))
+    memos = Memos(Path(os.environ.get("MEMO_DIR", "") or (root_dir() / "ai_memos")))
 
     notes = pick_latest(Path(args.notes))
     if not notes:
@@ -141,18 +143,30 @@ def main():
         nb = load_notebook(path)
         # 列が見つからないシート → AIで列対応を推定して読み直す
         if nb.sheet_problems:
-            overrides = {}
+            col_map = {}
             for kind, title, samples in nb.sheet_problems:
                 m = ai.map_columns(kind, title, SHEETS[kind][1], samples)
                 if m:
-                    overrides[kind] = m
+                    col_map[kind] = m
+                    memos.columns(subject, kind, title, SHEETS[kind][1], samples, m, sha(kind, title, n=16))
                 else:
                     report_lines.append(f"[{subject}] シート「{title}」の列を特定できず読み飛ばしました")
-            if overrides:
-                nb = load_notebook(path, overrides)
+            if col_map:
+                nb = load_notebook(path, col_map)
 
         qs = nb.questions
-        applied = [q.id for q in qs if q.id in overrides and apply_override(q, overrides[q.id])]
+        applied = []
+        for q in qs:
+            if q.id in overrides:
+                before = snapshot(q)
+                if apply_override(q, overrides[q.id]):
+                    applied.append(q.id)
+                    ov = overrides[q.id]
+                    d = ov.get("data") or {}
+                    d = json.loads(d) if isinstance(d, str) else d
+                    if ov.get("kind") == "ai":
+                        memos.fix(subject, q, before, d, "site" + sha(q.id, json.dumps(d, ensure_ascii=False), n=12),
+                                  origin="site", comment=d.get("_comment", ""))
         applied_all.update(applied)
         n_ov = len(applied)
         if n_ov:
@@ -161,7 +175,12 @@ def main():
         need = [q for q in qs if q.kind in ("past", "original", "written")
                 and q.fixed_by != "site" and (is_fatal(q.issues) or (fix_soft and set(q.issues) & SOFT_ISSUES))]
         if need:
+            befores = {id(q): snapshot(q) for q in need}
+            ai.fixlog = []
             ai.fix_questions(need)
+            for k, q, it in ai.fixlog:
+                if id(q) in befores and q.fixed_by == "ai":
+                    memos.fix(subject, q, befores[id(q)], it, k)
 
         if lecture_n > 0:
             for lec in nb.lectures:
@@ -288,6 +307,9 @@ def main():
             remote.push_access(password)
         except Exception as e:  # noqa: BLE001
             print(f"※ Worker にパスワード情報を送れませんでした: {e}")
+    n_open = memos.open_count()
+    if memos.written or n_open:
+        print(f"AI補修メモ: 新規 {memos.written} 件／未対応 {n_open} 件（{memos.root}）→ ./publish.sh --memos で Claude に渡す zip を作れます")
     for subj, (a, b) in ctx_info.items():
         print(f"AI質問の文脈: {subj} ノート約{a // 1000}千字" + (f"＋講義資料 約{b // 1000}千字" if b else "（講義資料なし）"))
     open_reports = [r for r in reports if r.get("status") != "closed"]

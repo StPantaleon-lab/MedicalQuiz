@@ -272,7 +272,8 @@ const FIX_SYSTEM = `あなたは医学試験問題データの整形係です。
 - 各選択肢の expl は元の解説から移す。元にない場合だけ60字以内で補い、文頭に「（AI補足）」と付ける。
 - 選択肢のない記述問題は kind="written"、options=[]、explanation の先頭に「【解答】…」を置く。
 - 利用者のコメント（どこがおかしいか）を優先して直す。
-出力は {"ok":true,"kind":"past","stem":"","options":[{"id":"a","text":"","expl":""}],"answer":["a"],"explanation":"","hint":""} または {"ok":false,"reason":""} のJSONのみ。`;
+- pattern には、元のセルの何が崩れていて、どういう決まりなら機械的（正規表現や分割規則）に直せるかを短く書く。rule_possible は、同じ崩れ方が他の問題にも出そうで、規則で直せそうなら true。
+出力は {"ok":true,"kind":"past","stem":"","options":[{"id":"a","text":"","expl":""}],"answer":["a"],"explanation":"","hint":"","pattern":{"what":"","rule":"","rule_possible":true}} または {"ok":false,"reason":""} のJSONのみ。`;
 
 async function aiFix(env, q, raw, comment) {
   const user = JSON.stringify({ 利用者のコメント: comment, 現在の表示: {
@@ -285,6 +286,7 @@ async function aiFix(env, q, raw, comment) {
     kind: d.kind === "written" ? "written" : (q.kind === "written" ? "past" : q.kind || "past"),
     stem: String(d.stem || ""), options: (d.options || []).map((o) => ({ id: String(o.id), text: String(o.text || ""), expl: String(o.expl || "") })),
     answer: (d.answer || []).map(String), explanation: String(d.explanation || ""), hint: String(d.hint || q.hint || ""),
+    _pattern: d.pattern && typeof d.pattern === "object" ? d.pattern : null, _comment: String(comment || "").slice(0, 500),
   };
   const err = checkQuestion(data);
   return err ? { ok: false, reason: "AIの修正版が不完全でした（" + err + "）" } : { ok: true, data };

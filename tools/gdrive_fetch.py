@@ -4,7 +4,10 @@ gdown のフォルダ取得は、一度辿ったフォルダを覚えていな�
 フォルダ同士が互いのショートカットを持っていると（例: 前期 ⇄ 後期）一覧取得が終わらなくなる。
 ここでは gdown の内部関数を包んで「同じフォルダは1回だけ」「深さ8まで」にしてから取得する。
 
-使い方: python tools/gdrive_fetch.py URL 保存先フォルダ
+また gdown は、手元にあるファイルでも「ファイル名を知るため」に1件ずつ Drive に問い合わせてからスキップする。
+フォルダ一覧の時点で保存先は分かるので、手元にあるファイルは問い合わせずに飛ばす（--refresh で取り直し）。
+
+使い方: python tools/gdrive_fetch.py URL 保存先フォルダ [--refresh]
 """
 from __future__ import annotations
 
@@ -18,7 +21,9 @@ TIME_LIMIT = 20 * 60  # 一覧取得にかける最大秒数
 
 
 def main() -> int:
-    url, out = sys.argv[1], Path(sys.argv[2])
+    refresh = "--refresh" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "--refresh"]
+    url, out = args[0], Path(args[1])
     out.mkdir(parents=True, exist_ok=True)
     try:
         import importlib
@@ -65,8 +70,22 @@ def main() -> int:
             depth[0] -= 1
 
     gf._download_and_parse_google_drive_link = guarded
+
+    # 手元にあるファイルは Drive に問い合わせない
+    real_download = gf.download
+    stat = {"skip": 0, "get": 0}
+
+    def fast_download(*a, **kw):
+        o = kw.get("output")
+        if not refresh and isinstance(o, str) and not o.endswith(("/", "\\")) and Path(o).is_file() and Path(o).stat().st_size > 0:
+            stat["skip"] += 1
+            return o
+        stat["get"] += 1
+        return real_download(*a, **kw)
+
+    gf.download = fast_download
     try:
-        res = gdown.download_folder(url=url, output=str(out) + "/", quiet=False, resume=True)
+        res = gdown.download_folder(url=url, output=str(out) + "/", quiet=True, resume=not refresh)
     except Exception as e:  # noqa: BLE001
         print(f"取得に失敗しました: {e}", file=sys.stderr)
         return 1
@@ -76,6 +95,7 @@ def main() -> int:
             p.rmdir()
         except OSError:
             pass
+    print(f"  取得 {stat['get']} 件／手元にあるためスキップ {stat['skip']} 件（フォルダ {len(seen)} 個）")
     return 0 if res is not None else 1
 
 

@@ -12,6 +12,8 @@
 #   -n, --no-push  ビルドだけして push しない
 #   --preview   ビルド後にローカルでサイトを開く（http://localhost:8000）
 #   --remove 科目  その科目をサイトから外す
+#   --refresh-slides  講義資料を Drive から取り直す（既定は手元にあるファイルを飛ばす）
+#   --memos        AI補修メモ（ai_memos/）を Claude に渡す zip にまとめる
 #   --reset-pin 名前  そのユーザー名の PIN を解除（次のログインで再設定）
 #   --no-wait   push 後に Pages の反映完了を待たない
 set -euo pipefail
@@ -30,7 +32,7 @@ load_env() {
 
 # ---------------------------------------------------------------- 引数
 INIT=0 INITW=0 NOAI=0 NOPUSH=0 PREVIEW=0 NOWAIT=0
-REMOVE=() ARGS=() RESETPIN=""
+REMOVE=() ARGS=() RESETPIN="" MEMOS=0 REFRESH_SLIDES=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --init) INIT=1 ;;
@@ -39,6 +41,8 @@ while [[ $# -gt 0 ]]; do
     -n|--no-push) NOPUSH=1 ;;
     --preview) PREVIEW=1; NOPUSH=1 ;;
     --no-wait) NOWAIT=1 ;;
+    --memos) MEMOS=1 ;;
+    --refresh-slides) REFRESH_SLIDES=1 ;;
     --reset-pin) shift; RESETPIN="${1:?--reset-pin にはユーザー名が必要です}" ;;
     --remove) shift; REMOVE+=("${1:?--remove には科目名が必要です}") ;;
     -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
@@ -187,7 +191,7 @@ sync_slides() {  # 講義資料を Google Drive から取ってくる（任意�
       mkdir -p "$root/$subj"
       echo "講義資料を取得: $subj ← $url"
       # gdown を直接使うと、フォルダ同士のショートカット（前期⇄後期など）で一覧取得が終わらないので包んで使う
-      timeout 3600 .venv/bin/python tools/gdrive_fetch.py "$url" "$root/$subj" || c_warn "取得に失敗: $subj（上のエラー文を確認）"
+      timeout 3600 .venv/bin/python tools/gdrive_fetch.py "$url" "$root/$subj" ${REFRESH_SLIDES:+--refresh} || c_warn "取得に失敗: $subj（上のエラー文を確認）"
     done
   fi
   # (2) 非公開のまま使う場合: rclone（SLIDES_RCLONE='gdrive:フォルダ'。中は 科目名/ に分けておく）
@@ -221,6 +225,19 @@ resolve_file() {
 # ================================================================= 本体
 load_env
 [[ $INIT -eq 1 ]] && do_init
+if [[ $MEMOS -eq 1 ]]; then
+  [[ -d ai_memos ]] || die "ai_memos/ がまだありません（AI が補修したときに作られます）"
+  n_open=$( (grep -rl --include='*.md' '^<!-- STATUS: 未対応' ai_memos || true) | wc -l)
+  dl="$(find_download_dir || echo "$HOME")"
+  out="$dl/med-quiz_AI補修メモ_$(date +%Y%m%d_%H%M).zip"
+  command -v zip >/dev/null || die "zip が必要です: sudo apt install zip"
+  cp tools/MEMOS_FOR_CLAUDE.md ./MEMOS_FOR_CLAUDE.md
+  zip -qr "$out" MEMOS_FOR_CLAUDE.md ai_memos tools -x 'tools/__pycache__/*' 'tools/MEMOS_FOR_CLAUDE.md'
+  rm -f ./MEMOS_FOR_CLAUDE.md
+  c_ok "未対応 ${n_open} 件を含む zip を作りました: $out"
+  echo "→ Claude のスレッドに添付して「AI補修メモをルール化して」と頼んでください。返ってきた zip をこのフォルダに上書きして ./publish.sh"
+  exit 0
+fi
 if [[ -n "$RESETPIN" ]]; then
   load_env; [[ -n "${WORKER_URL:-}" ]] || die "WORKER_URL が未設定です（--init-worker）"
   curl -fsS -X POST "$WORKER_URL/admin/pin/reset" -H "Authorization: Bearer $WORKER_ADMIN_TOKEN" -H "User-Agent: med-quiz-publish/1.0" \
