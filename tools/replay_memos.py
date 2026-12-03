@@ -21,6 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from notebook import expand_past, _original_question, validate, is_fatal, det  # noqa: E402
 from memos import STATUS_RE  # noqa: E402
 
+SOFT_ISSUES = {"expl_missing", "expl_partial", "option_merged", "empty_option"}  # build.py と同じ
+
 
 def blocks(text: str) -> list:
     return [json.loads(b) for b in re.findall(r"```json\n(.*?)\n```", text, re.S)]
@@ -50,6 +52,10 @@ def run(path: Path) -> tuple[str, str]:
     issues = q.issues or validate(q)
     if is_fatal(issues):
         return "未解消", "残る不備: " + ", ".join(sorted(issues))
+    # publish では「解説の欠け」なども AI に送る（AI_FIX_SOFT=1 が既定）ので、それが残っていれば未解消
+    soft = sorted(set(issues) & SOFT_ISSUES)
+    if soft:
+        return "未解消", "残る不備（解説など）: " + ", ".join(soft)
     if ai.get("written") or ai.get("kind") == "written":
         return ("解消" if q.kind == "written" else "差異"), f"ルール: kind={q.kind}"
     a_opts = [(str(o.get("id")), norm(o.get("text"))) for o in ai.get("options", [])]
@@ -61,8 +67,7 @@ def run(path: Path) -> tuple[str, str]:
         diffs.append(f"選択肢（AI {len(a_opts)}個／ルール {len(r_opts)}個）")
     if sorted(map(str, ai.get("answer", []))) != sorted(q.answer):
         diffs.append(f"正解（AI {ai.get('answer')}／ルール {q.answer}）")
-    soft = sorted(issues)
-    return ("解消" if not diffs else "差異"), ("一致" if not diffs else "食い違い: " + "、".join(diffs)) + (f"［要確認: {', '.join(soft)}］" if soft else "")
+    return ("解消" if not diffs else "差異"), ("一致" if not diffs else "食い違い: " + "、".join(diffs)) 
 
 
 def main():

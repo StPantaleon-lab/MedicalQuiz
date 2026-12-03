@@ -78,12 +78,18 @@ def find_markers(text: str, fam: str, loose: bool = False) -> list[Marker]:
         pats.append(rf"([{L}])[ \t.:、]*")
     else:
         # 「a.」「a)」「(a)」「a：」「a、」 — 直前は行頭か空白
-        pats.append(rf"(?:^|(?<=[\s]))[(]?([{L}])[).:、][ \t]*")
+        # 直前が「。」などでもよい（「…いる。1)介護 2)保健」— AI補修メモより。選択肢の検出だけ）
+        pats.append(rf"(?:^|(?<=[\s]))[(]?([{L}])[).:、][ \t]*" if loose else rf"(?:^|(?<=[\s。．？?」:：]))[(]?([{L}])[).:、][ \t]*")
         # 行頭の「a 」
         pats.append(rf"(?m)^[ \t]*[(]?([{L}])[ \t]+")
         if fam == "latin":
-            # 改行のない並び「a 心室中隔欠損症 b 心内膜床欠損症 …」
+            # 改行のない並び「a 心室中隔欠損症 b 心内膜床欠損症 …」「A 1年　B 2年　C 3年」（全角スペース区切り・大文字）
             pats.append(r"(?:^|(?<=[\s/、。]))([a-z])[ \t]+(?=\S)")
+            if not loose:   # 以下は選択肢の検出だけ（解説では「mg/dL」の d などを誤認するため使わない）— AI補修メモより
+                # 大文字は全角スペース区切りの並びだけ「A 1年　B 2年　C 3年」（「Gross A 型」と区別）
+                pats.append(r"(?:^|(?<=[ \n]))([A-J])[ \t]+(?=\S)")   # 直前が全角スペースか行頭かは下で元の文字を見て確かめる
+                # 記号の直後に本文「a結核 b麻疹 c梅毒 eB型肝炎」
+                pats.append(r"(?:^|(?<=[\s、。]))([a-z])(?=[A-Z\u3040-\u30ff\u4e00-\u9fff])")
         if loose:
             # 解説用：「×a」「a ×」「a（×）」「a→」「／b 梅毒」
             pats.append(rf"(?:^|(?<=[\s。/]))[○×◯✕✗✓〇]\s*([{L}])(?![A-Za-z])[).:、]?[ \t]*")
@@ -91,7 +97,10 @@ def find_markers(text: str, fam: str, loose: bool = False) -> list[Marker]:
     found: dict[int, Marker] = {}
     labels = FAMILIES[fam]
     for p in pats:
+        upper_only = p.startswith("(?:^|(?<=[ \\n]))([A-J])")
         for m in re.finditer(p, t):
+            if upper_only and m.start() > 0 and text[m.start() - 1] not in "\u3000\n":
+                continue
             lab = _norm_label(fam, m.group(1))
             if lab not in labels:
                 continue
@@ -132,10 +141,21 @@ _SEP = r"(?:\s*(?:,|、|・|と|/|&|および|及び|\s)\s*)"
 
 def parse_answer(ans: str, fam: str) -> list[str]:
     t = det(ans)
+    L = _label_class(fam)
+    # 「(5)」「(b)(c)(d)」のように記号だけを括弧で囲んだ解答 — AI補修メモより
+    t = re.sub(r"^\s*【\s*(正解|正答|解答)\s*】", r"\1 ", t)   # 「【正解】d」
+    m0 = re.match(rf"^\s*(?:正解|正答|解答|答え|答)?[\s:=は]*((?:\(\s*[{L}]\s*\)\s*[、,・]?\s*)+)(?:$|\n|\s)", t)
+    if m0:
+        out = []
+        for x in re.findall(rf"\(\s*([{L}])\s*\)", m0.group(1)):
+            x = _norm_label(fam, x)
+            if x not in out:
+                out.append(x)
+        return out
     t = re.sub(r"[(（][^)）]*[)）]", " ", t)        # 括弧内の注記を除く
     t = t.split("\n")[0]
-    L = _label_class(fam)
-    m = re.match(rf"^[\s]*(?:正解|正答|解答|答え|答)?[\s:=は]*([{L}](?:{_SEP}[{L}])*)(?![A-Za-z0-9])", t)
+    sep = f"(?:{_SEP})?" if fam == "circled" else _SEP     # 丸数字は「③⑤」のように続けて書くことがある
+    m = re.match(rf"^[\s]*(?:正解|正答|解答|答え|答)?[\s:=は]*([{L}](?:{sep}[{L}])*)(?![A-Za-z0-9])", t)
     if not m:
         return []
     labs = re.findall(rf"[{L}]", m.group(1))
@@ -300,7 +320,10 @@ def split_explanation(expl: str, fam: str, option_ids: list[str]) -> tuple[str, 
     共通のコメントをそれぞれに付ける。"""
     if not expl or not fam:
         return expl, {}
-    ms = [m for m in find_markers(expl, fam, loose=True) if m.label in option_ids]
+    # 先頭の「【正解 ②、④】」「正解 e（すべて）」は解答の見出し。選択肢の解説の開始とは見なさない — AI補修メモより
+    hm = re.match(r"\s*(?:【\s*正(?:解|答)[^】\n]*】|正(?:解|答)[ \t:：]*[^\n]{0,30}?(?=\n|$))", expl)
+    skip_to = hm.end() if hm else 0
+    ms = [m for m in find_markers(expl, fam, loose=True) if m.label in option_ids and m.start >= skip_to]
     starts, seen = [], set()
     for m in ms:
         if _at_item_start(expl, m.start) and m.label not in seen:
@@ -593,9 +616,53 @@ def _new_past(subject, row, src, idkey, text, ans_text, expl, extra_raw=None) ->
     return q
 
 
+WRITTEN_CUE = re.compile(r"記入し|答えなさい|答えよ|書きなさい|述べ(?:なさい|よ)|説明(?:しなさい|せよ)|記述(?:しなさい|せよ)")
+CHOOSE_CUE = re.compile(r"選(?:び|べ|ん)|どれか|はどれ")
+
+
+def _paren_choices(text: str, ans_text: str):
+    """文中の「（6割以上・7割以上・8割以上）」から選ぶ問題。解答がそのどれかと一致するときだけ — AI補修メモより"""
+    a = re.sub(r"\s", "", det(re.sub(r"[(（][^)）]*[)）]", "", (ans_text or "").split("\n")[0])))
+    if not a:
+        return None
+    for m in re.finditer(r"[（(]([^（）()\n]{2,80})[）)]", text):
+        items = [x.strip() for x in re.split(r"[・／/]", m.group(1)) if x.strip()]
+        if not 2 <= len(items) <= 6 or any(len(x) > 20 for x in items):
+            continue
+        hits = [i for i, x in enumerate(items) if re.sub(r"\s", "", det(x)) == a]
+        if len(hits) == 1:
+            opts = [Option(FAMILIES["latin"][i], x) for i, x in enumerate(items)]
+            stem = text[:m.start()] + "（　　）" + text[m.end():]
+            return stem.strip(), opts, [opts[hits[0]].id], "latin"
+    return None
+
+
+def _answer_by_text(ans_text: str, opts) -> list:
+    """解答が記号でなく選択肢の本文で書かれている（「腎臓」「就寝時にベッド柵で囲む（2021：d）」）— AI補修メモより"""
+    a = det(ans_text or "").split("\n")[0]
+    a = re.sub(r"[(（][^)）]*[)）]", "", a)
+    a = re.sub(r"^\s*(?:正解|正答|解答|答え|答)[\s:：は]*", "", a).strip(" 　。．")
+    if not a:
+        return []
+    na = re.sub(r"\s", "", a)
+    hits = [o.id for o in opts if re.sub(r"\s|[(（][^)）]*[)）]", "", det(o.text)).strip("。．") == na]
+    return hits if len(hits) == 1 else []
+
+
 def _fill_mcq(q: Question, text, ans_text, expl):
     ans_main = _BOILER.sub("", ans_text).strip()
+    if WRITTEN_CUE.search(text) and not CHOOSE_CUE.search(text):
+        # 「記入しなさい」「答えなさい」で「選べ」がない → 記述問題（穴埋めの a〜j や (1)(2) を選択肢と誤認しない）— AI補修メモより
+        q.kind = "written"
+        q.stem = text.strip()
+        q.options, q.answer = [], []
+        q.explanation = (f"【解答】{ans_main}\n\n{expl}").strip() if ans_main else expl
+        return
     stem, opts, ans, fam = split_stem_options(text, ans_main)
+    if opts and not ans:
+        ans = _answer_by_text(ans_main, opts)
+    if not opts:
+        stem, opts, ans, fam = _paren_choices(text, ans_main) or (stem, opts, ans, fam)
     q.stem, q.options, q.answer = stem, opts, ans
     if not opts and _looks_mcq(text, ans_main):
         q.stem = text.strip()
@@ -630,7 +697,118 @@ def expand_past(subject, row) -> list:
     out = _split_cases(subject, row, base)
     if out:
         return out
-    return [_new_past(subject, row, src, base, text, row.get("answer", ""), row.get("expl", ""))]
+    out = _split_numbered(subject, row, base)
+    if out:
+        return out
+    q = _new_past(subject, row, src, base, text, row.get("answer", ""), row.get("expl", ""))
+    _single_tf(q, text, row.get("answer", ""), row.get("expl", ""))
+    return [q]
+
+
+# 1つのセルに小問が番号つきで並ぶ（病理の過去問など）— AI補修メモより
+#   問題: 「42歳男性。…\n58 この疾患の…（①… ②…）\n59 ○印領域の… ① … ② …\n記述：診断名」
+#   解答: 「58：②　59：②　60：②④⑤　記述：潰瘍性大腸炎…」
+SUBKEY_RE = re.compile(r"(?:(?<![0-9])(?:問\s*)?(\d{1,3})|記述|構造体|疾患|根拠|診断)\s*[：:]")
+
+
+def _split_numbered(subject, row, base):
+    text, ans = row.get("stem", ""), _BOILER.sub("", row.get("answer", ""))
+    t = det(text)
+    amap = {}
+    da = det(ans)
+    keys = list(SUBKEY_RE.finditer(da))
+    for i, m in enumerate(keys):
+        if m.group(1):
+            val = da[m.end():keys[i + 1].start() if i + 1 < len(keys) else len(da)].strip()
+            amap.setdefault(m.group(1), val)
+    # 番号のない部分（記述：… 構造体：… 疾患：… 根拠：…）は記述問題の解答
+    w_parts = [da[m.start():keys[i + 1].start() if i + 1 < len(keys) else len(da)].strip()
+               for i, m in enumerate(keys) if not m.group(1)]
+    has_w = bool(w_parts) and bool(re.search(r"記述|根拠|疾患名|何か", det(text)))
+    if len(amap) + has_w < 2:
+        return []
+    pos, last = [], -1
+    for num in amap:
+        m = re.search(rf"(?:^|(?<=[\s。．]))(?:問\s*)?{num}(?=[ \t]+\S)", t[last + 1:], re.M)
+        if not m:
+            return []
+        pos.append((last + 1 + m.start(), last + 1 + m.end(), num))
+        last = last + 1 + m.start()
+    intro = text[:pos[0][0]].strip()
+    expl = row.get("expl", "")
+    src = row.get("source", "")
+    unit, topic = _row_meta(row)
+    tf = re.search(r"正しい(?:もの)?に\s*①\s*[、,]\s*誤(?:っている|り)(?:もの)?に\s*②", det(intro))
+    out = []
+    # 「記述：…」は最後の小問の後ろにある
+    wm = re.search(r"\n\s*記述\s*[：:](.*)$", text[pos[-1][1]:], re.S)
+    tail_end = pos[-1][1] + wm.start() if wm else len(text)
+    for i, (s0, e0, num) in enumerate(pos):
+        end = pos[i + 1][0] if i + 1 < len(pos) else tail_end
+        body = text[e0:end].strip()
+        a = amap[num]
+        q = Question(id=f"{subject}|P|{base}#n{num}", subject=subject, kind="past", unit=unit, topic=topic,
+                     source=f"{src} 問{num}", label=f"過去問 {src.split(chr(10))[0][:30]} 問{num}", note=row.get("note", ""),
+                     raw={"問題文・選択肢": text, "解答": row.get("answer", ""), "解説": expl, "対象": f"問{num}"},
+                     seed=_seed_from(row.get("drill", "")))
+        q.flags = _flags(text, row.get("note", ""))
+        lead = (intro + "\n\n") if intro else ""
+        if tf and not re.search(r"[①-⑳]", body):
+            ok = a.strip().startswith("①")
+            q.stem = f"{lead}{num} {body}".strip()
+            q.options = [Option("○", "正しい"), Option("×", "誤り")]
+            q.answer = ["○" if ok else "×"]
+            q.flags = [f for f in q.flags if f != "○×"] + ["○×"]
+            note = re.sub(r"^[①②]\s*", "", a).strip()
+            q.explanation = ((note + "\n") if note else "") + expl
+        else:
+            _fill_mcq(q, f"{lead}{num} {body}", a, expl)
+            if q.kind != "written" and (not q.options or not q.answer):
+                continue          # 画像を選ぶ小問など（選択肢が文字でない）は出題しない
+        q.hint = _rule_hint(q)
+        q.issues = validate(q)
+        out.append(q)
+    if has_w:
+        if True:
+            q = Question(id=f"{subject}|P|{base}#w", subject=subject, kind="written", unit=unit, topic=topic,
+                         source=f"{src} 記述", label=f"過去問 {src.split(chr(10))[0][:30]} 記述", note=row.get("note", ""),
+                         raw={"問題文・選択肢": text, "解答": row.get("answer", ""), "解説": expl, "対象": "記述"},
+                         seed=_seed_from(row.get("drill", "")))
+            q.stem = ((intro + "\n\n" if intro else "") + "記述：" + wm.group(1).strip()).strip() if wm else (intro or "（記述）")
+            q.explanation = f"【解答】{'　'.join(w_parts)}\n\n{expl}".strip()
+            q.issues = validate(q)
+            out.append(q)
+    return out if len(out) >= 2 else []
+
+
+# 「（正しいものは1、誤っているものは2）」「（正しければ○、誤りなら×）」— 1文の○×問題（AI補修メモより）
+SINGLE_TF = re.compile(r"[（(]\s*正し(?:い(?:もの)?|けれ)(?:は|に|なら|ば)?\s*[1１○〇◯][をにと]?(?:つけ|記入)?\s*[、,，・]\s*"
+                       r"誤(?:って(?:いる|る)|り)(?:もの)?(?:は|に|なら|ば)?\s*[2２×✕][をにと]?(?:つけ|記入)?\s*[）)]")
+
+
+def _single_tf(q: Question, text: str, ans: str, expl: str) -> None:
+    m = SINGLE_TF.search(det(text))
+    if not m or (q.options and not is_fatal(q.issues or validate(q))):
+        return
+    a = det(_BOILER.sub("", ans or ""))
+    toks = _tf_tokens(a)
+    if len(toks) == 1:
+        ok = toks[0] == "ok"
+    else:
+        d = re.findall(r"(?<![0-9])[12](?![0-9])", a)
+        if len(set(d)) != 1:
+            return
+        ok = d[0] == "1"
+    q.stem = (text[:m.start()] + text[m.end():]).strip()
+    q.options = [Option("○", "正しい"), Option("×", "誤り")]
+    q.answer = ["○" if ok else "×"]
+    q.kind = "past"
+    q.flags = [f for f in q.flags if f != "○×"] + ["○×"]
+    e = (expl or "").strip()
+    q.explanation = e
+    q.options[0 if ok else 1].expl = e
+    q.issues = validate(q)
+    q.hint = _rule_hint(q)
 
 
 BLOCK_RE = re.compile(r"【\s*(?:20)?(\d{2})\s*(前期|後期|前|後)?\s*問\s*(\d+)\s*】")

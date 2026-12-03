@@ -73,6 +73,16 @@ class Memos:
         """問題の補修（origin: build＝publish 時 / site＝サイトの「AIでその場で直す」）。"""
         if not ai or not ai.get("ok", True):
             return
+        # 解説を書き足しただけ（形式はルールで読めていて、AI も選択肢・正解・問題文を変えていない）なら
+        # ルール化できることがないのでメモにしない
+        fatal = {"no_stem", "no_options", "few_options", "no_answer", "answer_not_in_options", "dup_options"}
+        if origin == "build" and not (set(before.get("issues", [])) & fatal):
+            norm = lambda x: re.sub(r"\s", "", str(x or ""))
+            same_opts = [(str(o.get("id")), norm(o.get("text"))) for o in ai.get("options", [])] == \
+                        [(o["id"], norm(o["text"])) for o in before.get("options", [])]
+            same_ans = sorted(map(str, ai.get("answer", []))) == sorted(before.get("answer", []))
+            if same_opts and same_ans and not ai.get("written"):
+                return
         k = re.sub(r"[^0-9a-zA-Z]", "", key)[-16:]
         res = {x: ai.get(x) for x in ("written", "kind", "stem", "options", "answer", "overall", "explanation", "answer_text", "hint")
                if ai.get(x) not in (None, "", [])}
