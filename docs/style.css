@@ -133,8 +133,10 @@ details.qa summary { cursor: pointer; }
 .sp-nav input { width: 3.2em; text-align: center; padding: 3px; }
 .sp-nav button { font-size: 1.3em; padding: 0 10px; }
 .sp-cands { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.sp-view { flex: 1; overflow: auto; text-align: center; padding: 4px 8px 8px; background: rgba(127,127,127,.08); }
-.sp-view canvas { box-shadow: 0 1px 6px rgba(0,0,0,.2); background: #fff; }
+.sp-view { flex: 1; overflow: auto; position: relative; padding: 6px 8px 8px; background: rgba(127,127,127,.08); overscroll-behavior: contain; }
+#sp-pages { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.sp-pg { box-shadow: 0 1px 6px rgba(0,0,0,.2); background: #fff; flex: none; }
+.sp-pg canvas { display: block; }
 .slist { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-top: 6px; }
 
 /* 右に並べる表示（デスクトップの既定）。クイズは左に寄せる */
@@ -148,3 +150,25 @@ body.sp-side main { margin-left: 8px; margin-right: 0; }
 body.sp-side .top { padding-right: 10px; }
 .sp-view:focus { outline: none; }
 .sp-view:focus-visible { box-shadow: inset 0 0 0 2px var(--accent, #4a7); }
+
+/* 狭い画面: スライドの操作バーを1行に詰める（その他は ⋯ に格納） */
+.sp-morebtn { display: none; }
+.sp-extra { display: contents; }
+@media (max-width: 600px) {
+  #slidepanel .sp-grip { height: 8px; }
+  #slidepanel .sp-bar { flex-wrap: nowrap; gap: 4px; padding: 0 6px 4px; overflow-x: auto; scrollbar-width: none; font-size: 13px; }
+  #slidepanel .sp-bar::-webkit-scrollbar { display: none; }
+  #slidepanel .sp-bar > * { flex: none; }
+  #slidepanel .sp-bar select { max-width: 34vw; font-size: 12px; padding: 3px 4px; }
+  #slidepanel .sp-nav input { width: 2.4em; padding: 2px; font-size: 13px; }
+  #slidepanel .sp-nav button { padding: 0 6px; font-size: 1.15em; }
+  #slidepanel .sp-cands { flex-wrap: nowrap; }
+  #slidepanel .sp-cands > .muted { display: none; }
+  #slidepanel .sp-cands .chip { padding: 2px 7px; font-size: 12px; }
+  #slidepanel .grow { display: none; }
+  #slidepanel .sp-morebtn { display: inline-block; padding: 2px 8px; }
+  #slidepanel .sp-extra { display: none; }
+  #slidepanel.more .sp-extra { display: flex; flex-wrap: wrap; gap: 4px; position: absolute; right: 6px; top: 40px; z-index: 2;
+    background: var(--card, #fff); border: 1px solid rgba(127,127,127,.35); border-radius: 8px; padding: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.25); max-width: 70vw; }
+  #slidepanel .sp-view { padding: 4px 4px 6px; }
+}

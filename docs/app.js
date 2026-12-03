@@ -748,7 +748,7 @@ function mountChat(box, subject, q) {
 
 // ---------------------------------------------------------------- slides viewer（画面下部）
 const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/";
-const SV = { layout: localStorage.getItem("mq.sp.layout") || (matchMedia("(min-width: 900px)").matches ? "side" : "bottom"), open: false, subject: "", q: null, files: [], fid: "", page: 1, cands: [], docs: new Map(), fit: "page", busy: 0 };
+const SV = { layout: localStorage.getItem("mq.sp.layout") || (matchMedia("(min-width: 900px)").matches ? "side" : "bottom"), open: false, subject: "", q: null, files: [], fid: "", page: 1, cands: [], docs: new Map(), fit: matchMedia("(max-width: 600px)").matches ? "width" : "page", busy: 0 };
 const unitKey = (u) => { const m = String(u || "").match(/\d+/); return m ? +m[0] : 999; };
 function slideFiles(subject) { return S.subjects[subject]?.slides || []; }
 function slideCands(subject, q) {
@@ -794,15 +794,20 @@ function panel() {
       <input id="sp-page" inputmode="numeric"><span class="muted" id="sp-total"></span>
       <button class="ghost" id="sp-next" title="次のページ（→）">›</button></span>
       <span id="sp-cands" class="sp-cands"></span><span class="grow"></span>
+      <button class="ghost small sp-morebtn" id="sp-more" title="その他の操作">⋯</button>
+      <span class="sp-extra">
       <button class="ghost small" id="sp-pin" title="いま表示しているページを、この問題の関連ページとして登録（全員に反映）">📌 このページを関連付け</button>
       <button class="ghost small" id="sp-layout" title="スライドの表示位置を切り替え"></button>
       <button class="ghost small" id="sp-fit" title="ページ全体／幅に合わせる"></button>
       <button class="ghost small" id="sp-tab" title="別タブで開く">別タブ ↗</button>
+      </span>
       <button class="ghost" id="sp-close" title="閉じる">×</button>
     </div>
-    <div class="sp-view" id="sp-view" tabindex="0"><canvas id="sp-canvas"></canvas><p class="muted center" id="sp-msg"></p></div>`;
+    <div class="sp-view" id="sp-view" tabindex="0"><div id="sp-pages"></div><p class="muted center" id="sp-msg"></p></div>`;
   document.body.appendChild(el);
   $("#sp-close").onclick = closeSlides;
+  $("#sp-more").onclick = () => el.classList.toggle("more");
+  $(".sp-extra", el).addEventListener("click", () => el.classList.remove("more"));
   $("#sp-layout").onclick = () => { SV.layout = SV.layout === "side" ? "bottom" : "side"; localStorage.setItem("mq.sp.layout", SV.layout); applyLayout(); drawPage(); };
   $("#sp-prev").onclick = () => goPage(SV.page - 1);
   $("#sp-next").onclick = () => goPage(SV.page + 1);
@@ -827,26 +832,17 @@ function panel() {
       drawPage();
     };
   };
-  // スワイプでページ送り
-  const view = $("#sp-view", el); let tx = null;
-  view.addEventListener("pointerdown", () => view.focus({ preventScroll: true })); // 上下キーで送れるようにフォーカス
-  view.addEventListener("touchstart", (e) => { tx = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
-  view.addEventListener("touchend", (e) => {
-    if (tx === null || SV.fit === "width") return;
-    const dx = e.changedTouches[0].clientX - tx; if (Math.abs(dx) > 60) goPage(SV.page + (dx < 0 ? 1 : -1)); tx = null;
-  });
+  // 連続スクロール: ふつうのPDFと同じく、スクロール・スワイプ・ホイール・上下キーでそのまま送れる
+  const view = $("#sp-view", el);
+  view.addEventListener("pointerdown", () => view.focus({ preventScroll: true }));
+  let raf = 0; view.addEventListener("scroll", () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; trackPage(); }); }, { passive: true });
   document.addEventListener("keydown", (e) => {
     if (!SV.open) return;
     const tag = document.activeElement?.tagName || "";
     if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
     if (e.key === "ArrowRight") { e.preventDefault(); goPage(SV.page + 1); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); goPage(SV.page - 1); }
-    // 上下キー・PageUp/Down: スライド側にフォーカスがあるときだけ（クイズ側のスクロールを邪魔しない）。
-    // 「幅に合わせる」表示のときは、上下キーは普通のスクロールに使う
-    else if (el.contains(document.activeElement) && (SV.fit === "page" || e.key.startsWith("Page"))) {
-      if (e.key === "ArrowDown" || e.key === "PageDown") { e.preventDefault(); goPage(SV.page + 1); }
-      else if (e.key === "ArrowUp" || e.key === "PageUp") { e.preventDefault(); goPage(SV.page - 1); }
-    }
+    // 上下キー・PageUp/Down・Space は、スライド側にフォーカスがあれば通常のスクロールに任せる
   });
   let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { if (SV.open) { applyLayout(); drawPage(); } }, 150); });
   return el;
@@ -856,7 +852,7 @@ function applyLayout() {
   el.classList.toggle("side", side);
   document.body.classList.toggle("sp-side", SV.open && side);
   if (side) { el.style.height = ""; el.style.setProperty("--spw", (Math.min(Number(localStorage.getItem("mq.sp.w")) || Math.round(window.innerWidth * 0.46), window.innerWidth - 260)) + "px"); }
-  else { el.style.removeProperty("--spw"); el.style.height = (Number(localStorage.getItem("mq.sp.h")) || Math.round(window.innerHeight * 0.45)) + "px"; }
+  else { el.style.removeProperty("--spw"); el.style.height = (Number(localStorage.getItem("mq.sp.h")) || Math.round(window.innerHeight * (window.innerWidth <= 600 ? 0.5 : 0.45))) + "px"; }
   $("#sp-layout").textContent = side ? "▭ 下に表示" : "◫ 右に並べる";
   padBody();
 }
@@ -891,33 +887,72 @@ function slidesNeutral(subject) { // 未回答の問題に移ったとき：前�
   $("#sp-cands").innerHTML = `<span class="small muted">回答すると関連ページが出ます</span>`; $("#sp-pin").hidden = true;
 }
 function closeSlides() { SV.open = false; $("#slidepanel").hidden = true; document.body.classList.remove("sp-side"); padBody(); }
-async function showSlide(fid, page) { SV.fid = fid; SV.page = page; $("#sp-file").value = fid; await drawPage(); }
-function goPage(n) { const f = SV.files.find((x) => x.id === SV.fid); if (!f) return; SV.page = Math.max(1, Math.min(f.pages, n)); drawPage(); }
-async function drawPage() {
+async function showSlide(fid, page) {
+  const same = SV.fid === fid && SV.els?.length && SV.els[0].isConnected;
+  SV.fid = fid; SV.page = page; $("#sp-file").value = fid;
+  if (same) { $("#sp-fit").textContent = SV.fit === "page" ? "幅に合わせる" : "全体を表示"; goPage(page); } else await drawPage();
+}
+function goPage(n) {
+  const f = SV.files.find((x) => x.id === SV.fid); if (!f) return;
+  SV.page = Math.max(1, Math.min(f.pages, n)); syncPageUi();
+  const el = SV.els?.[SV.page - 1]; if (el) $("#sp-view").scrollTop = el.offsetTop - 6;
+}
+function syncPageUi() {
+  const f = SV.files.find((x) => x.id === SV.fid); if (!f) return;
+  const inp = $("#sp-page"); if (document.activeElement !== inp) inp.value = SV.page;
+  $("#sp-total").textContent = " / " + f.pages;
+  $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => { const c = SV.cands[+b.dataset.cand]; b.classList.toggle("on", c.fid === SV.fid && c.page === SV.page); });
+}
+function trackPage() { // スクロール位置から「いま見ているページ」を求める
+  if (!SV.els?.length) return;
+  const view = $("#sp-view"), y = view.scrollTop + view.clientHeight * 0.35;
+  let lo = 0, hi = SV.els.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (SV.els[mid].offsetTop <= y) lo = mid; else hi = mid - 1; }
+  if (SV.page !== lo + 1) { SV.page = lo + 1; syncPageUi(); }
+}
+async function drawPage() { // ファイル切替・サイズ変更・表示方法変更のときに、全ページ分の枠を作り直す
   if (!SV.open) return;
   const f = SV.files.find((x) => x.id === SV.fid); if (!f) return;
   const ticket = ++SV.busy;
-  $("#sp-page").value = SV.page; $("#sp-total").textContent = " / " + f.pages;
+  if (SV.io) { SV.io.disconnect(); SV.io = null; }
   $("#sp-fit").textContent = SV.fit === "page" ? "幅に合わせる" : "全体を表示";
-  $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => { const c = SV.cands[+b.dataset.cand]; b.classList.toggle("on", c.fid === SV.fid && c.page === SV.page); });
-  const msg = $("#sp-msg"), cv = $("#sp-canvas");
+  syncPageUi();
+  const msg = $("#sp-msg"), box = $("#sp-pages"), view = $("#sp-view");
   try {
-    if (!SV.docs.has(f.id)) { msg.textContent = "スライドを読み込み中…"; cv.hidden = true; }
+    if (!SV.docs.has(f.id)) { msg.textContent = "スライドを読み込み中…"; box.textContent = ""; SV.els = []; }
     const { doc } = await getDoc(f.id);
     if (ticket !== SV.busy) return;
-    const page = await doc.getPage(Math.min(SV.page, doc.numPages));
-    const view = $("#sp-view"), base = page.getViewport({ scale: 1 });
-    const wFit = (view.clientWidth - 16) / base.width, hFit = (view.clientHeight - 12) / base.height;
-    const scale = SV.fit === "page" ? Math.min(wFit, hFit) : wFit;
-    const dpr = window.devicePixelRatio || 1, vp = page.getViewport({ scale: scale * dpr });
-    const off = document.createElement("canvas"); off.width = vp.width; off.height = vp.height;
-    await page.render({ canvasContext: off.getContext("2d"), viewport: vp }).promise;
+    const sizes = await Promise.all(Array.from({ length: doc.numPages }, async (_, i) => { const v = (await doc.getPage(i + 1)).getViewport({ scale: 1 }); return [v.width, v.height]; }));
     if (ticket !== SV.busy) return;
-    cv.width = vp.width; cv.height = vp.height; cv.style.width = vp.width / dpr + "px"; cv.style.height = vp.height / dpr + "px";
-    cv.getContext("2d").drawImage(off, 0, 0); cv.hidden = false; msg.textContent = "";
-    view.scrollTop = 0;
-  } catch (e) { if (ticket === SV.busy) { cv.hidden = true; msg.textContent = "表示できません: " + e.message; } }
+    msg.textContent = "";
+    const dpr = window.devicePixelRatio || 1;
+    const els = sizes.map(([w, h], i) => {
+      const wFit = (view.clientWidth - 24) / w, hFit = (view.clientHeight - 14) / h;
+      const scale = SV.fit === "page" ? Math.min(wFit, hFit) : wFit;
+      const d = document.createElement("div"); d.className = "sp-pg"; d.dataset.i = i + 1;
+      d.style.width = Math.floor(w * scale) + "px"; d.style.height = Math.floor(h * scale) + "px";
+      d._scale = scale; return d;
+    });
+    box.replaceChildren(...els); SV.els = els;
+    SV.io = new IntersectionObserver((ents) => {
+      for (const e of ents) e.isIntersecting ? renderPg(e.target, doc, dpr, ticket) : releasePg(e.target);
+    }, { root: view, rootMargin: "150% 0px" });
+    els.forEach((d) => SV.io.observe(d));
+    view.scrollTop = els[SV.page - 1] ? els[SV.page - 1].offsetTop - 6 : 0;
+    syncPageUi();
+  } catch (e) { if (ticket === SV.busy) { $("#sp-pages").textContent = ""; msg.textContent = "表示できません: " + e.message; } }
 }
+async function renderPg(d, doc, dpr, ticket) {
+  if (d._ok || d._busy) return; d._busy = true;
+  try {
+    const page = await doc.getPage(+d.dataset.i), vp = page.getViewport({ scale: d._scale * dpr });
+    const cv = document.createElement("canvas"); cv.width = vp.width; cv.height = vp.height;
+    cv.style.width = "100%"; cv.style.height = "100%";
+    await page.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise;
+    if (ticket === SV.busy && d.isConnected) { d.replaceChildren(cv); d._ok = true; }
+  } catch (e) {} finally { d._busy = false; }
+}
+function releasePg(d) { if (d._ok) { d.replaceChildren(); d._ok = false; } } // 遠くのページはメモリ節約のため破棄
 async function openSlideTab() {
   const w = window.open("", "_blank"); // ポップアップブロック回避のため先に開く
   try {
