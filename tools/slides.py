@@ -1,0 +1,283 @@
+"""講義スライド（slides/〔科目〕/）の読み取りと、問題・講義との対応付け。
+
+- PDF はページごとに文字を取り出す。pptx は LibreOffice があれば PDF に変換してから同じ扱い
+  （ない場合は文字だけ AI 質問に使い、ビューアには出さない）。
+- 講義（L1, L2 …）とファイルの対応:
+    1) slides/〔科目〕/対応.txt に「L1 = ファイル名の一部」と書いてあればそれを優先
+    2) ファイル名に講義タイトルや「L1」「講義1」「第1回」が含まれていればそれ
+    3) なければ本文と講義スライドまとめ（タイトル・主な内容）の類似度で推定
+- 問題ごとの関連ページ: 問題文＋正解＋解説と各ページの文字の類似度（文字2-gram の TF-IDF）。
+  その問題の講義に対応するファイルを優先し、上位3ページを候補として持たせる。
+"""
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import shutil
+import subprocess
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+VIEWABLE = {".pdf", ".pptx", ".ppt", ".odp"}
+TEXT_ONLY = {".txt", ".md"}
+KV_MAX = 24 * 1024 * 1024  # Workers KV の1値の上限（25MiB）より少し小さく
+
+
+@dataclass
+class SlideFile:
+    rel: str                       # slides/〔科目〕/ からの相対パス
+    path: Path                     # 元ファイル
+    pages: list[str]               # ページごとの文字
+    pdf: Path | None = None        # 表示用 PDF（pptx は変換後）
+    id: str = ""                   # PDF の内容ハッシュ（Worker 上のキー）
+    lec: str = ""                  # 対応する講義（L1 など）
+    how: str = ""                  # 対応の根拠
+    size: int = 0
+    vecs: list = field(default_factory=list, repr=False)
+
+
+# ------------------------------------------------------------------ 文字の取り出し
+def _pdf_pages(p: Path) -> list[str]:
+    if shutil.which("pdftotext"):
+        r = subprocess.run(["pdftotext", "-layout", str(p), "-"], capture_output=True, text=True, timeout=300)
+        pages = r.stdout.split("\f")
+        if pages and not pages[-1].strip():
+            pages = pages[:-1]
+        return pages
+    try:
+        import fitz  # type: ignore
+        return [pg.get_text() for pg in fitz.open(p)]
+    except ImportError:
+        print(f"  ※ {p.name}: pdftotext も PyMuPDF もないため読めません（sudo apt install poppler-utils）")
+        return []
+
+
+def _pptx_pages(p: Path) -> list[str]:
+    try:
+        from pptx import Presentation  # type: ignore
+    except ImportError:
+        return []
+    out = []
+    for sl in Presentation(p).slides:
+        out.append("\n".join(sh.text_frame.text for sl_sh in [sl] for sh in sl_sh.shapes if sh.has_text_frame))
+    return out
+
+
+def _to_pdf(p: Path, cache: Path) -> Path | None:
+    """pptx などを LibreOffice で PDF に変換（内容ハッシュでキャッシュ）。"""
+    soffice = shutil.which("soffice") or shutil.which("libreoffice")
+    if not soffice:
+        return None
+    h = hashlib.sha1(p.read_bytes()).hexdigest()[:16]
+    out = cache / f"{h}.pdf"
+    if out.exists():
+        return out
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = cache / f"tmp_{h}"
+    tmp.mkdir(exist_ok=True)
+    try:
+        subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", str(tmp), str(p)],
+                       capture_output=True, timeout=600)
+        got = next(tmp.glob("*.pdf"), None)
+        if got:
+            got.replace(out)
+            return out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return None
+
+
+def load_folder(folder: Path, cache: Path) -> list[SlideFile]:
+    files = []
+    if not folder.is_dir():
+        return files
+    warned_soffice = False
+    # リンク（ショートカット）は辿らない・深さ8まで・同じ中身のファイルは1回だけ
+    import os
+    paths = []
+    for dp, dns, fns in os.walk(folder, followlinks=False):
+        if len(Path(dp).relative_to(folder).parts) >= 8:
+            dns[:] = []
+        dns[:] = sorted(d for d in dns if not d.startswith("."))
+        paths += [Path(dp) / f for f in fns]
+    seen_hash = set()
+    for p in sorted(paths):
+        if p.is_symlink() or not p.is_file() or p.name.startswith((".", "~$")) or p.name == "対応.txt":
+            continue
+        try:
+            h = hashlib.sha1(p.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        if h in seen_hash:
+            continue
+        seen_hash.add(h)
+        ext = p.suffix.lower()
+        rel = str(p.relative_to(folder))
+        try:
+            if ext == ".pdf":
+                f = SlideFile(rel, p, _pdf_pages(p), pdf=p)
+            elif ext in VIEWABLE:
+                pdf = _to_pdf(p, cache)
+                if pdf:
+                    f = SlideFile(rel, p, _pdf_pages(pdf), pdf=pdf)
+                else:
+                    if not warned_soffice:
+                        print("  ※ pptx を画面に表示するには LibreOffice が必要です（sudo apt install libreoffice-impress）。"
+                              "今回は文字だけ AI 質問に使います")
+                        warned_soffice = True
+                    f = SlideFile(rel, p, _pptx_pages(p) if ext == ".pptx" else [])
+            elif ext in TEXT_ONLY:
+                f = SlideFile(rel, p, [p.read_text("utf-8", errors="ignore")])
+            else:
+                continue
+        except Exception as e:  # noqa: BLE001
+            print(f"  ※ {rel}: 読み取り失敗 {e}")
+            continue
+        f.pages = [re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+", " ", t)).strip() for t in f.pages]
+        if f.pdf:
+            b = f.pdf.read_bytes()
+            f.id = hashlib.sha1(b).hexdigest()[:20]
+            f.size = len(b)
+        files.append(f)
+    return files
+
+
+def context_text(files: list[SlideFile]) -> str:
+    parts = []
+    for f in files:
+        body = "\n".join(f"[p.{i + 1}] {t}" if f.pdf else t for i, t in enumerate(f.pages) if t)
+        if body.strip():
+            parts.append(f"\n## 講義資料「{f.rel}」{'（' + f.lec + '）' if f.lec else ''}\n{body}")
+    return "\n".join(parts)
+
+
+# ------------------------------------------------------------------ 類似度
+def _norm(s: str) -> str:
+    s = unicodedata.normalize("NFKC", s or "").lower()
+    return re.sub(r"[\s\W_]+", "", s)
+
+
+def _grams(s: str) -> Counter:
+    s = _norm(s)
+    return Counter(s[i:i + 2] for i in range(len(s) - 1))
+
+
+class Tfidf:
+    def __init__(self, docs: list[Counter]):
+        n = max(1, len(docs))
+        df = Counter()
+        for d in docs:
+            df.update(d.keys())
+        self.idf = {g: math.log((n + 1) / (c + 0.5)) for g, c in df.items()}
+        self.default = math.log(n + 1) + 1
+
+    def vec(self, c: Counter) -> dict:
+        v = {g: (1 + math.log(k)) * self.idf.get(g, self.default) for g, k in c.items()}
+        norm = math.sqrt(sum(x * x for x in v.values())) or 1.0
+        return {g: x / norm for g, x in v.items()}
+
+
+def _cos(a: dict, b: dict) -> float:
+    if len(a) > len(b):
+        a, b = b, a
+    return sum(x * b.get(g, 0.0) for g, x in a.items())
+
+
+# ------------------------------------------------------------------ 対応付け
+_UNIT_PAT = re.compile(r"(?:^|[^a-z0-9])(?:l|講義|第)\s*0*(\d{1,2})(?:回|講)?(?![0-9])", re.I)
+
+
+def _manual_map(folder: Path) -> list[tuple[str, str]]:
+    p = folder / "対応.txt"
+    if not p.exists():
+        return []
+    out = []
+    for line in p.read_text("utf-8", errors="ignore").splitlines():
+        line = line.split("#", 1)[0].strip()
+        m = re.match(r"^(\S+?)\s*[=＝:：]\s*(.+)$", line)
+        if m:
+            out.append((m.group(1).upper(), m.group(2).strip()))
+    return out
+
+
+def assign_lectures(folder: Path, files: list[SlideFile], lectures: list[dict], units: dict) -> None:
+    """各ファイルがどの講義（L1 など）のものかを決める。"""
+    if not files:
+        return
+    manual = _manual_map(folder)
+    titles = {u: (t or "") for u, t in units.items()}
+    lec_text = {}
+    for lc in lectures:
+        u = lc.get("unit")
+        if u:
+            lec_text[u] = " ".join(str(lc.get(k, "") or "") for k in ("title", "content", "terms"))
+    for u, t in titles.items():
+        lec_text.setdefault(u, t)
+    # 本文の類似度用
+    docs = [_grams(" ".join(f.pages)) for f in files] + [_grams(t) for t in lec_text.values()]
+    tf = Tfidf(docs)
+    lvec = {u: tf.vec(_grams(t)) for u, t in lec_text.items() if t}
+    for f in files:
+        name = _norm(Path(f.rel).stem)
+        # 1) 手動
+        hit = next((u for u, pat in manual if _norm(pat) and _norm(pat) in _norm(f.rel)), None)
+        if hit:
+            f.lec, f.how = hit, "対応.txt"
+            continue
+        # 2) ファイル名にタイトル
+        cands = [u for u, t in titles.items() if len(_norm(t)) >= 2 and _norm(t) in name]
+        if cands:
+            f.lec, f.how = max(cands, key=lambda u: len(_norm(titles[u]))), "ファイル名（タイトル）"
+            continue
+        m = _UNIT_PAT.search(unicodedata.normalize("NFKC", Path(f.rel).stem))
+        if m and f"L{int(m.group(1))}" in titles:
+            f.lec, f.how = f"L{int(m.group(1))}", "ファイル名（番号）"
+            continue
+        # 3) 本文
+        fv = tf.vec(_grams(" ".join(f.pages)))
+        best = max(((_cos(fv, v), u) for u, v in lvec.items()), default=(0, ""))
+        if best[0] >= 0.12:
+            f.lec, f.how = best[1], f"本文の類似度 {best[0]:.2f}"
+
+
+def index_pages(files: list[SlideFile]) -> Tfidf:
+    tf = Tfidf([_grams(t) for f in files for t in f.pages])
+    for f in files:
+        f.vecs = [tf.vec(_grams(t)) for t in f.pages]
+    return tf
+
+
+def question_text(q: dict) -> str:
+    ans = [o.get("text", "") for o in q.get("options", []) if o.get("id") in q.get("answer", [])]
+    return " ".join([q.get("stem", ""), " ".join(ans), (q.get("explanation") or "")[:600], q.get("topic", "") or ""])
+
+
+def match_question(q: dict, files: list[SlideFile], tf: Tfidf, k: int = 3) -> list[list]:
+    """[[ファイル番号, ページ(1始まり), スコア], …] を返す（表示できるファイルだけ）。"""
+    qv = tf.vec(_grams(question_text(q)))
+    if not qv:
+        return []
+    unit = q.get("unit") or ""
+    known = unit and unit != "未分類"
+    scored = []
+    for fi, f in enumerate(files):
+        if not f.pdf:
+            continue
+        same = known and f.lec == unit
+        # 同じ講義のファイルは弱い一致でも採用。別の講義のファイルは強く一致したときだけ
+        need = 0.04 if same else (0.15 if known and f.lec else 0.11)
+        for pi, pv in enumerate(f.vecs):
+            if pv:
+                sc = _cos(qv, pv)
+                scored.append((sc * (1.35 if same else 1.0), sc >= need, fi, pi + 1))
+    scored.sort(reverse=True)
+    out = [[fi, p, round(s, 3)] for s, ok, fi, p in scored if ok][:k]
+    # その講義のファイルがあるのに候補に入らなかったら、そのファイルを開く（一致が弱ければ1ページ目）
+    if known and not any(files[fi].lec == unit for fi, _, _ in out):
+        best = next(((s, fi, p) for s, _, fi, p in scored if files[fi].lec == unit), None)
+        if best:
+            out.append([best[1], best[2] if best[0] >= 0.03 else 1, round(best[0], 3)])
+    return out

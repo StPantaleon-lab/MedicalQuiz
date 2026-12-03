@@ -63,6 +63,14 @@ class Remote:
             self._req("PUT", "/admin/context/" + urllib.request.quote(subject), text.encode("utf-8"),
                       ctype="text/plain; charset=utf-8", timeout=120)
 
+    def list_pdfs(self) -> set:
+        if not self.enabled:
+            return set()
+        return set(self._req("GET", "/admin/pdfs").get("ids", []))
+
+    def put_pdf(self, pid: str, data: bytes):
+        self._req("PUT", "/admin/pdf/" + pid, data, ctype="application/pdf", timeout=600)
+
     def mark_merged(self, ids):
         if self.enabled and ids:
             self._req("POST", "/admin/supplements/merged", {"ids": list(ids)})

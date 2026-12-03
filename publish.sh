@@ -186,18 +186,15 @@ sync_slides() {  # 講義資料を Google Drive から取ってくる（任意�
       [[ -n "$subj" && "$url" == http* ]] || { c_warn "SLIDES_GDRIVE の書式は『科目名=URL;科目名=URL』です: $ent"; continue; }
       mkdir -p "$root/$subj"
       echo "講義資料を取得: $subj ← $url"
-      if [[ "$url" == */folders/* ]]; then
-        .venv/bin/gdown --folder --remaining-ok "$url" -O "$root/$subj" || c_warn "取得に失敗: $subj（共有設定が『リンクを知っている全員』か、ファイルが50件以内か確認）"
-      else
-        (cd "$root/$subj" && "$ROOT/.venv/bin/gdown" --fuzzy "$url") || c_warn "取得に失敗: $subj（共有設定を確認）"
-      fi
+      # gdown を直接使うと、フォルダ同士のショートカット（前期⇄後期など）で一覧取得が終わらないので包んで使う
+      timeout 3600 .venv/bin/python tools/gdrive_fetch.py "$url" "$root/$subj" || c_warn "取得に失敗: $subj（上のエラー文を確認）"
     done
   fi
   # (2) 非公開のまま使う場合: rclone（SLIDES_RCLONE='gdrive:フォルダ'。中は 科目名/ に分けておく）
   [[ -n "${SLIDES_RCLONE:-}" ]] || return 0
   command -v rclone >/dev/null || { c_warn "SLIDES_RCLONE が設定されていますが rclone がありません（sudo apt install rclone）"; return 0; }
   echo "講義資料を同期: $SLIDES_RCLONE → $root"
-  rclone copy "$SLIDES_RCLONE" "$root" --include "*.{pdf,PDF,pptx,txt,md}" || c_warn "講義資料の同期に失敗しました"
+  rclone copy "$SLIDES_RCLONE" "$root" --drive-skip-shortcuts --include "*.{pdf,PDF,pptx,txt,md}" || c_warn "講義資料の同期に失敗しました"
 }
 
 # ---------------------------------------------------------------- ダウンロードからの取り込み

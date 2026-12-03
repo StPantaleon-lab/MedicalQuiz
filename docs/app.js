@@ -9,7 +9,7 @@ const ACCESS_SALT = "med-quiz-access-v1", ACCESS_ITER = 100000;
 const S = {
   meta: null, key: null, index: null, subjects: {}, byId: {}, orig: {},
   user: "", access: "", pin: "", names: [], api: null, online: false,
-  progress: {}, dirty: new Set(), all: {}, sups: [], qa: [], chats: {},
+  progress: {}, dirty: new Set(), all: {}, sups: [], qa: [], pins: {}, chats: {},
   settings: load(LS.set, { n: 5, kinds: {}, units: {} }),
   session: null, view: "lock",
 };
@@ -194,7 +194,7 @@ async function connect() {
     if (st !== "ok") throw new Error("PIN が確認できません");
     localStorage.setItem("mq.pin:" + S.user, S.pin);
     S.online = true;
-    await Promise.all([pullProgress(), pullOverrides(), pullSups(), pullQa()]);
+    await Promise.all([pullProgress(), pullOverrides(), pullSups(), pullQa(), pullPins()]);
     await pushProgress(true);
   } catch (e) {
     S.online = false;
@@ -306,6 +306,7 @@ function applyOverride(o) {
   q.flags = [...new Set([...(q.flags || []).filter((f) => f !== "修正済" && (isTf || f !== "○×")), "修正済"])];
 }
 function revertLocal(qid) { if (S.orig[qid]) Object.assign(S.byId[qid], JSON.parse(JSON.stringify(S.orig[qid]))); }
+async function pullPins() { S.pins = {}; for (const x of (await call("GET", "/api/slidepins")).pins || []) S.pins[x.qid] = x; }
 async function pullQa() { S.qa = (await call("GET", "/api/qa")).qa || []; }
 async function pullSups() { S.sups = (await call("GET", "/api/supplements")).supplements || []; }
 const supsFor = (q) => S.sups.filter((s) => s.qid === q.id);
@@ -404,6 +405,9 @@ function renderSubject(name) {
   </div>
   <div class="card"><b>単元ごとの進捗</b>
     <table><tr><th>単元</th><th>タイトル</th><th class="num">解答済</th><th class="num">正答率</th><th class="num">要復習</th></tr>${unitRows}</table></div>
+  ${S.online && (b.slides || []).length ? `<div class="card"><b>講義スライド</b> <span class="small muted">（画面の下に開きます）</span>
+    <div class="slist">${[...b.slides].sort((x, y) => unitKey(x.lec) - unitKey(y.lec) || x.name.localeCompare(y.name)).map((f) =>
+      `<button class="ghost small" data-slf="${f.id}"><span class="tag">${esc(f.lec || "？")}</span> ${esc(f.name)} <span class="muted">${f.pages}p</span></button>`).join("")}</div></div>` : ""}
   ${S.online ? `<div class="card" id="qalog"></div>` : ""}
   ${subjSups.length ? `<div class="card"><b>AI補足（科目全体）</b>${subjSups.map(supHtml).join("")}</div>` : ""}`;
   const toggle = (obj, val) => { const a = obj[key] || (obj[key] = []); const i = a.indexOf(val); i < 0 ? a.push(val) : a.splice(i, 1); save(LS.set, S.settings); renderSubject(name); };
@@ -412,6 +416,7 @@ function renderSubject(name) {
   $("#n").onchange = (e) => { S.settings.n = +e.target.value; save(LS.set, S.settings); };
   bindSupDelete(() => renderSubject(name));
   if (S.online) drawQaLog(name, "");
+  app().querySelectorAll("[data-slf]").forEach((x) => (x.onclick = () => openSlides(name, null, false, x.dataset.slf)));
   bindGo();
 }
 function drawQaLog(name, filter) {
@@ -534,6 +539,7 @@ function renderQuestion() {
     <div class="actions row end">
       ${!s.answered && q.hint ? `<button id="hintb" ${s.hint ? "disabled" : ""}>ヒント <kbd>H</kbd></button>` : ""}
       ${s.answered && S.online ? `<button id="askb">AIに質問</button>` : ""}
+      ${s.answered && hasSlides(q) ? `<button id="slb">関連スライドを開く</button>` : ""}
       <span class="grow"></span>${buttons}
     </div>
     <div id="askbox"></div>`;
@@ -544,6 +550,8 @@ function renderQuestion() {
   $("#reveal") && ($("#reveal").onclick = () => { s.answered = true; renderQuestion(); });
   $("#report").onclick = () => openReport(q, renderQuestion);
   $("#askb") && ($("#askb").onclick = () => mountChat($("#askbox"), q.subject, q));
+  $("#slb") && ($("#slb").onclick = () => openSlides(q.subject, q));
+  if (SV.open) { if (s.answered && hasSlides(q)) openSlides(q.subject, q, true); else if (!s.answered) slidesNeutral(q.subject); }
   app().querySelectorAll("[data-self]").forEach((b) => (b.onclick = () => {
     const ok = b.dataset.self === "1";
     s.results[s.i] = { q, ok, picked: ok ? "自己採点○" : "自己採点×" }; record(q, ok); next();
@@ -737,6 +745,167 @@ function mountChat(box, subject, q) {
   $("#askq", box).focus();
 }
 
+
+// ---------------------------------------------------------------- slides viewer（画面下部）
+const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/";
+const SV = { open: false, subject: "", q: null, files: [], fid: "", page: 1, cands: [], docs: new Map(), fit: "page", busy: 0 };
+const unitKey = (u) => { const m = String(u || "").match(/\d+/); return m ? +m[0] : 999; };
+function slideFiles(subject) { return S.subjects[subject]?.slides || []; }
+function slideCands(subject, q) {
+  const files = slideFiles(subject), out = [];
+  const add = (fid, page, why) => { if (files.some((f) => f.id === fid) && !out.some((c) => c.fid === fid && c.page === page)) out.push({ fid, page, why }); };
+  if (!q) return out;
+  const pin = S.pins[q.id]; if (pin) add(pin.file, pin.page, "📌");
+  for (const [fi, p] of q.sl || []) { const f = S.subjects[subject].slides[fi]; if (f) add(f.id, p, ""); }
+  if (!out.length) { const f = files.find((x) => x.lec && x.lec === q.unit); if (f) add(f.id, 1, ""); }
+  return out;
+}
+function hasSlides(q) { return S.online && slideCands(q.subject, q).length > 0; }
+let pdfjs = null;
+async function loadPdfjs() {
+  if (!pdfjs) { pdfjs = await import(PDFJS + "pdf.min.mjs"); pdfjs.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.mjs"; }
+  return pdfjs;
+}
+async function getDoc(fid) {
+  let d = SV.docs.get(fid);
+  if (!d) {
+    d = (async () => {
+      const r = await call("GET", "/api/slide/" + fid, null, true);
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      const lib = await loadPdfjs();
+      const doc = await lib.getDocument({ data: bytes.slice(), cMapUrl: PDFJS.replace("/build/", "/cmaps/"), cMapPacked: true,
+        standardFontDataUrl: PDFJS.replace("/build/", "/standard_fonts/") }).promise;
+      return { bytes, doc };
+    })();
+    SV.docs.set(fid, d);
+    d.catch(() => SV.docs.delete(fid));
+  }
+  return d;
+}
+function panel() {
+  let el = $("#slidepanel");
+  if (el) return el;
+  el = document.createElement("div");
+  el.id = "slidepanel"; el.hidden = true;
+  el.innerHTML = `<div class="sp-grip" title="ドラッグで高さを変更"></div>
+    <div class="sp-bar">
+      <select id="sp-file"></select>
+      <span class="sp-nav"><button class="ghost" id="sp-prev" title="前のページ（←）">‹</button>
+      <input id="sp-page" inputmode="numeric"><span class="muted" id="sp-total"></span>
+      <button class="ghost" id="sp-next" title="次のページ（→）">›</button></span>
+      <span id="sp-cands" class="sp-cands"></span><span class="grow"></span>
+      <button class="ghost small" id="sp-pin" title="いま表示しているページを、この問題の関連ページとして登録（全員に反映）">📌 このページを関連付け</button>
+      <button class="ghost small" id="sp-fit" title="ページ全体／幅に合わせる"></button>
+      <button class="ghost small" id="sp-tab" title="別タブで開く">別タブ ↗</button>
+      <button class="ghost" id="sp-close" title="閉じる">×</button>
+    </div>
+    <div class="sp-view" id="sp-view"><canvas id="sp-canvas"></canvas><p class="muted center" id="sp-msg"></p></div>`;
+  document.body.appendChild(el);
+  const h = Number(localStorage.getItem("mq.sp.h")) || Math.round(window.innerHeight * 0.45);
+  el.style.height = h + "px";
+  $("#sp-close").onclick = closeSlides;
+  $("#sp-prev").onclick = () => goPage(SV.page - 1);
+  $("#sp-next").onclick = () => goPage(SV.page + 1);
+  $("#sp-page").onchange = (e) => goPage(parseInt(e.target.value, 10) || 1);
+  $("#sp-file").onchange = (e) => showSlide(e.target.value, 1);
+  $("#sp-fit").onclick = () => { SV.fit = SV.fit === "page" ? "width" : "page"; drawPage(); };
+  $("#sp-tab").onclick = openSlideTab;
+  $("#sp-pin").onclick = pinSlide;
+  // 高さの変更（ドラッグ）
+  const grip = $(".sp-grip", el);
+  grip.onpointerdown = (e) => {
+    e.preventDefault(); grip.setPointerCapture(e.pointerId);
+    const y0 = e.clientY, h0 = el.offsetHeight;
+    grip.onpointermove = (m) => { el.style.height = Math.max(160, Math.min(window.innerHeight - 80, h0 + y0 - m.clientY)) + "px"; padBody(); };
+    grip.onpointerup = () => { grip.onpointermove = null; localStorage.setItem("mq.sp.h", el.offsetHeight); drawPage(); };
+  };
+  // スワイプでページ送り
+  const view = $("#sp-view", el); let tx = null;
+  view.addEventListener("touchstart", (e) => { tx = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
+  view.addEventListener("touchend", (e) => {
+    if (tx === null || SV.fit === "width") return;
+    const dx = e.changedTouches[0].clientX - tx; if (Math.abs(dx) > 60) goPage(SV.page + (dx < 0 ? 1 : -1)); tx = null;
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!SV.open || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+    if (e.key === "ArrowRight") { e.preventDefault(); goPage(SV.page + 1); }
+    if (e.key === "ArrowLeft") { e.preventDefault(); goPage(SV.page - 1); }
+  });
+  let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => SV.open && drawPage(), 150); });
+  return el;
+}
+function padBody() { document.body.style.paddingBottom = SV.open ? $("#slidepanel").offsetHeight + 16 + "px" : ""; }
+function openSlides(subject, q, keepPage = false, fid = null) {
+  const el = panel();
+  const sameQ = SV.open && SV.q && q && SV.q.id === q.id;
+  SV.subject = subject; SV.q = q; SV.files = slideFiles(subject); SV.cands = slideCands(subject, q);
+  if (!SV.files.length) { toast("この科目の講義スライドはありません"); return; }
+  SV.open = true; el.hidden = false; padBody();
+  $("#sp-file").innerHTML = SV.files.map((f) => `<option value="${f.id}">${esc((f.lec ? f.lec + " " : "") + f.name)}</option>`).join("");
+  $("#sp-pin").hidden = !q;
+  $("#sp-cands").innerHTML = SV.cands.length ? `<span class="small muted">関連:</span>` + SV.cands.map((c, i) => {
+    const f = SV.files.find((x) => x.id === c.fid);
+    return `<button class="chip small" data-cand="${i}" title="${esc(f.name)}">${c.why}${esc(f.lec || "")} p.${c.page}</button>`;
+  }).join("") : "";
+  $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => (b.onclick = () => { const c = SV.cands[+b.dataset.cand]; showSlide(c.fid, c.page); }));
+  if (SV.fid && SV.files.some((f) => f.id === SV.fid)) $("#sp-file").value = SV.fid;
+  if (fid) return showSlide(fid, 1);
+  if (keepPage && sameQ) return drawPage();
+  const c = SV.cands[0];
+  return c ? showSlide(c.fid, c.page) : showSlide(SV.fid && SV.files.some((f) => f.id === SV.fid) ? SV.fid : SV.files[0].id, keepPage ? SV.page : 1);
+}
+function slidesNeutral(subject) { // 未回答の問題に移ったとき：前の問題の候補を消す（答えのネタばれ防止）
+  if (!SV.open) return;
+  if (SV.subject !== subject) { openSlides(subject, null); return; }
+  SV.q = null; SV.cands = [];
+  $("#sp-cands").innerHTML = `<span class="small muted">回答すると関連ページが出ます</span>`; $("#sp-pin").hidden = true;
+}
+function closeSlides() { SV.open = false; $("#slidepanel").hidden = true; padBody(); }
+async function showSlide(fid, page) { SV.fid = fid; SV.page = page; $("#sp-file").value = fid; await drawPage(); }
+function goPage(n) { const f = SV.files.find((x) => x.id === SV.fid); if (!f) return; SV.page = Math.max(1, Math.min(f.pages, n)); drawPage(); }
+async function drawPage() {
+  if (!SV.open) return;
+  const f = SV.files.find((x) => x.id === SV.fid); if (!f) return;
+  const ticket = ++SV.busy;
+  $("#sp-page").value = SV.page; $("#sp-total").textContent = " / " + f.pages;
+  $("#sp-fit").textContent = SV.fit === "page" ? "幅に合わせる" : "全体を表示";
+  $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => { const c = SV.cands[+b.dataset.cand]; b.classList.toggle("on", c.fid === SV.fid && c.page === SV.page); });
+  const msg = $("#sp-msg"), cv = $("#sp-canvas");
+  try {
+    if (!SV.docs.has(f.id)) { msg.textContent = "スライドを読み込み中…"; cv.hidden = true; }
+    const { doc } = await getDoc(f.id);
+    if (ticket !== SV.busy) return;
+    const page = await doc.getPage(Math.min(SV.page, doc.numPages));
+    const view = $("#sp-view"), base = page.getViewport({ scale: 1 });
+    const wFit = (view.clientWidth - 16) / base.width, hFit = (view.clientHeight - 12) / base.height;
+    const scale = SV.fit === "page" ? Math.min(wFit, hFit) : wFit;
+    const dpr = window.devicePixelRatio || 1, vp = page.getViewport({ scale: scale * dpr });
+    const off = document.createElement("canvas"); off.width = vp.width; off.height = vp.height;
+    await page.render({ canvasContext: off.getContext("2d"), viewport: vp }).promise;
+    if (ticket !== SV.busy) return;
+    cv.width = vp.width; cv.height = vp.height; cv.style.width = vp.width / dpr + "px"; cv.style.height = vp.height / dpr + "px";
+    cv.getContext("2d").drawImage(off, 0, 0); cv.hidden = false; msg.textContent = "";
+    view.scrollTop = 0;
+  } catch (e) { if (ticket === SV.busy) { cv.hidden = true; msg.textContent = "表示できません: " + e.message; } }
+}
+async function openSlideTab() {
+  const w = window.open("", "_blank"); // ポップアップブロック回避のため先に開く
+  try {
+    const { bytes } = await getDoc(SV.fid);
+    const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    if (w) w.location.href = url + "#page=" + SV.page; else location.href = url + "#page=" + SV.page;
+  } catch (e) { if (w) w.close(); toast("開けません: " + e.message); }
+}
+async function pinSlide() {
+  const q = SV.q; if (!q) return;
+  try {
+    await call("POST", "/api/slidepin", { qid: q.id, file: SV.fid, page: SV.page });
+    S.pins[q.id] = { qid: q.id, file: SV.fid, page: SV.page, by: S.user };
+    toast(`この問題の関連ページを p.${SV.page} にしました`);
+    openSlides(SV.subject, q, true);
+  } catch (e) { toast("登録できません: " + e.message); }
+}
+
 // ---------------------------------------------------------------- flashcards
 function startCards(qs, subject) {
   if (!qs.length) { toast("該当する問題がありません"); return; }
@@ -757,6 +926,7 @@ function renderCard() {
     <div class="explain pre">${esc(q.explanation)}</div>${q.note ? `<div class="note pre">${esc(q.note)}</div>` : ""}`;
   app().innerHTML = `<div class="card flash" id="fc">${s.flipped ? back : front}</div>
    <div class="actions row">
+     ${s.flipped && hasSlides(q) ? `<button id="slb">スライド</button>` : ""}
      ${s.flipped ? `<button id="no" class="grow">まだ <kbd>1</kbd></button><button id="yes" class="primary grow">覚えた <kbd>2</kbd></button>`
                  : `<button id="flip" class="primary grow">裏返す <kbd>Space</kbd></button>`}
    </div>`;
@@ -768,6 +938,8 @@ function renderCard() {
     s.i++; s.flipped = false;
     if (s.i >= s.cards.length) renderCardsDone(); else renderCard();
   };
+  $("#slb") && ($("#slb").onclick = () => openSlides(q.subject, q));
+  if (SV.open) { if (s.flipped && hasSlides(q)) openSlides(q.subject, q, true); else if (!s.flipped) slidesNeutral(q.subject); }
   $("#yes") && ($("#yes").onclick = () => mark(true));
   $("#no") && ($("#no").onclick = () => mark(false));
 }

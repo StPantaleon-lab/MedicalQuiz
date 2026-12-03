@@ -68,3 +68,11 @@ CREATE TABLE IF NOT EXISTS qa_log (         -- AIに質問した履歴（ユー�
   at       INTEGER
 );
 CREATE INDEX IF NOT EXISTS qa_log_user ON qa_log (user, subject, at);
+
+CREATE TABLE IF NOT EXISTS slide_pins (     -- 「このページを関連スライドにする」（全員で共有）
+  qid  TEXT PRIMARY KEY,
+  file TEXT NOT NULL,
+  page INTEGER NOT NULL,
+  by   TEXT,
+  at   INTEGER
+);

@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from notebook import SHEETS, load_notebook, is_fatal, subject_from_filename, sha  # noqa: E402
 from ai_fix import AI  # noqa: E402
 from notebook import Option, raw_hash, validate  # noqa: E402
-from remote import Remote, notebook_text, slides_text, norm_for_match, write_supplements  # noqa: E402
+from remote import Remote, notebook_text, norm_for_match, write_supplements  # noqa: E402
+import slides as SL  # noqa: E402
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC  # noqa: E402
@@ -192,7 +193,39 @@ def main():
 
         # AI質問用の文脈（ノート全文＋講義資料）を Worker に置く
         ctx_note = notebook_text(path)
-        ctx_slides = slides_text(slides_root / subject)
+        sfolder = slides_root / subject
+        sfiles = SL.load_folder(sfolder, cache_dir / "slides_pdf")
+        SL.assign_lectures(sfolder, sfiles, nb.lectures, nb.units)
+        ctx_slides = SL.context_text(sfiles)
+        slide_meta, slide_match = [], {}
+        if sfiles:
+            viewable = [f for f in sfiles if f.pdf]
+            tf = SL.index_pages(viewable)
+            # 表示用 PDF を Worker に置く（内容が同じものは送らない）
+            uploaded = set()
+            if remote.enabled and not args.no_remote and viewable:
+                try:
+                    have = remote.list_pdfs()
+                    for f in viewable:
+                        if f.size > SL.KV_MAX:
+                            report_lines.append(f"[{subject}] スライド {f.rel} は {f.size // 1048576}MB で大きすぎるため表示できません（24MB まで）")
+                            continue
+                        if f.id not in have:
+                            print(f"  スライドを送信: {f.rel}（{f.size // 1024}KB）")
+                            remote.put_pdf(f.id, f.pdf.read_bytes())
+                        uploaded.add(f.id)
+                except Exception as e:  # noqa: BLE001
+                    report_lines.append(f"[{subject}] スライドを Worker に送れませんでした: {e}")
+            shown = [f for f in viewable if f.id in uploaded or args.no_remote]
+            slide_meta = [{"id": f.id, "name": f.rel, "lec": f.lec, "pages": len(f.pages)} for f in shown]
+            for q in kept:
+                m = SL.match_question(q.public(), shown, tf)
+                if m:
+                    slide_match[q.id] = m
+            for f in sfiles:
+                report_lines.append(f"[{subject}] スライド {f.rel} → {f.lec or '講義不明'}"
+                                    f"{'（' + f.how + '）' if f.how else ''}{'' if f.pdf else '［文字のみ・表示なし］'}")
+            print(f"  講義スライド {len(sfiles)} ファイル（表示 {len(shown)}）、関連ページ付き {len(slide_match)} 問")
         if remote.enabled and not args.no_remote:
             ctx = f"# 科目「{subject}」の学習ノート\n{ctx_note}"
             if ctx_slides:
@@ -225,7 +258,13 @@ def main():
         for q in kept:
             units[q.unit] += 1
         unit_list = [{"id": u, "title": nb.units.get(u, ""), "count": units[u]} for u in sorted(units, key=unit_sort_key)]
-        bundle = {"subject": subject, "units": unit_list, "questions": [q.public() for q in kept]}
+        pub = []
+        for q in kept:
+            d = q.public()
+            if q.id in slide_match:
+                d["sl"] = slide_match[q.id]
+            pub.append(d)
+        bundle = {"subject": subject, "units": unit_list, "questions": pub, "slides": slide_meta}
         fname = f"s_{sha(subject, n=12)}.json"
         (out / fname).write_text(json.dumps(seal(key, bundle)), "utf-8")
         files_written.add(fname)

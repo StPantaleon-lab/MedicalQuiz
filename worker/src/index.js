@@ -169,6 +169,28 @@ async function api(req, env, url) {
     return json({ ok: true });
   }
 
+  // ------------------------------------------------ 講義スライド（PDF）
+  if (p.startsWith("/slide/") && M === "GET") {
+    const id = p.slice(7);
+    if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
+    const body = await env.KV.get("pdf:" + id, { type: "stream" });
+    if (!body) throw fail(404, "スライドが見つかりません（publish し直してください）");
+    return new Response(body, { headers: { "content-type": "application/pdf", "cache-control": "private, max-age=2592000, immutable" } });
+  }
+  if (p === "/slidepins" && M === "GET") {
+    const { results } = await env.DB.prepare("SELECT qid, file, page, by, at FROM slide_pins").all();
+    return json({ pins: results });
+  }
+  if (p === "/slidepin" && M === "POST") {
+    const qid = String(body.qid || "");
+    if (!qid) throw fail(400, "qid がありません");
+    if (!body.file) await env.DB.prepare("DELETE FROM slide_pins WHERE qid = ?").bind(qid).run();
+    else await env.DB.prepare(
+      "INSERT INTO slide_pins (qid, file, page, by, at) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(qid) DO UPDATE SET file=?2, page=?3, by=?4, at=?5",
+    ).bind(qid, String(body.file).slice(0, 40), Math.max(1, Number(body.page) || 1), user, now()).run();
+    return json({ ok: true });
+  }
+
   // ------------------------------------------------ AIに質問の履歴（自分の分だけ）
   if (p === "/qa" && M === "GET") {
     const { results } = await env.DB.prepare(
@@ -317,6 +339,17 @@ async function admin(req, env, url) {
   const tok = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
   if (!env.ADMIN_TOKEN || tok !== env.ADMIN_TOKEN) throw fail(401, "admin token が違います");
   const p = url.pathname.slice(6), M = req.method;
+  if (p === "/pdfs" && M === "GET") {
+    return json({ ids: JSON.parse((await env.KV.get("cfg:pdfs")) || "[]") });
+  }
+  if (p.startsWith("/pdf/") && M === "PUT") {
+    const id = p.slice(5);
+    if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
+    await env.KV.put("pdf:" + id, await req.arrayBuffer());
+    const ids = new Set(JSON.parse((await env.KV.get("cfg:pdfs")) || "[]")); ids.add(id);
+    await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
+    return json({ ok: true });
+  }
   if (p === "/pin/reset" && M === "POST") { // 忘れた PIN の解除（次のログインで再設定）
     const b = await req.json();
     await env.DB.prepare("DELETE FROM users WHERE user = ?").bind(String(b.user || "")).run();

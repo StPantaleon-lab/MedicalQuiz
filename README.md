@@ -46,15 +46,29 @@ cd med-quiz
 - **AI補足**：AIの回答の「補足に保存」で、その問題（または科目）に紐づけて保存し、解説欄に表示します。
   publish のたびに `notes_extra/〔科目〕_AI補足.xlsx` に書き出します。これを Claude の【B】スレッドに添付して「AI補足を【補足】として取り込んで」と頼めば本体に統合でき、次の publish で本体に同じ内容があるものは自動で「取り込み済」になり、サイトの表示からも消えます。
 
-### 講義資料（スライド）を AI に読ませる
+### 講義スライド（AI の前提＋画面下のビューア）
 
-`slides/〔科目〕/` に PDF・pptx・txt・md を置くと、publish 時に文字を取り出して AI質問の前提に加えます（PDF は `pdftotext`、pptx は `python-pptx` を使用）。
-Google Drive に置いている場合は rclone で自動取得できます。
+`slides/〔科目〕/` に PDF・pptx・txt・md を置くと、publish 時に次のことをします。
+
+- 文字を取り出して AI質問の前提に加える（ページ番号付き）
+- 各ファイルがどの講義（L1…）かを推定する。根拠は `.cache/build_report.txt` に出ます
+  1. `slides/〔科目〕/対応.txt` に `L1 = ファイル名の一部` と書いた行（推定が外れたとき用）
+  2. ファイル名に講義タイトルや「L1」「講義1」「第1回」
+  3. 本文と「講義スライドまとめ」シートの類似度
+- 問題ごとに関連の深いページを最大3つ探す（同じ講義のファイルを優先）
+- PDF を Worker に置く（ログインした人だけが見られる。内容が同じものは再送しない。1ファイル 24MB まで）
+
+サイトでは、回答後の「関連スライドを開く」（カードは裏面の「スライド」）と、科目画面の「講義スライド」一覧から、画面の下に開きます。
+ページ送り（‹ ›・←→キー・スワイプ）、関連ページの候補、「別タブ」で PDF をそのまま開く、「📌 このページを関連付け」（全員に反映）ができます。
+pptx を画面に表示するには LibreOffice（`sudo apt install libreoffice-impress`）が必要です（ないときは文字だけ AI に使います）。
+
+Google Drive から自動で取ってくる方法は2つ:
 
 ```bash
-sudo apt install rclone poppler-utils
-rclone config                 # 名前 gdrive、種類 Google Drive で作成（読み取り専用スコープで可）
-# .env に: SLIDES_RCLONE='gdrive:医学/講義スライド'   （この下に 〔科目〕/ フォルダ）
+# 共有リンク（「リンクを知っている全員が閲覧可」にしたフォルダ／ファイル）
+SLIDES_GDRIVE='成長と発達=https://drive.google.com/drive/folders/XXXX;消化器=https://drive.google.com/drive/folders/YYYY'
+# 非公開のまま（rclone config で gdrive を作成。この下に 〔科目〕/ フォルダ）
+SLIDES_RCLONE='gdrive:医学/講義スライド'
 ```
 
 ## ふだんの更新

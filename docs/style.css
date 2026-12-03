@@ -120,3 +120,19 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .md th { background: rgba(127,127,127,.12); }
 details.qa { border-top: 1px solid rgba(127,127,127,.25); padding: 8px 0; }
 details.qa summary { cursor: pointer; }
+
+/* 講義スライド（画面下部） */
+#slidepanel { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; background: var(--card, #fff);
+  border-top: 1px solid rgba(127,127,127,.35); box-shadow: 0 -6px 18px rgba(0,0,0,.12); display: flex; flex-direction: column; }
+#slidepanel[hidden] { display: none; }
+.sp-grip { height: 10px; cursor: ns-resize; touch-action: none; position: relative; flex: none; }
+.sp-grip::after { content: ""; position: absolute; left: 50%; top: 3px; width: 44px; height: 4px; margin-left: -22px; border-radius: 2px; background: rgba(127,127,127,.45); }
+.sp-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 0 10px 6px; flex: none; }
+.sp-bar select { max-width: 260px; }
+.sp-nav { display: inline-flex; align-items: center; gap: 2px; }
+.sp-nav input { width: 3.2em; text-align: center; padding: 3px; }
+.sp-nav button { font-size: 1.3em; padding: 0 10px; }
+.sp-cands { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.sp-view { flex: 1; overflow: auto; text-align: center; padding: 4px 8px 8px; background: rgba(127,127,127,.08); }
+.sp-view canvas { box-shadow: 0 1px 6px rgba(0,0,0,.2); background: #fff; }
+.slist { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin-top: 6px; }
