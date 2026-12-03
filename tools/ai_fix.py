@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 import urllib.error
@@ -19,7 +20,7 @@ MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-flash")
 
 
 class AI:
-    def __init__(self, cache_path: Path, enabled: bool = True, batch: int = 6):
+    def __init__(self, cache_path: Path, enabled: bool = True, batch: int = 4):
         self.key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
         self.enabled = enabled and bool(self.key)
         self.cache_path = cache_path
@@ -38,7 +39,10 @@ class AI:
         tmp.replace(self.cache_path)
 
     # ------------------------------------------------------------------
-    def _chat(self, system: str, user: str, max_tokens: int = 4000) -> dict | None:
+    def _chat(self, system: str, user: str, max_tokens: int = 8000) -> dict | None:
+        """JSON で返させる。通信エラーだけ再試行し、応答が空・打ち切り・JSONでないときは同じ依頼を繰り返さない
+        （同じ結果になりやすく、トークンだけ消費するため）。理由は self.last_fail に入る。"""
+        self.last_fail = ""
         body = json.dumps({
             "model": MODEL,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -52,13 +56,61 @@ class AI:
                 "User-Agent": "med-quiz-publish/1.0"})
             try:
                 self.calls += 1
-                with urllib.request.urlopen(req, timeout=180) as r:
-                    data = json.loads(r.read().decode("utf-8"))
-                txt = data["choices"][0]["message"]["content"]
-                return json.loads(txt)
-            except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as e:
-                print(f"  [AI] 呼び出し失敗（{attempt + 1}/3）: {e}")
-                time.sleep(2 * (attempt + 1))
+                with urllib.request.urlopen(req, timeout=240) as r:
+                    raw = r.read().decode("utf-8")
+            except urllib.error.HTTPError as e:
+                msg = e.read().decode("utf-8", "ignore")[:300]
+                print(f"  [AI] HTTP {e.code}: {msg}")
+                if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(3 * (attempt + 1))
+                    continue
+                self.last_fail = f"http{e.code}"
+                return None
+            except (urllib.error.URLError, TimeoutError) as e:
+                print(f"  [AI] 通信エラー（{attempt + 1}/3）: {e}")
+                time.sleep(3 * (attempt + 1))
+                continue
+            try:
+                data = json.loads(raw)
+                ch = data["choices"][0]
+                msg = ch.get("message") or {}
+                txt = (msg.get("content") or "").strip()
+                finish = ch.get("finish_reason", "")
+            except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+                txt, finish, msg = "", "", {}
+            u = (data.get("usage") or {}) if isinstance(data, dict) else {}
+            self.tokens_out = getattr(self, "tokens_out", 0) + int(u.get("completion_tokens") or 0)
+            txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt)
+            if txt:
+                try:
+                    return json.loads(txt)
+                except json.JSONDecodeError:
+                    i, j = txt.find("{"), txt.rfind("}")
+                    if 0 <= i < j:
+                        try:
+                            return json.loads(txt[i:j + 1])
+                        except json.JSONDecodeError:
+                            pass
+            # ここに来たら「応答はあったが使えない」— 理由を残して諦める
+            if finish == "length":
+                self.last_fail = "length"
+                why = "出力が上限で打ち切られました"
+            elif not txt and msg.get("reasoning_content"):
+                self.last_fail = "thinking"
+                why = "思考（reasoning）だけで本文が空でした。DEEPSEEK_MODEL を非思考モデルにすると直る可能性があります"
+            elif not txt:
+                self.last_fail = "empty"
+                why = "本文が空でした"
+            else:
+                self.last_fail = "badjson"
+                why = "JSON として読めませんでした"
+            print(f"  [AI] 応答を使えません（{why}）")
+            try:
+                (self.cache_path.parent / "ai_last_bad.json").write_text(raw[:20000], "utf-8")
+            except OSError:
+                pass
+            return None
+        self.last_fail = "network"
         return None
 
     # ------------------------------------------------------------------
@@ -75,11 +127,15 @@ class AI:
 出力は {"items":[{"key":..., "ok":true, "written":false, "stem":..., "options":[{"id":..,"text":..,"expl":..}], "answer":[..], "overall":..., "hint":..., "answer_text":"", "reason":"",
  "pattern":{"what":"崩れていた点（40字以内）","rule":"機械的に直す規則の案（80字以内）","rule_possible":true}}]} の形のJSONのみ。"""
 
+    FAIL_LIMIT = 2   # 同じ問題（同じセル内容）で AI が続けて失敗したら、セルが変わるまで呼ばない
+
     def fix_questions(self, qs: list[Question], fill_expl: bool = True) -> dict:
         """失敗した問題をまとめて補修。戻り値: 統計"""
-        stats = {"fixed": 0, "failed": 0, "cached": 0}
+        stats = {"fixed": 0, "failed": 0, "cached": 0, "gave_up": 0}
         todo = []
         self.fixlog = getattr(self, "fixlog", [])
+        self.skipped_failed = []
+        retry = os.environ.get("AI_RETRY_FAILED", "") == "1"
         for q in qs:
             k = "fix:" + sha(json.dumps(q.raw, ensure_ascii=False, sort_keys=True), q.kind, n=16)
             if k in self.cache:
@@ -87,23 +143,49 @@ class AI:
                 stats["cached"] += 1
                 self._apply_fix(q, self.cache[k])
                 self.fixlog.append((k, q, self.cache[k]))
+            elif not retry and (self.cache.get("fail:" + k) or {}).get("n", 0) >= self.FAIL_LIMIT:
+                stats["gave_up"] += 1
+                self.skipped_failed.append(q)
             else:
                 todo.append((k, q))
-        if not self.enabled:
+        if not self.enabled or not todo:
             return stats
-        for i in range(0, len(todo), self.batch):
-            chunk = todo[i:i + self.batch]
+        print(f"  [AI] 補修 {len(todo)} 問")
+        # 失敗したバッチは半分に割って再挑戦（出力の打ち切り対策）。1問でも失敗したら記録して次回以降は見送る
+        queue = [todo[i:i + self.batch] for i in range(0, len(todo), self.batch)]
+        while queue:
+            chunk = queue.pop(0)
             payload = [{"key": k, "issues": q.issues, "cells": q.raw} for k, q in chunk]
-            print(f"  [AI] 補修 {i + 1}-{i + len(chunk)} / {len(todo)}")
             res = self._chat(self.FIX_SYSTEM, json.dumps({"items": payload}, ensure_ascii=False))
             items = {it.get("key"): it for it in (res or {}).get("items", []) if isinstance(it, dict)}
+            missing = []
             for k, q in chunk:
                 it = items.get(k)
                 if it is None:
+                    missing.append((k, q))
                     continue
                 self.cache[k] = it
+                self.cache.pop("fail:" + k, None)
                 self._apply_fix(q, it)
                 self.fixlog.append((k, q, it))
+                stats["fixed"] += 1
+            if missing and len(missing) > 1 and (res is None or len(missing) < len(chunk)) and self.last_fail != "network" \
+                    and not self.last_fail.startswith("http"):
+                h = len(missing) // 2
+                queue[:0] = [missing[:h], missing[h:]]
+                if self.last_fail == "length" and len(chunk) > 1:
+                    # 打ち切られる大きさなら、残りのバッチも小さくしてから送る（無駄な呼び出しを減らす）
+                    size = max(1, len(chunk) // 2)
+                    rest = [x for c in queue for x in c]
+                    queue = [rest[i:i + size] for i in range(0, len(rest), size)]
+                    self.batch = size
+            else:
+                for k, q in missing:
+                    f = self.cache.get("fail:" + k) or {"n": 0}
+                    if self.last_fail != "network":   # 通信エラーは問題のせいではないので数えない
+                        f = {"n": f["n"] + 1, "why": self.last_fail or "no_item", "at": time.strftime("%Y-%m-%d")}
+                        self.cache["fail:" + k] = f
+                    stats["failed"] += 1
             self.save()
         return stats
 

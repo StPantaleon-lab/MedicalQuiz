@@ -13,6 +13,7 @@
 #   --preview   ビルド後にローカルでサイトを開く（http://localhost:8000）
 #   --remove 科目  その科目をサイトから外す
 #   --refresh-slides  講義資料を Drive から取り直す（既定は手元にあるファイルを飛ばす）
+#   --retry-ai     前回まで AI 補修に失敗し続けた問題も、もう一度 AI に送る
 #   --memos        AI補修メモ（ai_memos/）を Claude に渡す zip にまとめる
 #   --reset-pin 名前  そのユーザー名の PIN を解除（次のログインで再設定）
 #   --no-wait   push 後に Pages の反映完了を待たない
@@ -42,6 +43,7 @@ while [[ $# -gt 0 ]]; do
     --preview) PREVIEW=1; NOPUSH=1 ;;
     --no-wait) NOWAIT=1 ;;
     --memos) MEMOS=1 ;;
+    --retry-ai) export AI_RETRY_FAILED=1 ;;
     --refresh-slides) REFRESH_SLIDES=1 ;;
     --reset-pin) shift; RESETPIN="${1:?--reset-pin にはユーザー名が必要です}" ;;
     --remove) shift; REMOVE+=("${1:?--remove には科目名が必要です}") ;;

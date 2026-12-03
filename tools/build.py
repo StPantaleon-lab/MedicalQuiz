@@ -115,6 +115,7 @@ def main():
     sups_all = exp.get("supplements", [])
     slides_root = Path(os.environ.get("SLIDES_DIR", "") or (root_dir() / "slides"))
     extra_dir = Path(os.environ.get("EXTRA_DIR", "") or (root_dir() / "notes_extra"))
+    skipped_total = 0
     memos = Memos(Path(os.environ.get("MEMO_DIR", "") or (root_dir() / "ai_memos")))
 
     notes = pick_latest(Path(args.notes))
@@ -178,6 +179,10 @@ def main():
             befores = {id(q): snapshot(q) for q in need}
             ai.fixlog = []
             ai.fix_questions(need)
+            for q in getattr(ai, "skipped_failed", []):
+                f = ai.cache.get("fail:" + "fix:" + sha(json.dumps(q.raw, ensure_ascii=False, sort_keys=True), q.kind, n=16)) or {}
+                report_lines.append(f"[{subject}] AI補修を見送り（前回まで {f.get('n')} 回失敗: {f.get('why')}）{q.label or q.id}")
+                skipped_total += 1
             for k, q, it in ai.fixlog:
                 if id(q) in befores and q.fixed_by == "ai":
                     memos.fix(subject, q, befores[id(q)], it, k)
@@ -327,7 +332,8 @@ def main():
     rp = cache_dir / "build_report.txt"
     rp.parent.mkdir(parents=True, exist_ok=True)
     rp.write_text("\n".join(report_lines) + "\n", "utf-8")
-    print(f"\nAI呼び出し {ai.calls} 回（キャッシュ利用 {ai.cache_hits} 件）")
+    print(f"\nAI呼び出し {ai.calls} 回（キャッシュ利用 {ai.cache_hits} 件"
+          + (f"、失敗続きのため見送り {skipped_total} 件 → 再挑戦は ./publish.sh --retry-ai" if skipped_total else "") + "）")
     n_drop = sum(1 for l in report_lines if " 除外 " in l)
     n_chk = sum(1 for l in report_lines if " 要確認 " in l)
     if open_reports:
