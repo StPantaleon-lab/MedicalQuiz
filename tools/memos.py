@@ -78,9 +78,13 @@ class Memos:
         fatal = {"no_stem", "no_options", "few_options", "no_answer", "answer_not_in_options", "dup_options"}
         if origin == "build" and not (set(before.get("issues", [])) & fatal):
             norm = lambda x: re.sub(r"\s", "", str(x or ""))
-            same_opts = [(str(o.get("id")), norm(o.get("text"))) for o in ai.get("options", [])] == \
-                        [(o["id"], norm(o["text"])) for o in before.get("options", [])]
-            same_ans = sorted(map(str, ai.get("answer", []))) == sorted(before.get("answer", []))
+            clean = lambda x: norm(x).strip("、，,。．()（）")
+            a_txt = {str(o.get("id")): clean(o.get("text")) for o in ai.get("options", [])}
+            b_txt = {o["id"]: clean(o["text"]) for o in before.get("options", [])}
+            # 記号の付け方（a/b/c か 語そのものか）の違いは問わず、選択肢の本文と正解の本文で比べる
+            same_opts = sorted(a_txt.values()) == sorted(v for v in b_txt.values() if v)
+            same_ans = sorted(a_txt.get(str(x), clean(x)) for x in ai.get("answer", [])) == \
+                       sorted(b_txt.get(x, x) for x in before.get("answer", []))
             if same_opts and same_ans and not ai.get("written"):
                 return
         k = re.sub(r"[^0-9a-zA-Z]", "", key)[-16:]

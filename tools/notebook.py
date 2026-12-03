@@ -79,7 +79,7 @@ def find_markers(text: str, fam: str, loose: bool = False) -> list[Marker]:
     else:
         # 「a.」「a)」「(a)」「a：」「a、」 — 直前は行頭か空白
         # 直前が「。」などでもよい（「…いる。1)介護 2)保健」— AI補修メモより。選択肢の検出だけ）
-        pats.append(rf"(?:^|(?<=[\s]))[(]?([{L}])[).:、][ \t]*" if loose else rf"(?:^|(?<=[\s。．？?」:：]))[(]?([{L}])[).:、][ \t]*")
+        pats.append(rf"(?:^|(?<=[\s]))[(]?([{L}])[).:、][ \t]*" if loose else rf"(?:^|(?<=[\s。．？?」:：）)]))[(]?([{L}])[).:、][ \t]*")
         # 行頭の「a 」
         pats.append(rf"(?m)^[ \t]*[(]?([{L}])[ \t]+")
         if fam == "latin":
@@ -148,6 +148,15 @@ def parse_answer(ans: str, fam: str) -> list[str]:
     if m0:
         out = []
         for x in re.findall(rf"\(\s*([{L}])\s*\)", m0.group(1)):
+            x = _norm_label(fam, x)
+            if x not in out:
+                out.append(x)
+        return out
+    # 「1）医師、4）はり師・きゅう師」のように「記号）本文」を「、」で並べた解答 — AI補修メモより
+    pairs = re.findall(rf"(?:^|[、,，/／]\s*)([{L}])\s*[)）]\s*[^、,，/／\n]+", t.split("\n")[0].strip())
+    if len(pairs) >= 2 and re.match(rf"^\s*[{L}]\s*[)）]", t):
+        out = []
+        for x in pairs:
             x = _norm_label(fam, x)
             if x not in out:
                 out.append(x)
@@ -287,7 +296,31 @@ def split_stem_options(text: str, answer_text: str = "") -> tuple[str, list[Opti
     if best is None:
         return text.strip(), [], [], ""
     _, stem, opts, ans, fam = best
+    for o in opts:
+        o.text = _clean_opt_text(o.text)
+    # 「② ...」「④ ⑤ ⑥」のように中身のない選択肢は、正解でなければ除く — AI補修メモより
+    kept = [o for o in opts if not _EMPTY_OPT.match(o.text) or o.id in ans]
+    if len(kept) >= 2:
+        opts = kept
     return stem, opts, ans, fam
+
+
+_EMPTY_OPT = re.compile(r"^[\s.．…・‥]*$")
+
+
+def _clean_opt_text(t: str) -> str:
+    """選択肢の文末に残った「、」「。」や、対になっていない閉じ括弧を外す（「（管状腺腫）。」→「管状腺腫」）— AI補修メモより"""
+    t = t.strip()
+    for _ in range(3):
+        t0 = t
+        t = t.rstrip("、，,。．；; \t\u3000")
+        if t.endswith(("）", ")")) and t.count("）") + t.count(")") > t.count("（") + t.count("("):
+            t = t[:-1]
+        if len(t) > 2 and t[0] in "（(" and t[-1] in "）)" and t[1:-1].count("（") + t[1:-1].count("(") == 0:
+            t = t[1:-1]
+        if t == t0:
+            break
+    return t.strip()
 
 
 def _lis(ms):
@@ -620,6 +653,13 @@ WRITTEN_CUE = re.compile(r"記入し|答えなさい|答えよ|書きなさい|�
 CHOOSE_CUE = re.compile(r"選(?:び|べ|ん)|どれか|はどれ")
 
 
+def _numbered_answer_lines(ans: str) -> bool:
+    """解答が「1）ア 陽証・実証\n2）オ 桂枝茯苓丸」「1.気虚証\n2.補法」のように小問ごとの行に分かれている — AI補修メモより"""
+    nums = [int(m.group(1)) for l in det(ans or "").split("\n")
+            if (m := re.match(r"^\s*(\d{1,2})\s*[)）.．]\s*\S", l))]
+    return len(nums) >= 2 and nums[:len(nums)] == list(range(1, len(nums) + 1))
+
+
 def _paren_choices(text: str, ans_text: str):
     """文中の「（6割以上・7割以上・8割以上）」から選ぶ問題。解答がそのどれかと一致するときだけ — AI補修メモより"""
     a = re.sub(r"\s", "", det(re.sub(r"[(（][^)）]*[)）]", "", (ans_text or "").split("\n")[0])))
@@ -651,7 +691,7 @@ def _answer_by_text(ans_text: str, opts) -> list:
 
 def _fill_mcq(q: Question, text, ans_text, expl):
     ans_main = _BOILER.sub("", ans_text).strip()
-    if WRITTEN_CUE.search(text) and not CHOOSE_CUE.search(text):
+    if WRITTEN_CUE.search(text) and not CHOOSE_CUE.search(text) or _numbered_answer_lines(ans_main):
         # 「記入しなさい」「答えなさい」で「選べ」がない → 記述問題（穴埋めの a〜j や (1)(2) を選択肢と誤認しない）— AI補修メモより
         q.kind = "written"
         q.stem = text.strip()
@@ -708,7 +748,7 @@ def expand_past(subject, row) -> list:
 # 1つのセルに小問が番号つきで並ぶ（病理の過去問など）— AI補修メモより
 #   問題: 「42歳男性。…\n58 この疾患の…（①… ②…）\n59 ○印領域の… ① … ② …\n記述：診断名」
 #   解答: 「58：②　59：②　60：②④⑤　記述：潰瘍性大腸炎…」
-SUBKEY_RE = re.compile(r"(?:(?<![0-9])(?:問\s*)?(\d{1,3})|記述|構造体|疾患|根拠|診断)\s*[：:]")
+SUBKEY_RE = re.compile(r"(?:(?<![0-9])(?:問\s*)?(\d{1,3})(?:\s*[〜~～]\s*(\d{1,3}))?|記述|構造体|疾患|根拠|診断)\s*[：:]")
 
 
 def _split_numbered(subject, row, base):
@@ -720,7 +760,10 @@ def _split_numbered(subject, row, base):
     for i, m in enumerate(keys):
         if m.group(1):
             val = da[m.end():keys[i + 1].start() if i + 1 < len(keys) else len(da)].strip()
-            amap.setdefault(m.group(1), val)
+            lo = int(m.group(1))
+            hi = int(m.group(2)) if m.group(2) else lo          # 「56〜58：②」は 56・57・58 の解答
+            for n in range(lo, min(hi, lo + 30) + 1):
+                amap.setdefault(str(n), val)
     # 番号のない部分（記述：… 構造体：… 疾患：… 根拠：…）は記述問題の解答
     w_parts = [da[m.start():keys[i + 1].start() if i + 1 < len(keys) else len(da)].strip()
                for i, m in enumerate(keys) if not m.group(1)]
@@ -738,21 +781,36 @@ def _split_numbered(subject, row, base):
     expl = row.get("expl", "")
     src = row.get("source", "")
     unit, topic = _row_meta(row)
-    tf = re.search(r"正しい(?:もの)?に\s*①\s*[、,]\s*誤(?:っている|り)(?:もの)?に\s*②", det(intro))
     out = []
-    # 「記述：…」は最後の小問の後ろにある
-    wm = re.search(r"\n\s*記述\s*[：:](.*)$", text[pos[-1][1]:], re.S)
-    tail_end = pos[-1][1] + wm.start() if wm else len(text)
+    # 「記述：…」の行（最後の小問の後ろ、または小問の間にある）
+    wms = list(re.finditer(r"(?:^|\n|(?<=[。．]))[ \t]*記述\s*[：:]([^\n]*)", text))
+    wm = wms[0] if wms else None
+    after_last = [w for w in wms if w.start() > pos[-1][1]]
+    tail_end = after_last[0].start() if after_last else len(text)
+    sec = intro            # いまの節の前置き（途中に「問56〜60 28歳男性…」が来たら切り替える）
     for i, (s0, e0, num) in enumerate(pos):
         end = pos[i + 1][0] if i + 1 < len(pos) else tail_end
-        body = text[e0:end].strip()
+        cut = [w.start() for w in wms if e0 <= w.start() < end]
+        body = text[e0:cut[0] if cut else end].strip()
+        nxt_sec = None
+        hm = re.search(r"(?:^|\n|\s)問\s*\d{1,3}\s*[〜~～\-]\s*\d{1,3}\s", det(body))
+        if hm:
+            nxt_sec = body[hm.start():].strip()
+            body = body[:hm.start()].strip()
         a = amap[num]
         q = Question(id=f"{subject}|P|{base}#n{num}", subject=subject, kind="past", unit=unit, topic=topic,
                      source=f"{src} 問{num}", label=f"過去問 {src.split(chr(10))[0][:30]} 問{num}", note=row.get("note", ""),
                      raw={"問題文・選択肢": text, "解答": row.get("answer", ""), "解説": expl, "対象": f"問{num}"},
                      seed=_seed_from(row.get("drill", "")))
         q.flags = _flags(text, row.get("note", ""))
-        lead = (intro + "\n\n") if intro else ""
+        lead = (sec + "\n\n") if sec else ""
+        tf = TF_CIRCLED.search(det(sec))
+        shared = None
+        if not tf and not re.search(r"[①-⑳]", body) and sec:
+            # 小問に選択肢がなく、前置きに「①（広基性鋸歯状腺腫）、②（管状腺腫）」があれば共通の選択肢として使う
+            _, so, _, sf = split_stem_options(sec)
+            if len(so) >= 2 and sf == "circled":
+                shared = so
         if tf and not re.search(r"[①-⑳]", body):
             ok = a.strip().startswith("①")
             q.stem = f"{lead}{num} {body}".strip()
@@ -761,6 +819,13 @@ def _split_numbered(subject, row, base):
             q.flags = [f for f in q.flags if f != "○×"] + ["○×"]
             note = re.sub(r"^[①②]\s*", "", a).strip()
             q.explanation = ((note + "\n") if note else "") + expl
+        elif shared:
+            q.stem = f"{lead}{num} {body}".strip()
+            q.options = [Option(o.id, o.text) for o in shared]
+            q.answer = [x for x in parse_answer(a, "circled") if x in {o.id for o in shared}]
+            q.explanation = expl
+            if not q.answer:
+                continue
         else:
             _fill_mcq(q, f"{lead}{num} {body}", a, expl)
             if q.kind != "written" and (not q.options or not q.answer):
@@ -768,17 +833,22 @@ def _split_numbered(subject, row, base):
         q.hint = _rule_hint(q)
         q.issues = validate(q)
         out.append(q)
+        if nxt_sec:
+            sec = nxt_sec
     if has_w:
-        if True:
-            q = Question(id=f"{subject}|P|{base}#w", subject=subject, kind="written", unit=unit, topic=topic,
-                         source=f"{src} 記述", label=f"過去問 {src.split(chr(10))[0][:30]} 記述", note=row.get("note", ""),
-                         raw={"問題文・選択肢": text, "解答": row.get("answer", ""), "解説": expl, "対象": "記述"},
-                         seed=_seed_from(row.get("drill", "")))
-            q.stem = ((intro + "\n\n" if intro else "") + "記述：" + wm.group(1).strip()).strip() if wm else (intro or "（記述）")
-            q.explanation = f"【解答】{'　'.join(w_parts)}\n\n{expl}".strip()
-            q.issues = validate(q)
-            out.append(q)
+        q = Question(id=f"{subject}|P|{base}#w", subject=subject, kind="written", unit=unit, topic=topic,
+                     source=f"{src} 記述", label=f"過去問 {src.split(chr(10))[0][:30]} 記述", note=row.get("note", ""),
+                     raw={"問題文・選択肢": text, "解答": row.get("answer", ""), "解説": expl, "対象": "記述"},
+                     seed=_seed_from(row.get("drill", "")))
+        q.stem = ((sec + "\n\n" if sec else "") + "記述：" + wm.group(1).strip()).strip() if wm else (sec or "（記述）")
+        q.explanation = f"【解答】{'　'.join(w_parts)}\n\n{expl}".strip()
+        q.issues = validate(q)
+        out.append(q)
     return out if len(out) >= 2 else []
+
+
+# 「正しいものに①、誤っているものに②」「正しい場合①、誤りは②」
+TF_CIRCLED = re.compile(r"正し(?:い)?(?:もの|場合|とき)?(?:に|は|なら)?\s*①\s*[、,，]\s*誤(?:っている|り)?(?:もの|場合|とき)?(?:に|は|なら)?\s*②")
 
 
 # 「（正しいものは1、誤っているものは2）」「（正しければ○、誤りなら×）」— 1文の○×問題（AI補修メモより）

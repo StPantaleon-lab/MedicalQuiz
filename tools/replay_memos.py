@@ -47,6 +47,8 @@ def run(path: Path) -> tuple[str, str]:
     else:
         qs = [_original_question(subject, src["row"], src.get("index", 0))]
     q = next((x for x in qs if x.id == qid), None)
+    if q is None and len(qs) >= 2 and not any(is_fatal(x.issues or validate(x)) for x in qs):
+        return "解消", f"{len(qs)} 問に分割して出題（小問ごとに新しいID）"
     if q is None:
         return "未解消", f"同じIDの問題ができません（{len(qs)} 問に分割: {[x.id.split('|')[-1] for x in qs][:6]}）"
     issues = q.issues or validate(q)
