@@ -13,7 +13,7 @@ const S = {
   meta: null, key: null, index: null, subjects: {}, byId: {}, orig: {},
   user: "", access: "", pin: "", names: [], api: null, online: false,
   progress: {}, dirty: new Set(), all: {}, sups: [], qa: [], pins: {}, chats: {},
-  settings: Object.assign({ n: 5, kinds: {}, units: {}, exMode: "prefer", exUser: "" }, load(LS.set, {})),
+  settings: Object.assign({ n: 5, kinds: {}, units: {}, exMode: "prefer", exUser: "", newPct: 70 }, load(LS.set, {})),
   contrib: [], removed: new Set(), hidden: {},
   session: null, view: "lock",
 };
@@ -330,20 +330,35 @@ function pool(subject) {
   return qs.filter((q) => (!kinds || !kinds.length || kinds.includes(q.kind)) &&
     (!units || !units.length || !subject || units.includes(q.unit)));
 }
+function mixOptions() {
+  const cur = Math.round(Number(S.settings.newPct ?? 70) / 10) * 10;
+  return [100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0].map((v) => `<option value="${v}" ${v === cur ? "selected" : ""}>${v / 10}：${(100 - v) / 10}${v === 70 ? "（標準）" : ""}</option>`).join("");
+}
 function pick(qs, n, mode) {
   if (mode === "review") {
     return qs.filter((q) => ["ng", "due"].includes(status(q)))
       .sort((a, b) => (rec(a).box - rec(b).box) || (rec(a).due - rec(b).due)).slice(0, n);
   }
-  const out = shuffle(qs.filter((q) => ["ng", "due"].includes(status(q)))).slice(0, Math.ceil(n * 0.4));
+  // 未着手（新出）と復習の割合。既定は 新出7：復習3。足りない方は、もう一方で補う
+  const pct = Math.min(100, Math.max(0, Number(S.settings.newPct ?? 70)));
+  const due = shuffle(qs.filter((q) => ["ng", "due"].includes(status(q))));
   const byUnit = {};
   for (const q of qs) if (status(q) === "new") (byUnit[q.subject + "/" + q.unit] ||= []).push(q);
   const cover = (k) => { const s = summarize(qs.filter((q) => q.subject + "/" + q.unit === k)); return s.done / s.total; };
   const keys = Object.keys(byUnit).sort((a, b) => cover(a) - cover(b) || Math.random() - 0.5);
   for (const k of keys) shuffle(byUnit[k]);
-  while (out.length < n && keys.some((k) => byUnit[k].length)) {
-    for (const k of keys) { if (out.length >= n) break; const q = byUnit[k].shift(); if (q) out.push(q); }
-  }
+  const out = [];
+  const takeNew = (m) => {   // 理解の進んでいない単元から順に、1問ずつ
+    let got = 0;
+    while (got < m && keys.some((k) => byUnit[k].length)) {
+      for (const k of keys) { if (got >= m) break; const q = byUnit[k].shift(); if (q) { out.push(q); got++; } }
+    }
+    return got;
+  };
+  const wantNew = Math.round((n * pct) / 100);
+  const gotNew = takeNew(wantNew);
+  out.push(...due.splice(0, n - wantNew + (wantNew - gotNew)));
+  if (out.length < n) takeNew(n - out.length);
   if (out.length < n) {
     const rest = qs.filter((q) => !out.includes(q)).sort((a, b) => (rec(a)?.box ?? 0) - (rec(b)?.box ?? 0));
     out.push(...rest.slice(0, n - out.length));
@@ -406,6 +421,8 @@ function renderSubject(name) {
     <div class="chips">${b.units.map((u) => `<button class="chip ${selU.includes(u.id) ? "on" : ""}" data-u="${esc(u.id)}" title="${esc(u.title)}">${esc(u.id)}</button>`).join("")}</div>
     <label class="field">1回の問題数</label>
     <select id="n">${[3, 5, 10, 20].map((x) => `<option ${x === S.settings.n ? "selected" : ""}>${x}</option>`).join("")}</select>
+    <label class="field">出題の割合（未着手：復習）</label>
+    <select id="npct">${mixOptions()}</select>
     <div style="margin-top:14px">${bar(sp)}${statsLine(sp)}</div>
     <div class="row" style="margin-top:12px">
       <button class="primary" data-go="quiz" data-s="${esc(name)}">演習スタート</button>
@@ -426,6 +443,7 @@ function renderSubject(name) {
   app().querySelectorAll("[data-k]").forEach((x) => (x.onclick = () => toggle(S.settings.kinds, x.dataset.k)));
   app().querySelectorAll("[data-u]").forEach((x) => (x.onclick = () => toggle(S.settings.units, x.dataset.u)));
   $("#n").onchange = (e) => { S.settings.n = +e.target.value; save(LS.set, S.settings); };
+  $("#npct").onchange = (e) => { S.settings.newPct = +e.target.value; save(LS.set, S.settings); };
   bindSupDelete(() => renderSubject(name));
   if (S.online) { drawQaLog(name, ""); pullQa().then(() => { if (S.view === "subject" && $("#qalog")) drawQaLog(name, $("#qaf")?.value || ""); }).catch(() => {}); }
   app().querySelectorAll("[data-slf]").forEach((x) => (x.onclick = () => openSlides(name, null, false, x.dataset.slf)));
@@ -1310,6 +1328,8 @@ function renderSettings() {
     <div class="row" style="margin-top:8px"><button id="switch">ユーザーを切り替え／ログアウト</button>${S.api ? `<button id="resync">今すぐ同期</button>` : ""}${S.online ? `<button id="chpin">PIN を変更</button>` : ""}</div></div>
     <div class="card"><b>進捗データ</b><p class="small muted">記録 ${n} 問。バックアップや手動の引っ越し用。</p>
     <div class="row"><button id="exp">書き出す（JSON）</button><button id="impb">読み込む</button><input type="file" id="imp" accept=".json" hidden></div></div>
+    <div class="card"><b>出題の割合</b><p class="small muted">演習で、まだ解いていない問題（新出）と復習の問題を混ぜる割合。どちらかが足りないときは、もう一方で補います。</p>
+      <select id="npct2">${mixOptions()}</select></div>
     <div class="card"><b>解説の表示</b><p class="small muted">同じ問題に複数のユーザーの解説があるときの表示方法（すべての問題に適用）。15文字以下のごく短い解説は、詳しい解説があればそちらを使います。</p>
       <div class="chips">${Object.entries(EX_MODES).map(([k, v]) => `<button class="chip ${S.settings.exMode === k ? "on" : ""}" data-exm="${k}">${v}</button>`).join("")}</div>
       <p class="small muted" style="margin-top:6px">${{ single: "選んだユーザーの解説だけを表示（その人の解説がなければ、いちばん新しく追加された解説）。",
@@ -1321,6 +1341,7 @@ function renderSettings() {
     <p class="small muted">データ更新: ${esc(S.index.built)}</p>`;
   $("#switch").onclick = () => { localStorage.removeItem(LS.pw); sessionStorage.removeItem(LS.pw); location.reload(); };
   app().querySelectorAll("[data-exm]").forEach((b) => (b.onclick = () => { S.settings.exMode = b.dataset.exm; save(LS.set, S.settings); renderSettings(); }));
+  $("#npct2").onchange = (e) => { S.settings.newPct = +e.target.value; save(LS.set, S.settings); };
   $("#exu").onchange = (e) => { S.settings.exUser = e.target.value; save(LS.set, S.settings); };
   if (S.online) { bindAdvanced(renderSettings); const det = app().querySelector("details.adv"); if (S._advOpen) det.open = true; det.ontoggle = () => (S._advOpen = det.open); }
   $("#chpin") && ($("#chpin").onclick = async () => {
