@@ -25,6 +25,7 @@ from notebook import Option, raw_hash, validate  # noqa: E402
 from remote import Remote, notebook_text, norm_for_match, write_supplements  # noqa: E402
 import slides as SL  # noqa: E402
 import contrib as CB  # noqa: E402
+import sheetwatch as SW  # noqa: E402
 from merge import Merger  # noqa: E402
 from media import Media  # noqa: E402
 from memos import Memos, snapshot  # noqa: E402
@@ -160,6 +161,19 @@ def main():
     batches = [] if args.no_remote else CB.fetch(remote, root_dir() / "contrib")
     if os.environ.get("CONTRIB_DIR_TEST"):   # 動作確認用: ローカルのフォルダを「追加データ」として読む
         batches += CB.local_batches(Path(os.environ["CONTRIB_DIR_TEST"]))
+    # 監視しているスプレッドシート（設定は Worker にある）
+    watch_found, watch_status = {}, []
+    wcfg = {}
+    if not args.no_remote:
+        try:
+            wcfg = remote.watch_get() or {}
+        except Exception as e:  # noqa: BLE001
+            print(f"※ スプレッドシート監視の設定を取得できませんでした: {e}")
+    if wcfg.get("sheets"):
+        wb_, watch_found, watch_status = SW.collect(wcfg, cache_dir, owner)
+        batches += wb_
+        for st_ in watch_status:
+            print(f"スプレッドシート「{st_['name']}」: {st_['msg'] or '変更なし'}")
     live = sorted([b for b in batches if b.status != "removed" and b.paths], key=lambda b: b.at)
     media = Media(cache_dir)
     subjects = sorted(set(notes) | {b.subject for b in live})
@@ -258,6 +272,7 @@ def main():
                     q.seed = ""          # xlsx の演習記録はノートの持ち主の分だけ使う
             kept, dropped = refine(qs, subject, f"（追加: {bt.user}）")
             n_drop += len(dropped)
+            d0 = getattr(mg, "dups", 0)
             for q in kept:
                 r = mg.add(q, bt.user, bt.id, bt.at)
                 bt.n_q += 1
@@ -265,9 +280,13 @@ def main():
                 bt.n_merged += r == "merged"
             n_add += bt.n_new
             n_mer += bt.n_merged
+            n_dup = getattr(mg, "dups", 0) - d0
+            if n_dup:
+                bt.report.append(f"解説が既存と同じためまとめた {n_dup} 問"
+                                 + ("（ほぼ全問が既存と同じ＝同じノートの写しの可能性）" if n_dup >= 0.8 * max(bt.n_q, 1) else ""))
             if dropped:
                 bt.report.append(f"読み取れず除外 {len(dropped)} 問")
-            if pqs:
+            if pqs and not getattr(bt, "watch", False):
                 ctx_parts.append(f"# 追加データ（{bt.user}・PDFの試験問題）\n" + "\n".join(
                     f"- {q.source}: {q.stem} " + " ".join(f"{o.id}. {o.text}" for o in q.options) + (f" 【正解】{','.join(q.answer)}" if q.answer else "")
                     for q in pqs))
@@ -395,10 +414,16 @@ def main():
             print(f"※ 問題の画像を Worker に送れませんでした: {e}")
         try:
             remote.contrib_report([{"id": b.id, "ok": b.ok and b.n_q > 0, "n_q": b.n_q, "n_new": b.n_new, "n_merged": b.n_merged,
-                                    "msg": " / ".join(b.report)} for b in live]
+                                    "msg": " / ".join(b.report)} for b in live if not getattr(b, "watch", False)]
                                   + [{"id": b.id, "touch": True} for b in batches if b.status == "removed"])
         except Exception as e:  # noqa: BLE001
             print(f"※ 追加データの取り込み結果を Worker に書き戻せませんでした: {e}")
+        if wcfg.get("sheets"):
+            try:
+                remote.watch_report(watch_found, watch_status)
+                SW.mark_built(cache_dir / "watch", wcfg)
+            except Exception as e:  # noqa: BLE001
+                print(f"※ スプレッドシート監視の結果を Worker に書き戻せませんでした: {e}")
         try:
             remote.push_access(password, owner if owner != "ノート" else "")
         except Exception as e:  # noqa: BLE001

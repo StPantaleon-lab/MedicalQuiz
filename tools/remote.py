@@ -61,6 +61,16 @@ class Remote:
                 body["owner"] = owner
             self._req("PUT", "/admin/config", body)
 
+    # --- スプレッドシート監視（設定はサイトの設定画面の奥で決める）
+    def watch_get(self) -> dict:
+        if not self.enabled:
+            return {}
+        return self._req("GET", "/admin/watch")
+
+    def watch_report(self, found: dict, status: list):
+        if self.enabled:
+            self._req("POST", "/admin/watch/report", {"found": found, "status": status})
+
     # --- サイトから追加されたデータ
     def contrib_list(self) -> list:
         if not self.enabled:

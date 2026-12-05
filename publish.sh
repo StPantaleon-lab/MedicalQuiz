@@ -287,8 +287,9 @@ except Exception:
 print(sum(1 for x in items if x.get("status") == "pending" or (x.get("status") == "removed" and (x.get("changed") or 0) > (x.get("built") or 0))))
 PY
 )
-  [[ "${n:-0}" -gt 0 ]] || exit 0
-  echo "取り込み待ちの追加データ ${n} 件"
+  w=$(.venv/bin/python tools/sheetwatch.py --check 2>/dev/null || echo 0)
+  [[ "${n:-0}" -gt 0 || "${w:-0}" -gt 0 ]] || exit 0
+  echo "取り込み待ちの追加データ ${n} 件／変更のあった監視スプレッドシート・設定 ${w} 件"
   IMPORTED+=("追加データ${n}件")
 fi
 maybe_redeploy_worker

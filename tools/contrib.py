@@ -69,6 +69,8 @@ def fetch(remote, root: Path) -> list[Batch]:
 
 def load_batch(b: Batch, cache_dir: Path):
     """→ (notebooks, pdf_questions)。xlsx はノートとして、pdf はまとめて1セットとして読む。"""
+    if getattr(b, "qs", None) is not None:      # スプレッドシート監視から来た問題（すでに問題の形）
+        return [], b.qs
     nbs, pdf_qs = [], []
     xl = [p for p in b.paths if p.suffix.lower() in (".xlsx", ".xlsm")]
     pdfs = [p for p in b.paths if p.suffix.lower() == ".pdf"]

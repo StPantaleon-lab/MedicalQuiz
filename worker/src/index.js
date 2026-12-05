@@ -179,6 +179,32 @@ async function api(req, env, url) {
     return new Response(r.value, { headers: { "content-type": r.metadata?.type || "image/jpeg", "cache-control": "private, max-age=2592000, immutable" } });
   }
 
+  // ------------------------------------------------ スプレッドシート監視（設定できるのはノートの持ち主だけ）
+  if (p === "/watch") {
+    const owner = (await env.KV.get("cfg:owner")) || "";
+    const can = !!owner && user === owner;
+    if (M === "GET") {
+      if (!can) return json({ can: false });
+      const cfg = JSON.parse((await env.KV.get("cfg:watch")) || "{}");
+      const rep = JSON.parse((await env.KV.get("cfg:watch_found")) || "{}");
+      return json({ can: true, cfg, found: rep.found || {}, status: rep.status || [], at: rep.at || 0 });
+    }
+    if (M === "PUT") {
+      if (!can) throw fail(403, "設定できるのはノートの持ち主だけです");
+      const sheets = (Array.isArray(body.sheets) ? body.sheets : []).slice(0, 10).map((x) => ({
+        url: String(x.url || "").trim().slice(0, 300), name: String(x.name || "").trim().slice(0, 40), by: String(x.by || "").trim().slice(0, 40) })).filter((x) => x.url);
+      for (const x of sheets) if (!/^https:\/\/docs\.google\.com\/spreadsheets\/d\//.test(x.url)) throw fail(400, "Google スプレッドシートの URL を入れてください: " + x.url.slice(0, 60));
+      const map = {};
+      for (const [k, v] of Object.entries(body.map && typeof body.map === "object" ? body.map : {})) {
+        const t = String(v || "").trim().slice(0, 60);
+        if (t && !/[\/\\\u0000-\u001f]/.test(t)) map[String(k).slice(0, 120)] = t;
+      }
+      const dflt = String(body.dflt || "").trim().slice(0, 60);
+      await env.KV.put("cfg:watch", JSON.stringify({ sheets, map, dflt: dflt && !/[\/\\\u0000-\u001f]/.test(dflt) ? dflt : "CBT", at: now() }));
+      return json({ ok: true });
+    }
+  }
+
   // ------------------------------------------------ データの追加（誰でも。publish 時に取り込まれる）
   if (p.startsWith("/contrib")) {
     await contribMigrate(env);
@@ -500,6 +526,14 @@ async function admin(req, env, url) {
         .bind(String(it.id), it.ok === false ? "failed" : "active", Number(it.n_q) || 0, Number(it.n_new) || 0, Number(it.n_merged) || 0,
           String(it.msg || "").slice(0, 2000), now()).run();
     }
+    return json({ ok: true });
+  }
+  if (p === "/watch" && M === "GET") {
+    return json(JSON.parse((await env.KV.get("cfg:watch")) || "{}"));
+  }
+  if (p === "/watch/report" && M === "POST") {
+    const b = await req.json();
+    await env.KV.put("cfg:watch_found", JSON.stringify({ found: b.found || {}, status: (b.status || []).slice(0, 10), at: now() }));
     return json({ ok: true });
   }
   if (p === "/pin/reset" && M === "POST") { // 忘れた PIN の解除（次のログインで再設定）

@@ -582,6 +582,7 @@ function advancedHtml() { // 設定画面の奥：データ群の取り除き・
         : ["pending", "uploading", "failed"].includes(c.status) ? `<button class="small" data-ca="cancel" data-id="${c.id}">取り消す</button>`
         : `<button class="small" data-ca="remove" data-id="${c.id}">取り除く</button>`}
       <button class="small" data-ca="move" data-id="${c.id}">別の分野へ移動</button></div>` : ""}</div>`).join("") : `<p class="small muted">追加されたデータはありません。</p>`}
+    ${S.contribOwner && S.contribOwner === S.user ? `<div id="watchbox"></div>` : ""}
   </details>`;
 }
 function bindAdvanced(rerender) {
@@ -601,6 +602,53 @@ function bindAdvanced(rerender) {
       rerender();
     } catch (e) { toast("できませんでした: " + e.message); }
   }));
+}
+
+
+// ---------------------------------------------------------------- スプレッドシート監視（ノートの持ち主だけ。設定画面の奥）
+async function renderWatch() {
+  const box = $("#watchbox");
+  if (!box) return;
+  let d;
+  try { d = await call("GET", "/api/watch"); } catch (e) { box.innerHTML = `<p class="small muted">読み込めませんでした: ${esc(e.message)}</p>`; return; }
+  if (!d.can) { box.innerHTML = ""; return; }
+  const cfg = S._watch = S._watch || { sheets: d.cfg.sheets || [], map: { ...(d.cfg.map || {}) }, dflt: d.cfg.dflt || "CBT" };
+  const found = d.found || {};
+  const names = [...new Set([...(S.allSubjects || S.index.subjects).map((x) => x.name), ...Object.values(cfg.map), cfg.dflt].filter(Boolean))];
+  const keys = [...new Set([...Object.keys(found), ...Object.keys(cfg.map)])].sort();
+  const majors = [...new Set(keys.map((k) => k.split("/")[0]))];
+  const opt = (cur, blank) => `${blank ? `<option value="">${blank}</option>` : ""}${names.map((n) => `<option ${n === cur ? "selected" : ""}>${esc(n)}</option>`).join("")}<option value="__new">＋ 新しい分野…</option>`;
+  const row = (k, label, indent) => `<div class="erow" style="${indent ? "padding-left:14px" : ""}"><span class="grow small">${esc(label)}${found[k] ? ` <span class="muted">（${found[k]}問）</span>` : ""}</span>
+    <select data-wm="${esc(k)}">${opt(cfg.map[k], indent ? "（上の設定に従う）" : "（既定に従う）")}</select></div>`;
+  box.innerHTML = `<hr><b>スプレッドシート監視</b>
+    <p class="small muted">Google スプレッドシート（「リンクを知っている全員が閲覧可」にしたもの）に追加した問題・解答解説を、次のデータ更新のときに取り込みます。
+    シートの「分野」列ごとに、このサイトのどの分野へ入れるかを決められます。図は「図」列の URL から取得して、問題に付けます。</p>
+    <div id="wsheets">${cfg.sheets.map((x, i) => `<div class="advrow"><input data-wn="${i}" value="${esc(x.name || "")}" placeholder="名前（例: CBT）" style="width:30%">
+      <input data-wu="${i}" value="${esc(x.url)}" placeholder="https://docs.google.com/spreadsheets/d/…" style="width:60%"><button class="small" data-wd="${i}">削除</button></div>`).join("")}</div>
+    <button class="small" id="wadd">＋ スプレッドシートを追加</button>
+    ${(d.status || []).length ? `<div class="small muted pre" style="margin-top:6px">前回の取り込み: ${(d.status || []).map((x) => `${esc(x.name)}: ${esc(x.msg || "変更なし")}`).join("\n")}</div>` : ""}
+    <label class="field" style="margin-top:10px">分野の対応付け（細かい指定が優先されます）</label>
+    ${keys.length ? majors.map((m) => row(m, m + "（すべて）", false) + keys.filter((k) => k.includes("/") && k.split("/")[0] === m).map((k) => row(k, k.split("/").slice(1).join("/"), true)).join("")).join("")
+      : `<p class="small muted">シートを登録して一度データ更新すると、見つかった分野がここに並びます。</p>`}
+    <div class="erow"><span class="grow small">どこにも当てはまらないもの（既定）</span><select data-wm="__dflt">${opt(cfg.dflt, "")}</select></div>
+    <div class="row" style="margin-top:10px"><button class="primary small" id="wsave">保存</button><span class="small muted">保存後、次のデータ更新（publish）で反映されます。</span></div>`;
+  const sync = () => {
+    box.querySelectorAll("[data-wn]").forEach((el) => (cfg.sheets[+el.dataset.wn].name = el.value));
+    box.querySelectorAll("[data-wu]").forEach((el) => (cfg.sheets[+el.dataset.wu].url = el.value.trim()));
+  };
+  box.querySelectorAll("[data-wm]").forEach((el) => (el.onchange = () => {
+    let v = el.value;
+    if (v === "__new") { v = (prompt("新しい分野の名前（例: CBT）") || "").trim(); if (!v) { el.value = cfg.map[el.dataset.wm] || ""; return; } }
+    if (el.dataset.wm === "__dflt") cfg.dflt = v || "CBT"; else if (v) cfg.map[el.dataset.wm] = v; else delete cfg.map[el.dataset.wm];
+    sync(); renderWatch();
+  }));
+  box.querySelectorAll("[data-wd]").forEach((el) => (el.onclick = () => { sync(); cfg.sheets.splice(+el.dataset.wd, 1); renderWatch(); }));
+  $("#wadd").onclick = () => { sync(); cfg.sheets.push({ name: "", url: "" }); renderWatch(); };
+  $("#wsave").onclick = async () => {
+    sync();
+    try { await call("PUT", "/api/watch", cfg); S._watch = null; toast("保存しました（次のデータ更新で反映）"); renderWatch(); }
+    catch (e) { toast("保存できません: " + e.message); }
+  };
 }
 
 // ---------------------------------------------------------------- 同じ回（例: 24後）のほかの問題を見る
@@ -1343,7 +1391,7 @@ function renderSettings() {
   app().querySelectorAll("[data-exm]").forEach((b) => (b.onclick = () => { S.settings.exMode = b.dataset.exm; save(LS.set, S.settings); renderSettings(); }));
   $("#npct2").onchange = (e) => { S.settings.newPct = +e.target.value; save(LS.set, S.settings); };
   $("#exu").onchange = (e) => { S.settings.exUser = e.target.value; save(LS.set, S.settings); };
-  if (S.online) { bindAdvanced(renderSettings); const det = app().querySelector("details.adv"); if (S._advOpen) det.open = true; det.ontoggle = () => (S._advOpen = det.open); }
+  if (S.online) { S._watch = null; renderWatch(); bindAdvanced(renderSettings); const det = app().querySelector("details.adv"); if (S._advOpen) det.open = true; det.ontoggle = () => (S._advOpen = det.open); }
   $("#chpin") && ($("#chpin").onclick = async () => {
     const pin = await askPin("change");
     if (pin !== null) { try { const t = await pinToken(pin, S.user); await call("POST", "/api/pin", { pin: t }); S.pin = t; localStorage.setItem("mq.pin:" + S.user, t); toast("PIN を変更しました"); } catch (e) { toast("変更できません: " + e.message); } }

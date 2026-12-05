@@ -71,6 +71,44 @@ def main() -> int:
 
     gf._download_and_parse_google_drive_link = guarded
 
+    # フォルダ一覧で gdown が拾わない形のリンク（ショートカットの open?id= など）も拾い、
+    # それでも分からないリンクは名前を表示する（黙って抜け落ちないように）
+    parse = getattr(gf, "_parse_embedded_folder_view", None)
+    if parse is not None:
+        import re
+        import urllib.parse
+
+        def parse2(*a, **kw):
+            name, children = parse(*a, **kw)
+            have = {c[0] for c in children}
+            sess = kw.get("sess") or a[0]
+            fid = kw.get("folder_id") or a[1]
+            try:
+                import bs4
+                res = sess.get("https://drive.google.com/embeddedfolderview?" + urllib.parse.urlencode({"id": fid}),
+                               verify=kw.get("verify", True), timeout=kw.get("timeout"))
+                soup = bs4.BeautifulSoup(res.text, features="html.parser")
+            except Exception:  # noqa: BLE001
+                return name, children
+            for t in soup.find_all("a"):
+                href = t.get("href") or ""
+                m = re.search(r"/d/([-\w]{25,})|[?&]id=([-\w]{25,})", href)
+                if not m:
+                    continue
+                cid = m.group(1) or m.group(2)
+                if cid in have or cid == fid:
+                    continue
+                label = t.get_text(strip=True)
+                if "/folders/" in href or "folderview" in href:
+                    children.append((cid, label, File.TYPE_FOLDER))
+                else:
+                    children.append((cid, label, "application/octet-stream"))
+                have.add(cid)
+                print(f"  ＋ gdown が拾わなかったリンクを追加: {label}（{href[:80]}）", file=sys.stderr)
+            return name, children
+
+        gf._parse_embedded_folder_view = parse2
+
     # 手元にあるファイルは Drive に問い合わせない
     real_download = gf.download
     stat = {"skip": 0, "get": 0}
@@ -88,6 +126,8 @@ def main() -> int:
         res = gdown.download_folder(url=url, output=str(out) + "/", quiet=True, resume=not refresh)
     except Exception as e:  # noqa: BLE001
         print(f"取得に失敗しました: {e}", file=sys.stderr)
+        print("  ※ ショートカットの元ファイルが「リンクを知っている全員」に共有されていないと取得できません。"
+              "元ファイルの持ち主に共有設定を変えてもらうか、ファイルをコピーしてフォルダに置いてください", file=sys.stderr)
         return 1
     # スキップしたところに作られた空フォルダを消す
     for p in sorted(out.rglob(".skipped"), key=lambda x: -len(x.parts)):

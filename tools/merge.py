@@ -73,6 +73,15 @@ def content_key(q: Question):
     return (q.kind if q.kind in ("disease", "exam", "lecture") else "", stem, opts)
 
 
+def _same_text(a: dict, b: dict) -> bool:
+    """解説の中身が同じか（表記ゆれ・空欄の選択肢解説は無視）。同じ人のデータを別ユーザーが送った場合など"""
+    ea, eb = ntext(a.get("e", "")), ntext(b.get("e", ""))
+    if ea != eb:
+        return False
+    oa, ob = a.get("o", {}), b.get("o", {})
+    return all(ntext(oa[k]) == ntext(ob[k]) for k in oa.keys() & ob.keys())
+
+
 def _richness(v: dict) -> int:
     return len(v.get("e", "")) + sum(len(x) for x in v.get("o", {}).values())
 
@@ -160,7 +169,14 @@ class Merger:
             base.flags.append("画像")
         v = self._variant(base, q, by, batch, at)
         same = next((x for x in base.ex if x["by"] == by), None)
-        if same is None:
+        dup = next((x for x in base.ex if x["by"] != by and _same_text(x, v)), None)
+        if same is None and dup is not None:
+            # 中身が同じ解説は1つにまとめる（選択肢解説が多い方を残す）
+            if _richness(v) > _richness(dup):
+                for k, t in v["o"].items():
+                    dup["o"].setdefault(k, t)
+            self.dups = getattr(self, "dups", 0) + 1
+        elif same is None:
             base.ex.append(v)
         elif same["b"] != batch:
             if at >= same["at"]:            # 同じ人の新しいデータ → 差し替え
