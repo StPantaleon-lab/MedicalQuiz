@@ -1097,7 +1097,7 @@ function slideCands(subject, q) {
   const add = (fid, page, why) => { if (files.some((f) => f.id === fid) && !out.some((c) => c.fid === fid && c.page === page)) out.push({ fid, page, why }); };
   if (!q) return out;
   const pin = S.pins[q.id]; if (pin) add(pin.file, pin.page, "📌");
-  for (const [fi, p] of q.sl || []) { const f = S.subjects[subject].slides[fi]; if (f) add(f.id, p, ""); }
+  for (const [fi, p] of q.sl || []) { const f = S.subjects[subject]?.slides?.[fi]; if (f) add(f.id, p, ""); }
   if (!out.length) { const f = files.find((x) => x.lec && x.lec === q.unit); if (f) add(f.id, 1, ""); }
   return out;
 }

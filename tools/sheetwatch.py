@@ -261,7 +261,8 @@ def collect(cfg: dict, cache: Path, owner: str):
         by_subject: dict[str, list] = {}
         for q in qs:
             found[q.field_key or "（分野なし）"] = found.get(q.field_key or "（分野なし）", 0) + 1
-            by_subject.setdefault(resolve(q.field_key, cfg), []).append(q)
+            q.subject = resolve(q.field_key, cfg)      # 入れ先の分野（空だとサイトで回答後の表示が止まる）
+            by_subject.setdefault(q.subject, []).append(q)
         notes = [f"{info['rows']} 問を読み取り"]
         if info["no_answer"]:
             notes.append(f"解答解説がまだ無い {info['no_answer']} 問は見送り")

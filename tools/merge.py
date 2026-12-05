@@ -98,6 +98,8 @@ class Merger:
     def add(self, q: Question, by: str, batch: str, at: int) -> str:
         """1問追加する。戻り値: "new" / "merged" """
         q.keys = q.keys or exam_keys(q.source)
+        if not q.subject:
+            q.subject = self.subject      # どの経路で来ても、入れ先の分野を必ず持たせる
         base = None
         for k in q.keys:
             b = self.by_key.get(tuple(k))
