@@ -298,14 +298,53 @@ async function api(req, env, url) {
     return json({ ok: true });
   }
 
+  // ------------------------------------------------ 回答後のメモ（自分だけ。引用参照つき）
+  if (p === "/memos" && M === "GET") {
+    await extraMigrate(env);
+    const { results } = await env.DB.prepare("SELECT qid, subject, body, refs, at FROM memos WHERE user = ? ORDER BY at DESC LIMIT 3000").bind(user).all();
+    return json({ memos: results.map((x) => ({ ...x, refs: safeJson(x.refs, []) })) });
+  }
+  if (p === "/memo" && M === "PUT") {
+    await extraMigrate(env);
+    const qid = String(body.qid || "").slice(0, 200);
+    if (!qid) throw fail(400, "qid がありません");
+    const text = String(body.body || "").slice(0, 20000);
+    const refs = (Array.isArray(body.refs) ? body.refs : []).slice(0, 40).map((r) => ({
+      t: ["slide", "qa", "memo", "sup"].includes(r.t) ? r.t : "slide",
+      id: String(r.id ?? "").slice(0, 200), file: String(r.file || "").slice(0, 100), page: Number(r.page) || 1,
+      subject: String(r.subject || "").slice(0, 100), title: String(r.title || "").slice(0, 200) }));
+    if (!text.trim() && !refs.length) await env.DB.prepare("DELETE FROM memos WHERE user = ? AND qid = ?").bind(user, qid).run();
+    else await env.DB.prepare(
+      "INSERT INTO memos (user, qid, subject, body, refs, at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(user, qid) DO UPDATE SET subject=?3, body=?4, refs=?5, at=?6",
+    ).bind(user, qid, String(body.subject || "").slice(0, 100), text, JSON.stringify(refs), now()).run();
+    return json({ ok: true });
+  }
+
+  // ------------------------------------------------ 選択肢ごとの参考スライド（全員で共有。代表の1枚は /slidepin）
+  if (p === "/optpins" && M === "GET") {
+    await extraMigrate(env);
+    const { results } = await env.DB.prepare("SELECT qid, opt, file, page, by FROM opt_pins").all();
+    return json({ pins: results });
+  }
+  if (p === "/optpin" && M === "POST") {
+    await extraMigrate(env);
+    const qid = String(body.qid || "").slice(0, 200), opt = String(body.opt || "").slice(0, 20);
+    if (!qid || !opt) throw fail(400, "qid / opt がありません");
+    if (!body.file) await env.DB.prepare("DELETE FROM opt_pins WHERE qid = ? AND opt = ?").bind(qid, opt).run();
+    else await env.DB.prepare(
+      "INSERT INTO opt_pins (qid, opt, file, page, by, at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(qid, opt) DO UPDATE SET file=?3, page=?4, by=?5, at=?6",
+    ).bind(qid, opt, String(body.file).slice(0, 100), Math.max(1, Number(body.page) || 1), user, now()).run();
+    return json({ ok: true });
+  }
+
   // ------------------------------------------------ AIに質問の履歴（自分の分＋みんなの共有分。共有分は質問者を返さない）
   if (p === "/qa" && M === "GET") {
     await qaMigrate(env);
     const { results } = await env.DB.prepare(
-      `SELECT id, subject, qid, label, unit, question, answer, at, shared, archived, (user = ?1) AS mine FROM qa_log
+      `SELECT id, subject, qid, label, unit, question, answer, at, shared, archived, title, (user = ?1) AS mine FROM qa_log
        WHERE user = ?1 OR shared = 1 ORDER BY at DESC LIMIT 3000`).bind(user).all();
     return json({ qa: results.map((x) => x.mine ? { ...x, mine: true, shared: !!x.shared, archived: !!x.archived }
-      : { id: x.id, subject: x.subject, qid: x.qid, label: x.label, unit: x.unit, question: x.question, answer: x.answer, at: x.at, mine: false }) });
+      : { id: x.id, subject: x.subject, qid: x.qid, label: x.label, unit: x.unit, question: x.question, answer: x.answer, at: x.at, title: x.title || "", mine: false }) });
   }
   if (p === "/qa" && M === "POST") {
     await qaMigrate(env);
@@ -322,6 +361,7 @@ async function api(req, env, url) {
     const id = Number(body.id), sets = [], vals = [];
     if (typeof body.shared === "boolean") { sets.push("shared = ?"); vals.push(body.shared ? 1 : 0); }
     if (typeof body.archived === "boolean") { sets.push("archived = ?"); vals.push(body.archived ? 1 : 0); }
+    if (typeof body.title === "string") { sets.push("title = ?"); vals.push(body.title.trim().slice(0, 100)); }   // カードのタイトル（空にすると質問文の先頭に戻る）
     if (!id || !sets.length) throw fail(400, "変更内容がありません");
     const r = await env.DB.prepare(`UPDATE qa_log SET ${sets.join(", ")} WHERE id = ? AND user = ?`).bind(...vals, id, user).run();
     if (!r.meta.changes) throw fail(404, "自分の質問ではないか、見つかりません");
@@ -349,9 +389,17 @@ async function contribMigrate(env) { // 古いDBにもテーブルを作る（sc
   contribReady = true;
 }
 let qaReady = false;
+const safeJson = (s, d) => { try { return JSON.parse(s) ?? d; } catch { return d; } };
+let extraReady = false;
+async function extraMigrate(env) { // 古いDBにも memos / opt_pins を作る（schema.sql を流す前に使われた場合の保険）
+  if (extraReady) return;
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS memos (user TEXT NOT NULL, qid TEXT NOT NULL, subject TEXT, body TEXT, refs TEXT, at INTEGER, PRIMARY KEY (user, qid))").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS opt_pins (qid TEXT NOT NULL, opt TEXT NOT NULL, file TEXT NOT NULL, page INTEGER NOT NULL, by TEXT, at INTEGER, PRIMARY KEY (qid, opt))").run();
+  extraReady = true;
+}
 async function qaMigrate(env) { // 既存のDBに共有・アーカイブの列を足す（初回だけ。既にあればエラーを無視）
   if (qaReady) return;
-  for (const c of ["shared INTEGER NOT NULL DEFAULT 1", "archived INTEGER NOT NULL DEFAULT 0"])
+  for (const c of ["shared INTEGER NOT NULL DEFAULT 1", "archived INTEGER NOT NULL DEFAULT 0", "title TEXT"])
     try { await env.DB.prepare("ALTER TABLE qa_log ADD COLUMN " + c).run(); } catch (e) {}
   try { await env.DB.prepare("CREATE INDEX IF NOT EXISTS qa_log_shared ON qa_log (shared, subject, at)").run(); } catch (e) {}
   qaReady = true;
@@ -455,7 +503,7 @@ async function ask(env, body) {
   const r = await deepseek(env, msgs, { stream: true, max_tokens: 2500 });
   // DeepSeek の SSE を、本文だけのテキストストリームに変換
   const enc = new TextEncoder(), dec = new TextDecoder();
-  let buf = "";
+  let buf = "", got = 0, think = 0, finish = "";
   const ts = new TransformStream({
     transform(chunk, ctl) {
       buf += dec.decode(chunk, { stream: true });
@@ -466,8 +514,18 @@ async function ask(env, body) {
         if (!t.startsWith("data:")) continue;
         const d = t.slice(5).trim();
         if (d === "[DONE]") continue;
-        try { const c = JSON.parse(d).choices?.[0]?.delta?.content; if (c) ctl.enqueue(enc.encode(c)); } catch {}
+        try {
+          const j = JSON.parse(d), ch = j.choices?.[0], c = ch?.delta?.content;
+          if (ch?.finish_reason) finish = ch.finish_reason;
+          if (ch?.delta?.reasoning_content) think += ch.delta.reasoning_content.length;
+          if (c) { got += c.length; ctl.enqueue(enc.encode(c)); }
+        } catch {}
       }
+    },
+    flush(ctl) { // 本文が1文字も来なかったときは、空のまま終わらせず理由を返す（原因: 思考だけで上限に達した／本文が空で終了 など）
+      if (!got) ctl.enqueue(enc.encode(think
+        ? "（AIが考える途中で上限に達し、回答が出ませんでした。もう一度送るか、質問を短くしてみてください）"
+        : `（AIから本文が返りませんでした${finish ? "（終了理由: " + finish + "）" : ""}。もう一度送ってください）`));
     },
   });
   return new Response(r.body.pipeThrough(ts), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });

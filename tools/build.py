@@ -159,6 +159,9 @@ def main():
 
     owner = os.environ.get("NOTE_OWNER", "") or "ノート"
     batches = [] if args.no_remote else CB.fetch(remote, root_dir() / "contrib")
+    n_sl = CB.route_slides(batches, slides_root, find_slide_folder)
+    if n_sl:
+        print(f"追加データのうち {n_sl} 件を講義スライドとして登録しました")
     if os.environ.get("CONTRIB_DIR_TEST"):   # 動作確認用: ローカルのフォルダを「追加データ」として読む
         batches += CB.local_batches(Path(os.environ["CONTRIB_DIR_TEST"]))
     # 監視しているスプレッドシート（設定は Worker にある）
@@ -413,7 +416,7 @@ def main():
         except Exception as e:  # noqa: BLE001
             print(f"※ 問題の画像を Worker に送れませんでした: {e}")
         try:
-            remote.contrib_report([{"id": b.id, "ok": b.ok and b.n_q > 0, "n_q": b.n_q, "n_new": b.n_new, "n_merged": b.n_merged,
+            remote.contrib_report([{"id": b.id, "ok": (b.ok and b.n_q > 0) or getattr(b, "slides_n", 0) > 0, "n_q": b.n_q, "n_new": b.n_new, "n_merged": b.n_merged,
                                     "msg": " / ".join(b.report)} for b in live if not getattr(b, "watch", False)]
                                   + [{"id": b.id, "touch": True} for b in batches if b.status == "removed"])
         except Exception as e:  # noqa: BLE001

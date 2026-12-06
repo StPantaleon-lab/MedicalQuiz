@@ -215,3 +215,30 @@ details.adv summary { cursor: pointer; }
 .lg i { width: 12px; height: 12px; border-radius: 3px; background: var(--line); display: inline-block; }
 .lg i.b-ok { background: var(--ok); } .lg i.b-ng { background: var(--ng); } .lg i.b-due { background: var(--warn); }
 @media (max-width: 600px) { .erow { grid-template-columns: 1fr; gap: 4px; } }
+
+/* スライド：文字選択・検索・コメント */
+.sp-pg { position: relative; }
+.textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; z-index: 1; }
+.textLayer span, .textLayer br { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.textLayer ::selection { background: rgba(0, 110, 255, .35); }
+.textLayer span.hit { background: rgba(255, 210, 0, .55); border-radius: 2px; }
+.annl { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.annm { position: absolute; pointer-events: auto; cursor: pointer; }
+.annm.icon { font-size: 18px; line-height: 1; filter: drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
+.annm.box { border: 1.5px dashed rgba(230, 120, 0, .8); background: rgba(255, 190, 0, .12); }
+.annpop { display: none; position: absolute; left: 0; top: 100%; z-index: 5; min-width: 160px; max-width: 280px; padding: 8px 10px; border-radius: 8px;
+  background: #fffbe6; color: #222; font-size: 13px; box-shadow: 0 3px 12px rgba(0,0,0,.35); text-align: left; cursor: default; }
+.annm:hover .annpop, .annm.open .annpop { display: block; }
+.sp-sbar { display: flex; gap: 6px; align-items: center; padding: 0 10px 6px; flex: none; }
+.sp-sbar input { flex: 1; max-width: 320px; }
+/* 回答後のメモ・参考スライド・単元の行 */
+.memo textarea { width: 100%; margin: 6px 0; }
+.mrefs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.mref { display: inline-flex; align-items: center; }
+details.optsl { margin: 8px 0; padding: 6px 8px; border: 1px solid rgba(127,127,127,.3); border-radius: 8px; }
+details.optsl summary { cursor: pointer; }
+.osrow { display: flex; align-items: center; gap: 6px; padding: 3px 0; }
+.osrow .lab { min-width: 1.4em; font-weight: 600; }
+.osl-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+tr.urow { cursor: pointer; }
+tr.urow:hover td { background: rgba(127,127,127,.12); }

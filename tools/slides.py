@@ -131,7 +131,9 @@ def load_folder(folder: Path, cache: Path) -> list[SlideFile]:
                 pass
         try:
             if ext == ".pdf":
-                f = SlideFile(rel, p, _pdf_pages(p), pdf=p)
+                import ocr as _ocr
+                src = _ocr.ensure_text(p)   # スキャンPDFは OCR して文字の層をつける（検索・AI質問・文字選択に使える）
+                f = SlideFile(rel, p, _pdf_pages(src), pdf=src)
             elif ext in VIEWABLE:
                 pdf = _to_pdf(p, cache)
                 if pdf:

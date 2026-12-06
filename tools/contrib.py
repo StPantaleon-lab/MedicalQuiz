@@ -67,6 +67,62 @@ def fetch(remote, root: Path) -> list[Batch]:
     return out
 
 
+SLIDE_EXT = {".pptx", ".ppt", ".odp", ".key"}
+
+
+def looks_like_slides(p: Path) -> bool:
+    """追加されたファイルが、問題ではなく講義スライドらしいか。
+    pptx 等は無条件でスライド。PDF は「横長のページが大半・3ページ以上・問題/別冊/正答表の形ではない・1ページの文字が少なめ」のとき。"""
+    ext = p.suffix.lower()
+    if ext in SLIDE_EXT:
+        return True
+    if ext != ".pdf":
+        return False
+    try:
+        from pdfq import _fitz, classify
+        doc = _fitz().open(p)
+    except Exception:  # noqa: BLE001
+        return False
+    n = len(doc)
+    if n < 3:
+        return False
+    land = sum(1 for pg in doc if pg.rect.width > pg.rect.height * 1.15)
+    if land < 0.7 * n:
+        return False
+    if classify(doc) in ("questions", "figures", "answers"):
+        return False
+    chars = sum(len(pg.get_text()) for pg in doc) / n
+    return chars < 1500
+
+
+def route_slides(batches: list, slides_root: Path, find_folder) -> int:
+    """データ群の中のスライドらしいファイルを slides/〔分野〕/ にコピーし、問題の取り込み対象から外す。"""
+    import shutil
+    moved = 0
+    for b in batches:
+        if getattr(b, "qs", None) is not None or b.status == "removed":
+            continue
+        keep = []
+        for pth in b.paths:
+            try:
+                is_sl = looks_like_slides(pth)
+            except Exception:  # noqa: BLE001
+                is_sl = False
+            if not is_sl:
+                keep.append(pth)
+                continue
+            folder = find_folder(slides_root, b.subject) or (slides_root / b.subject)
+            folder.mkdir(parents=True, exist_ok=True)
+            dst = folder / pth.name
+            if not dst.exists():
+                shutil.copy2(pth, dst)
+            b.report.append(f"{pth.name}: 講義スライドとして slides/{folder.name}/ に登録しました")
+            moved += 1
+            b.slides_n = getattr(b, "slides_n", 0) + 1
+        b.paths = keep
+    return moved
+
+
 def load_batch(b: Batch, cache_dir: Path):
     """→ (notebooks, pdf_questions)。xlsx はノートとして、pdf はまとめて1セットとして読む。"""
     if getattr(b, "qs", None) is not None:      # スプレッドシート監視から来た問題（すでに問題の形）

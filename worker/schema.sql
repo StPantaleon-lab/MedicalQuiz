@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS qa_log (         -- AIに質問した履歴（復習�
   answer   TEXT NOT NULL,
   at       INTEGER,
   shared   INTEGER NOT NULL DEFAULT 1,
-  archived INTEGER NOT NULL DEFAULT 0
+  archived INTEGER NOT NULL DEFAULT 0,
+  title    TEXT                           -- カードのタイトル（空なら質問文の先頭）
 );
 CREATE INDEX IF NOT EXISTS qa_log_user ON qa_log (user, subject, at);
 
@@ -94,4 +95,24 @@ CREATE TABLE IF NOT EXISTS contribs (         -- サイトから追加された�
   at           INTEGER,
   built        INTEGER,
   changed      INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS memos (            -- 回答後のメモ（自分だけ）。refs は引用参照（スライド・AIの説明・ほかのメモ）の JSON
+  user    TEXT NOT NULL,
+  qid     TEXT NOT NULL,
+  subject TEXT,
+  body    TEXT,
+  refs    TEXT,
+  at      INTEGER,
+  PRIMARY KEY (user, qid)
+);
+
+CREATE TABLE IF NOT EXISTS opt_pins (         -- 選択肢ごとの参考スライド（全員で共有）
+  qid  TEXT NOT NULL,
+  opt  TEXT NOT NULL,
+  file TEXT NOT NULL,
+  page INTEGER NOT NULL,
+  by   TEXT,
+  at   INTEGER,
+  PRIMARY KEY (qid, opt)
 );

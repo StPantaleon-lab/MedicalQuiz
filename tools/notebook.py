@@ -681,7 +681,7 @@ def _flags(text, note):
     return f
 
 
-def _new_past(subject, row, src, idkey, text, ans_text, expl, extra_raw=None) -> Question:
+def _new_past(subject, row, src, idkey, text, ans_text, expl, extra_raw=None, own_cells=False) -> Question:
     unit, topic = _row_meta(row)
     note = row.get("note", "")
     q = Question(
@@ -691,6 +691,8 @@ def _new_past(subject, row, src, idkey, text, ans_text, expl, extra_raw=None) ->
              "確度・備考": note, **(extra_raw or {})},
         seed=_seed_from(row.get("drill", "")),
     )
+    if own_cells:      # 類題などに分けた問題は、その問題の分だけを AI 補修に渡す
+        q.raw = {"問題文・選択肢": text, "解答": ans_text, "解説": expl, "確度・備考": note, **(extra_raw or {})}
     q.flags = _flags(text, note)
     _fill_mcq(q, text, ans_text, expl)
     q.hint = _rule_hint(q)
@@ -737,8 +739,62 @@ def _answer_by_text(ans_text: str, opts) -> list:
     return hits if len(hits) == 1 else []
 
 
+EXCERPT_RE = re.compile(r"【\s*選択肢\s*(?:[（(]\s*抜粋\s*[）)])?\s*】")
+_CIRC = "\u2460-\u2473\u3251-\u325f\u32b1-\u32bf"
+EXC_TOK = re.compile(rf"(?:^|\s)([{_CIRC}]|[a-zA-Z]\.)\s*(\S.*?)(?=\s+(?:[{_CIRC}]|[a-zA-Z]\.)|$)")
+
+
+def _excerpt_choices(text, ans_main):
+    """穴埋めの語群が「【選択肢(抜粋)】②大田原症候群 ③West症候群 …」「l.小脳 p.大脳 …」と本文の後ろに書かれている — AI補修メモより
+    → 語群を選択肢にし、解答「大田原症候群(②)、West症候群(③)」の（）内の記号を正解にする。"""
+    m = EXCERPT_RE.search(text)
+    if not m:
+        return None
+    body = text[m.end():].strip()
+    opts = [Option(t.group(1).rstrip(".").lower() if t.group(1)[0].isascii() else t.group(1), t.group(2).strip())
+            for t in EXC_TOK.finditer(body)]
+    ids = [o.id for o in opts]
+    if len(opts) < 2 or len(set(ids)) != len(ids):
+        return None
+    ans = []
+    for g in re.findall(r"[（(]\s*([^()（）\s]{1,3})\s*[）)]", ans_main):
+        g = g.rstrip(".").lower() if g[0].isascii() else g
+        if g in ids and g not in ans:
+            ans.append(g)
+    if not ans:
+        ans = _answer_by_text(ans_main, opts)       # 「フロッピーインファント(floppy infant)」のように記号がなく語で書かれた解答
+    if not ans:
+        return None
+    return text[:m.start()].strip(), opts, ans
+
+
+def _expl_by_name(expl, opts):
+    """解説が「大田原症候群(…)→ West症候群(…)→ …」と選択肢の名前で始まる節の並びのとき、節ごとに選択肢へ付ける。"""
+    pos = []
+    for o in opts:
+        mm = re.search(re.escape(o.text) + r"\s*[（(：:]", expl)
+        if mm:
+            pos.append((mm.start(), o, mm.end()))
+    if len(pos) < 2:
+        return expl, {}
+    pos.sort(key=lambda x: x[0])
+    per = {}
+    for i, (st, o, en) in enumerate(pos):
+        end = pos[i + 1][0] if i + 1 < len(pos) else len(expl)
+        per[o.id] = expl[st:end].strip(" →\n")
+    return expl[:pos[0][0]].strip(), per
+
+
 def _fill_mcq(q: Question, text, ans_text, expl):
     ans_main = _BOILER.sub("", ans_text).strip()
+    ex = _excerpt_choices(text, ans_main)
+    if ex:
+        q.stem, q.options, q.answer = ex
+        overall, per = _expl_by_name(expl, q.options)
+        q.explanation = overall
+        for o in q.options:
+            o.expl = per.get(o.id, "")
+        return
     if WRITTEN_CUE.search(text) and not CHOOSE_CUE.search(text) or _numbered_answer_lines(ans_main):
         # 「記入しなさい」「答えなさい」で「選べ」がない → 記述問題（穴埋めの a〜j や (1)(2) を選択肢と誤認しない）— AI補修メモより
         q.kind = "written"
@@ -849,7 +905,7 @@ def _split_ruidai(subject, row, base):
         if not body:
             continue
         ex = re.sub(r"^\s*正解\s*[a-eａ-ｅ○〇◯×✕✗]+\s*[：:]?\s*", "", ex) if ex and len(ex) < 400 else ex
-        q = _new_past(subject, row, src, idk, body, ans, ex)
+        q = _new_past(subject, row, src, idk, body, ans, ex, own_cells=True)
         _mark_tf(q, body, ans, ex)
         out.append(q)
     return out

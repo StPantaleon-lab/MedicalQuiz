@@ -50,7 +50,8 @@ class AI:
             "temperature": 0.2,
             "max_tokens": max_tokens,
         }).encode("utf-8")
-        for attempt in range(3):
+        grown = False   # 空・思考だけで終わったときの再試行は1回だけ（出力上限を増やして）
+        for attempt in range(4):
             req = urllib.request.Request(API_URL, data=body, headers={
                 "Content-Type": "application/json", "Authorization": f"Bearer {self.key}",
                 "User-Agent": "med-quiz-publish/1.0"})
@@ -61,7 +62,7 @@ class AI:
             except urllib.error.HTTPError as e:
                 msg = e.read().decode("utf-8", "ignore")[:300]
                 print(f"  [AI] HTTP {e.code}: {msg}")
-                if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                if e.code in (429, 500, 502, 503, 504) and attempt < 3:
                     time.sleep(3 * (attempt + 1))
                     continue
                 self.last_fail = f"http{e.code}"
@@ -105,6 +106,12 @@ class AI:
                 self.last_fail = "badjson"
                 why = "JSON として読めませんでした"
             print(f"  [AI] 応答を使えません（{why}）")
+            if self.last_fail in ("empty", "thinking") and not grown:
+                # 思考で出力枠を使い切ると本文が空になる。上限を増やして1回だけやり直す
+                grown = True
+                body = json.dumps({**json.loads(body), "max_tokens": min(int(max_tokens * 1.75), 16000), "temperature": 0.3}).encode("utf-8")
+                print("  [AI] 出力上限を増やして1回だけ再試行します")
+                continue
             try:
                 (self.cache_path.parent / "ai_last_bad.json").write_text(raw[:20000], "utf-8")
             except OSError:

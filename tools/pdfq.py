@@ -103,7 +103,10 @@ def exam_id(doc, fallback: str) -> tuple[str, str]:
     if m:
         return m.group(1), m.group(2)
     m = re.search(r"第\s*(\d{2,3})\s*回", t)
-    return (m.group(1) if m else fallback), ""
+    if m:
+        return m.group(1), ""
+    m = re.search(r"((?:令和|平成|昭和)?\s*\d{1,2}\s*年度|20\d\d\s*年度?)", t)   # 定期試験などの「年度」
+    return (re.sub(r"\s+", "", m.group(1)) if m else fallback), ""
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +298,11 @@ def parse_pdf_set(paths: list[Path], subject: str, cat_hint: str = "") -> PdfSet
     books, figs, answers = [], [], {}
     for p in paths:
         try:
-            doc = fitz.open(p)
+            import ocr as _ocr
+            ocr_p = _ocr.ensure_text(p)        # スキャンPDFは OCR して文字の層をつける
+            if ocr_p != p:
+                res.report.append(f"{p.name}: 文字がないため OCR で読み取りました（認識の誤りがありえます）")
+            doc = fitz.open(ocr_p)
         except Exception as e:  # noqa: BLE001
             res.report.append(f"{p.name}: PDF を開けません（{e}）")
             continue
