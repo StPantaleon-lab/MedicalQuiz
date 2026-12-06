@@ -11,12 +11,12 @@
    "ok": true
   }
  ],
- "status": "pending",
+ "status": "failed",
  "n_q": 0,
  "n_new": 0,
  "n_merged": 0,
- "msg": null,
+ "msg": "0_2022_消化器（後期）_17_19.pdf: 問題・別冊・正答表のどれか判別できませんでした（読み飛ばし） / 問題冊子の PDF が見つかりませんでした",
  "at": 1796564209244,
- "built": null,
+ "built": 1796564469079,
  "changed": 1796564223745
 }
