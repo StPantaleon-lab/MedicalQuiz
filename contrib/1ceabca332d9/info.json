@@ -11,12 +11,12 @@
    "ok": true
   }
  ],
- "status": "pending",
+ "status": "failed",
  "n_q": 0,
  "n_new": 0,
  "n_merged": 0,
- "msg": null,
+ "msg": "0_法医学過去問.pdf: 問題・別冊・正答表のどれか判別できませんでした（読み飛ばし） / 問題冊子の PDF が見つかりませんでした",
  "at": 1796632722212,
- "built": null,
+ "built": 1796633087615,
  "changed": 1796632724784
 }
