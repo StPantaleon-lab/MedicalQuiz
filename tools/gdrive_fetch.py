@@ -7,13 +7,37 @@ gdown のフォルダ取得は、一度辿ったフォルダを覚えていな�
 また gdown は、手元にあるファイルでも「ファイル名を知るため」に1件ずつ Drive に問い合わせてからスキップする。
 フォルダ一覧の時点で保存先は分かるので、手元にあるファイルは問い合わせずに飛ばす（--refresh で取り直し）。
 
-使い方: python tools/gdrive_fetch.py URL 保存先フォルダ [--refresh]
+取れなかったファイル・中身が壊れている（Drive の「アクセス集中」ページが保存された等）ファイルは
+保存先の .drive_status.json に記録し、次回は自動でもう一度取りにいく。
+特定のファイルを取り直したいときは --refetch "名前の一部"（複数可）。
+
+使い方: python tools/gdrive_fetch.py URL 保存先フォルダ [--refresh] [--refetch 名前の一部 ...]
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
+
+MAGIC = {".pdf": b"%PDF", ".pptx": b"PK", ".docx": b"PK", ".xlsx": b"PK", ".xlsm": b"PK", ".odp": b"PK", ".zip": b"PK"}
+
+
+def broken(p: Path) -> str:
+    """手元のファイルが壊れていれば理由を返す（空・HTMLページ・形式の頭が違う）。"""
+    try:
+        if p.stat().st_size == 0:
+            return "空のファイル"
+        head = p.open("rb").read(512)
+    except OSError as e:
+        return str(e)
+    low = head.lstrip().lower()
+    if low.startswith((b"<!doctype html", b"<html")):
+        return "ファイルではなく Drive のページ（アクセス集中・権限なし など）が保存されていた"
+    m = MAGIC.get(p.suffix.lower())
+    if m and not head.startswith(m):
+        return f"{p.suffix} の形式ではない（途中で切れた可能性）"
+    return ""
 
 MAX_DEPTH = 8
 MAX_FOLDERS = 300
@@ -22,9 +46,31 @@ TIME_LIMIT = 20 * 60  # 一覧取得にかける最大秒数
 
 def main() -> int:
     refresh = "--refresh" in sys.argv
-    args = [a for a in sys.argv[1:] if a != "--refresh"]
+    argv, args, pats = sys.argv[1:], [], []
+    while argv:
+        a = argv.pop(0)
+        if a == "--refresh":
+            continue
+        if a == "--refetch":
+            if argv:
+                pats += [x.strip() for x in argv.pop(0).split(";") if x.strip()]
+            continue
+        args.append(a)
     url, out = args[0], Path(args[1])
     out.mkdir(parents=True, exist_ok=True)
+    stp = out / ".drive_status.json"
+    try:
+        status = json.loads(stp.read_text("utf-8"))
+    except (OSError, ValueError):
+        status = {}
+    failed: dict = status.get("failed", {})
+    # 取り直し指定（名前の一部）に当たる手元のファイルは消して取り直す
+    if pats:
+        for f in out.rglob("*"):
+            rel = str(f.relative_to(out))
+            if f.is_file() and not f.name.startswith(".") and any(x in rel for x in pats):
+                print(f"  ↻ 取り直し: {rel}", file=sys.stderr)
+                f.unlink()
     try:
         import importlib
         import gdown
@@ -115,19 +161,60 @@ def main() -> int:
 
     def fast_download(*a, **kw):
         o = kw.get("output")
-        if not refresh and isinstance(o, str) and not o.endswith(("/", "\\")) and Path(o).is_file() and Path(o).stat().st_size > 0:
-            stat["skip"] += 1
-            return o
+        rel = ""
+        if isinstance(o, str) and not o.endswith(("/", "\\")):
+            po = Path(o)
+            try:
+                rel = str(po.relative_to(out))
+            except ValueError:
+                rel = po.name
+            if po.is_file():
+                why = broken(po)
+                if why:
+                    print(f"  ↻ 壊れているので取り直し: {rel}（{why}）", file=sys.stderr)
+                    po.unlink()
+                elif not refresh and rel not in failed:
+                    stat["skip"] += 1
+                    return o
         stat["get"] += 1
-        return real_download(*a, **kw)
+        try:
+            got = real_download(*a, **kw)
+        except Exception as e:  # noqa: BLE001
+            failed[rel or str(o)] = {"url": kw.get("url", ""), "err": str(e)[:300], "at": int(time.time()),
+                                     "n": (failed.get(rel) or {}).get("n", 0) + 1}
+            raise
+        if got and Path(got).is_file():
+            why = broken(Path(got))
+            if why:
+                failed[rel or Path(got).name] = {"url": kw.get("url", ""), "err": why, "at": int(time.time()),
+                                                 "n": (failed.get(rel) or {}).get("n", 0) + 1}
+                Path(got).unlink()
+                print(f"  ✗ 取得したが壊れていた: {rel}（{why}）", file=sys.stderr)
+                return got
+        failed.pop(rel, None)
+        return got
 
     gf.download = fast_download
+    res, err = None, None
     try:
         res = gdown.download_folder(url=url, output=str(out) + "/", quiet=True, resume=not refresh)
     except Exception as e:  # noqa: BLE001
-        print(f"取得に失敗しました: {e}", file=sys.stderr)
+        err = e
+    finally:
+        status["failed"] = failed
+        status["at"] = int(time.time())
+        try:
+            stp.write_text(json.dumps(status, ensure_ascii=False, indent=1), "utf-8")
+        except OSError:
+            pass
+    if failed:
+        print(f"  ✗ 取得できなかったファイル {len(failed)} 件（次回もう一度取りにいきます）:", file=sys.stderr)
+        for k, v in list(failed.items())[:30]:
+            print(f"     - {k}: {v.get('err', '')[:120]}", file=sys.stderr)
         print("  ※ ショートカットの元ファイルが「リンクを知っている全員」に共有されていないと取得できません。"
-              "元ファイルの持ち主に共有設定を変えてもらうか、ファイルをコピーしてフォルダに置いてください", file=sys.stderr)
+              "続くときは元ファイルの共有設定を確認するか、ファイルをコピーしてフォルダに置いてください", file=sys.stderr)
+    if err is not None and not failed:
+        print(f"取得に失敗しました: {err}", file=sys.stderr)
         return 1
     # スキップしたところに作られた空フォルダを消す
     for p in sorted(out.rglob(".skipped"), key=lambda x: -len(x.parts)):
@@ -136,7 +223,7 @@ def main() -> int:
         except OSError:
             pass
     print(f"  取得 {stat['get']} 件／手元にあるためスキップ {stat['skip']} 件（フォルダ {len(seen)} 個）")
-    return 0 if res is not None else 1
+    return 0 if (res is not None or failed) else 1
 
 
 if __name__ == "__main__":

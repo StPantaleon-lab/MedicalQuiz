@@ -26,6 +26,19 @@ def _n(s: str) -> str:
     return unicodedata.normalize("NFKC", s or "")
 
 
+_CJK = "\u3040-\u30ff\u3400-\u9fff\uff01-\uff5e。、「」（）・"
+
+
+def _cjk(s: str) -> str:
+    """OCR の文字は1字ずつ空白で区切られることがあるので、日本語どうしの間の空白を詰める。"""
+    return re.sub(rf"(?<=[{_CJK}])[ \t]+(?=[{_CJK}])", "", s or "")
+
+
+def _ptext(doc, page) -> str:
+    t = page.get_text()
+    return _cjk(t) if getattr(doc, "_scanned", False) else t
+
+
 def _fitz():
     try:
         import pymupdf as fitz  # type: ignore
@@ -47,6 +60,7 @@ class PdfSet:
     questions: list = field(default_factory=list)   # Question（q._imgs = [(bytes, cap)]）
     report: list = field(default_factory=list)
     kind: str = "past"
+    used: list = field(default_factory=list)        # 問題・別冊・正答表として読んだPDF（元ファイルのパス）
 
 
 # ---------------------------------------------------------------------------
@@ -72,7 +86,8 @@ def page_lines(doc) -> list[Line]:
                     rows.append([y0, [(x0, t)]])
         for y, parts in sorted(rows, key=lambda r: r[0]):
             parts.sort()
-            out.append(Line(pn, y, parts[0][0], " ".join(t for _, t in parts).strip()))
+            txt = " ".join(t for _, t in parts).strip()
+            out.append(Line(pn, y, parts[0][0], _cjk(txt) if getattr(doc, "_scanned", False) else txt))
     # 柱・ページ番号（数字を除くと多くのページに出てくる短い行）を除く
     from collections import Counter
     key = lambda t: re.sub(r"[\d０-９\s#]+", "", re.sub(r"[\d０-９]+", "#", _n(t))) + ("#" if re.search(r"\d", _n(t)) else "")
@@ -86,32 +101,52 @@ def page_lines(doc) -> list[Line]:
 
 def classify(doc) -> str:
     """questions / figures / answers / ""（読めない）"""
-    text = "".join(p.get_text() for p in doc)
+    text = "".join(_ptext(doc, p) for p in doc)
     if re.search(r"[A-F]\d{3}\s+[A-E0-9]", text) and re.search(r"正答|正解|解答", text):
         return "answers"
     if len(re.findall(r"No\.\s*\d+[\s\S]{0,14}?問題\s*\d+", _n(text))) >= 2:
         return "figures"
-    if len(re.findall(r"(?m)^\s*[ａ-ｅ]　", text)) >= 10 or len(re.findall(r"(?m)^\s*[a-e][\s.．)）]", _n(text))) >= 10:
+    if len(re.findall(r"(?m)^\s*[ａ-ｅ]　", text)) >= 10 or len(re.findall(r"(?m)^\s*[（(]?[a-e][\s.．)）]", _n(text))) >= 10:
         return "questions"
     return ""
 
 
+def year_term(text: str) -> str:
+    """「令和6年度 後期 本試験」「2024年度後期」→「2024後期」（再試・追試は付ける）。見つからなければ ""。"""
+    t = _n(text)
+    m = re.search(r"([令守今]和|平成)\s*(\d{1,2}|元)\s*年度?", t)   # OCR の読み違い（守和）も令和として扱う
+    y = ""
+    if m:
+        n = 1 if m.group(2) == "元" else int(m.group(2))
+        y = str((1988 if m.group(1) == "平成" else 2018) + n)
+    else:
+        m = re.search(r"(20\d\d)\s*年度?", t) or re.search(r"(?<!\d)(20\d\d)(?!\d)", t)
+        y = m.group(1) if m else ""
+    if not y:
+        return ""
+    near = t[max(0, m.start() - 40): m.end() + 60]
+    term = next((x for x in ("前期", "後期") if x in near), "")
+    kind = next((x for x in ("再試", "追試") if x in near), "")
+    return y + term + kind
+
+
 def exam_id(doc, fallback: str) -> tuple[str, str]:
     """(回, 冊子記号)。例: ("120", "A")"""
-    t = _n(doc[0].get_text())
+    t = _n(_ptext(doc, doc[0]))
     m = re.search(r"(?m)^\s*(\d{2,3})\s*\n?\s*([A-F])\s*$", t)
     if m:
         return m.group(1), m.group(2)
     m = re.search(r"第\s*(\d{2,3})\s*回", t)
     if m:
         return m.group(1), ""
-    m = re.search(r"((?:令和|平成|昭和)?\s*\d{1,2}\s*年度|20\d\d\s*年度?)", t)   # 定期試験などの「年度」
-    return (re.sub(r"\s+", "", m.group(1)) if m else fallback), ""
+    # 定期試験などは「年度・前期/後期」を表紙→ファイル名の順で探す（ノートの【2024後期 問29】と同じ問題をまとめるため）
+    return (year_term(t[:600]) or year_term(fallback) or fallback), ""
 
 
 # ---------------------------------------------------------------------------
 Q_RE = re.compile(r"^\s*(\d{1,3})\s+(?![.．、)）])(\S.*)$")
-OPT_RE = re.compile(r"^\s*([a-hａ-ｈ])[\s　.．)）]\s*(.*)$")
+Q2_RE = re.compile(r"^\s*(?:問|第)\s*(\d{1,3})\s*問?[\s　.．:：)）]*(\S.*)$")   # 定期試験の「問1」「第1問」
+OPT_RE = re.compile(r"^\s*[（(]?([a-hａ-ｈ])[\s　.．)）]\s*(.*)$")
 GRID_RE = re.compile(r"^[\s　\d①-⑳]+$")
 
 
@@ -133,7 +168,7 @@ def parse_questions(lines: list[Line]) -> list[RawQ]:
     after_bessatsu = False
     for ln in lines:
         t = ln.text
-        m = Q_RE.match(t)
+        m = Q_RE.match(t) or Q2_RE.match(t)
         if m and cur is not None and int(m.group(1)) == cur.num and not cur.opts and not cur.figs:
             # 同じ番号で始まる行がまた来た → 前のは説明文などの誤検出だった（例: 表紙の記入例）
             qs.pop()
@@ -158,7 +193,7 @@ def parse_questions(lines: list[Line]) -> list[RawQ]:
         mo = OPT_RE.match(t)
         nxt = chr(ord("a") + len(cur.opts))
         if mo and _n(mo.group(1)).lower() == nxt and (cur.opts or len(cur.stem) >= 1):
-            cur.opts.append([nxt, mo.group(2).strip()])
+            cur.opts.append([nxt, re.sub(r"^[\s.．)）:：]+", "", mo.group(2)).strip()])
             continue
         if GRID_RE.match(t) and _is_calc(cur):
             continue
@@ -283,11 +318,34 @@ def inline_images(doc, raws: list[RawQ]) -> dict[int, list[bytes]]:
             for rect in page.get_image_rects(x[0]):
                 if rect.width < 60 or rect.height < 40:
                     continue
+                if rect.width * rect.height > 0.6 * page.rect.width * page.rect.height:
+                    continue      # ページ全体のスキャン画像（OCR したPDF）は除く → scan_crops で問題ごとに切り出す
                 prev = [s for s in starts if (s[0], s[1]) <= (pn, rect.y0 + 1)]
                 if not prev:
                     continue
                 pix = page.get_pixmap(dpi=150, clip=rect)
                 out.setdefault(prev[-1][2], []).append(pix.tobytes("png"))
+    return out
+
+
+FIG_WORDS = re.compile(r"写真|図|画像|像を|所見を示す|示す|別冊|心電図|X線|CT|MRI|エコー|グラフ|表")
+
+
+def scan_crops(doc, raws: list[RawQ]) -> dict[int, list[bytes]]:
+    """スキャンPDF：図・写真を含みそうな問題は、その問題の範囲（次の問題の手前まで）を画像にして付ける。"""
+    out: dict[int, list[bytes]] = {}
+    starts = sorted((r.page, r.y, r.num) for r in raws)
+    for i, (pn, y, num) in enumerate(starts):
+        r = next(x for x in raws if x.num == num)
+        if not FIG_WORDS.search(" ".join(r.stem)):
+            continue
+        page = doc[pn]
+        nxt = starts[i + 1] if i + 1 < len(starts) else None
+        y1 = nxt[1] - 2 if nxt and nxt[0] == pn else page.rect.height
+        if y1 - y < 60:
+            continue
+        clip = page.rect & (page.rect.x0, max(0, y - 4), page.rect.x1, y1)
+        out.setdefault(num, []).append(page.get_pixmap(dpi=130, clip=clip).tobytes("png"))
     return out
 
 
@@ -303,6 +361,7 @@ def parse_pdf_set(paths: list[Path], subject: str, cat_hint: str = "") -> PdfSet
             if ocr_p != p:
                 res.report.append(f"{p.name}: 文字がないため OCR で読み取りました（認識の誤りがありえます）")
             doc = fitz.open(ocr_p)
+            doc._scanned = ocr_p != p
         except Exception as e:  # noqa: BLE001
             res.report.append(f"{p.name}: PDF を開けません（{e}）")
             continue
@@ -312,6 +371,8 @@ def parse_pdf_set(paths: list[Path], subject: str, cat_hint: str = "") -> PdfSet
             res.kind = "kokushi"
         elif re.search(r"\bCBT\b", alltext):
             res.kind = "cbt"
+        if c in ("questions", "figures", "answers"):
+            res.used.append(p)
         if c == "questions":
             books.append((p, doc))
         elif c == "figures":
@@ -332,6 +393,9 @@ def parse_pdf_set(paths: list[Path], subject: str, cat_hint: str = "") -> PdfSet
         lines = page_lines(doc)
         raws = parse_questions(lines)
         inl = inline_images(doc, raws)
+        if getattr(doc, "_scanned", False):
+            for k, v in scan_crops(doc, raws).items():
+                inl.setdefault(k, []).extend(v)
         ans = answers.get(book) or answers.get("") or {}
         group = f"第{exam}回{book}" if exam.isdigit() else exam
         tag = {"kokushi": "国試", "cbt": "CBT"}.get(res.kind, "")

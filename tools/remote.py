@@ -71,17 +71,38 @@ class Remote:
         if self.enabled:
             self._req("POST", "/admin/watch/report", {"found": found, "status": status})
 
+    # --- 汎用の設定・データ置き場（KV cfg:〔名前〕／stext:〔科目〕）
+    def put_cfg_json(self, name: str, data):
+        if self.enabled:
+            import urllib.parse
+            self._req("PUT", "/admin/cfg/" + urllib.parse.quote(name, safe="/"), data, timeout=180)
+
+    def get_cfg_json(self, name: str, default=None):
+        if not self.enabled:
+            return default
+        import urllib.parse
+        try:
+            r = self._req("GET", "/admin/cfg/" + urllib.parse.quote(name, safe="/"))
+            return r.get("value", default)
+        except Exception:  # noqa: BLE001
+            return default
+
     # --- サイトから追加されたデータ
     def contrib_list(self) -> list:
         if not self.enabled:
             return []
         return self._req("GET", "/admin/contrib").get("items", [])
 
-    def contrib_file(self, cid: str, n: int) -> bytes:
-        req = urllib.request.Request(f"{self.url}/admin/contrib/{cid}/{n}", headers={
-            "Authorization": f"Bearer {self.token}", "User-Agent": "med-quiz-publish/1.0"})
-        with urllib.request.urlopen(req, timeout=600) as r:
-            return r.read()
+    def contrib_file(self, cid: str, n: int, parts: int = 1) -> bytes:
+        """大きなファイルは 20MB ずつに分けて保存されているので、つなげて返す。"""
+        out = b""
+        for k in range(max(1, parts)):
+            suffix = f"/{k}" if parts > 1 else ""
+            req = urllib.request.Request(f"{self.url}/admin/contrib/{cid}/{n}{suffix}", headers={
+                "Authorization": f"Bearer {self.token}", "User-Agent": "med-quiz-publish/1.0"})
+            with urllib.request.urlopen(req, timeout=600) as r:
+                out += r.read()
+        return out
 
     def contrib_report(self, items: list):
         if self.enabled and items:
@@ -217,3 +238,13 @@ def write_supplements(path: Path, subject: str, sups: list, merged: set):
     ws.freeze_panes = "A2"
     path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(path)
+
+
+if __name__ == "__main__":   # publish.sh から: python tools/remote.py refetch-get / refetch-done
+    import sys
+    rm = Remote(os.environ.get("WORKER_URL", ""), os.environ.get("WORKER_ADMIN_TOKEN", ""))
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "refetch-get":
+        print(";".join(x.get("pat", "") for x in (rm.get_cfg_json("refetch", []) or []) if x.get("pat")))
+    elif cmd == "refetch-done":
+        rm.put_cfg_json("refetch", [])

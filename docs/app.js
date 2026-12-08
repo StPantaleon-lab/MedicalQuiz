@@ -12,7 +12,7 @@ const ACCESS_SALT = "med-quiz-access-v1", ACCESS_ITER = 100000;
 const S = {
   meta: null, key: null, index: null, subjects: {}, byId: {}, orig: {},
   user: "", access: "", pin: "", names: [], api: null, online: false,
-  progress: {}, dirty: new Set(), all: {}, sups: [], qa: [], pins: {}, optpins: {}, memos: {}, curSubject: null, chats: {},
+  progress: {}, dirty: new Set(), all: {}, sups: [], qa: [], pins: {}, optpins: {}, mposts: [], curSubject: null, chats: {},
   settings: Object.assign({ n: 5, kinds: {}, units: {}, exMode: "prefer", exUser: "", newPct: 70 }, load(LS.set, {})),
   contrib: [], removed: new Set(), hidden: {},
   session: null, view: "lock",
@@ -204,7 +204,7 @@ async function connect() {
     if (st !== "ok") throw new Error("PIN が確認できません");
     localStorage.setItem("mq.pin:" + S.user, S.pin);
     S.online = true;
-    await Promise.all([pullProgress(), pullOverrides(), pullSups(), pullQa(), pullPins(), pullContrib(), pullOptPins().catch(() => {}), pullMemos().catch(() => {})]);
+    await Promise.all([pullProgress(), pullOverrides(), pullSups(), pullQa(), pullPins(), pullContrib(), pullOptPins().catch(() => {}), pullMemoPosts().catch(() => {})]);
     await pushProgress(true);
   } catch (e) {
     S.online = false;
@@ -319,14 +319,15 @@ function applyOverride(o) {
 function revertLocal(qid) { if (S.orig[qid]) Object.assign(S.byId[qid], JSON.parse(JSON.stringify(S.orig[qid]))); }
 async function pullPins() { S.pins = {}; for (const x of (await call("GET", "/api/slidepins")).pins || []) S.pins[x.qid] = x; }
 async function pullOptPins() { S.optpins = {}; for (const x of (await call("GET", "/api/optpins")).pins || []) S.optpins[x.qid + "|" + x.opt] = x; }
-async function pullMemos() { S.memos = {}; for (const x of (await call("GET", "/api/memos")).memos || []) S.memos[x.qid] = x; }
 async function pullQa() { S.qa = (await call("GET", "/api/qa")).qa || []; }
 async function pullSups() { S.sups = (await call("GET", "/api/supplements")).supplements || []; }
 const supsFor = (q) => S.sups.filter((s) => s.qid === q.id);
 
 // ---------------------------------------------------------------- selection
+const RULE_KINDS = new Set(["disease", "exam"]); // 見取り図・検査からのルール出題（既定では問題集に入れない。設定で切替）
+const ruleOk = (q) => S.settings.ruleQs || !RULE_KINDS.has(q.kind);
 function pool(subject) {
-  const qs = subject ? S.subjects[subject].questions : Object.values(S.byId);
+  const qs = (subject ? S.subjects[subject].questions : Object.values(S.byId)).filter(ruleOk);
   const st = S.settings, key = subject || "*";
   const kinds = st.kinds[key], units = st.units[key];
   return qs.filter((q) => (!kinds || !kinds.length || kinds.includes(q.kind)) &&
@@ -411,7 +412,7 @@ function bindGo() {
 function renderSubject(name) {
   S.view = "subject"; setTitle(name);
   const b = S.subjects[name], key = name;
-  const kinds = [...new Set(b.questions.map((q) => q.kind))];
+  const kinds = [...new Set(b.questions.filter(ruleOk).map((q) => q.kind))];
   const selK = S.settings.kinds[key] || [], selU = S.settings.units[key] || [];
   const sp = summarize(pool(name)), nEver = pool(name).filter(everNg).length;
   const unitRows = b.units.map((u) => {
@@ -476,39 +477,13 @@ function drawQaLog(name, filter) {
       ${tab === "mine" && nArch ? `<label class="small muted"><input type="checkbox" id="qaarch" ${arch ? "checked" : ""}> アーカイブも表示（${nArch}）</label>` : ""}</div>
     <p class="small muted">${tab === "mine" ? "自分の質問は、ふだん匿名でみんなに共有されます。共有をやめたいものは「共有解除」できます。" : "共有された質問です。誰の質問かは表示されません。"}</p>
     ${base.length ? `<input id="qaf" placeholder="質問を検索" value="${esc(filter)}" style="margin:4px 0 8px">` : `<p class="small muted">まだありません。問題の解説画面や「AIに質問」から質問すると、ここに残ります。</p>`}
-    ${list.map((x) => `<details class="qa${x.archived ? " arch" : ""}"><summary><span class="muted small">${d(x.at)}${x.label ? " ・" + esc(x.label) : ""}</span>
-      ${x.mine ? (tab === "all" ? `<span class="tag">自分</span>` : x.shared ? `<span class="tag">共有中</span>` : `<span class="tag gray">非共有</span>`) : ""}${x.archived ? `<span class="tag gray">アーカイブ</span>` : ""}
-      ${esc(x.title || (x.question.length > 70 ? x.question.slice(0, 70) + "…" : x.question))}</summary>
-      <div class="small muted" style="margin-top:6px">質問: ${esc(x.question)}</div><div class="pre" style="margin-top:6px">${md(x.answer)}</div>
-      ${x.mine ? `<div class="row end" style="gap:6px">
-        <button class="ghost small" data-qatitle="${x.id}">タイトルを付ける・変更</button>
-        <button class="ghost small" data-qaset="${x.id}" data-f="shared" data-v="${!x.shared}">${x.shared ? "共有解除" : "共有する"}</button>
-        <button class="ghost small" data-qaset="${x.id}" data-f="archived" data-v="${!x.archived}">${x.archived ? "アーカイブから戻す" : "アーカイブ（非表示）"}</button>
-        <button class="ghost small" data-qadel="${x.id}">削除</button></div>` : ""}</details>`).join("")}`;
+    ${list.map((x) => qaCardHtml(x, tab)).join("")}`;
   const redraw = () => drawQaLog(name, $("#qaf", box)?.value ?? filter);
   box.querySelectorAll("[data-qatab]").forEach((b) => (b.onclick = () => { S.qaTab = b.dataset.qatab; drawQaLog(name, ""); }));
   const ca = $("#qaarch", box); if (ca) ca.onchange = () => { S.qaArch = ca.checked; redraw(); };
   const qaf = $("#qaf", box);
   if (qaf) qaf.oninput = () => { const pos = qaf.selectionStart; drawQaLog(name, qaf.value); const n = $("#qaf"); n.focus(); n.setSelectionRange(pos, pos); };
-  box.querySelectorAll("[data-qaset]").forEach((b) => (b.onclick = async () => {
-    const id = +b.dataset.qaset, fld = b.dataset.f, v = b.dataset.v === "true";
-    try {
-      await call("PUT", "/api/qa", { id, [fld]: v });
-      const x = S.qa.find((y) => y.id === id); if (x) x[fld] = v;
-      toast(fld === "shared" ? (v ? "みんなに共有しました（匿名）" : "共有を解除しました") : (v ? "アーカイブしました" : "アーカイブから戻しました"));
-      redraw();
-    } catch (e) { toast("変更できません: " + e.message); }
-  }));
-  box.querySelectorAll("[data-qatitle]").forEach((b) => (b.onclick = async () => {
-    const id = +b.dataset.qatitle, x = S.qa.find((y) => y.id === id); if (!x) return;
-    const v = prompt("このカードのタイトル（空にすると質問文の先頭を表示）", x.title || ""); if (v === null) return;
-    try { await call("PUT", "/api/qa", { id, title: v }); x.title = v.trim().slice(0, 100); redraw(); } catch (e) { toast("変更できません: " + e.message); }
-  }));
-  box.querySelectorAll("[data-qadel]").forEach((b) => (b.onclick = async () => {
-    if (!confirm("この質問を削除しますか？（共有分からも消えます）")) return;
-    try { await call("DELETE", "/api/qa?id=" + b.dataset.qadel); S.qa = S.qa.filter((x) => String(x.id) !== b.dataset.qadel); redraw(); }
-    catch (e) { toast("削除できません: " + e.message); }
-  }));
+  bindQaCards(box, redraw);
 }
 
 // ---------------------------------------------------------------- 追加データ（誰でも追加できる）
@@ -549,8 +524,9 @@ function renderAdd(subject) {
     <label class="field">入れる分野</label>
     <select id="cs">${names.map((n) => `<option ${n === subject ? "selected" : ""}>${esc(n)}</option>`).join("")}<option value="__new">＋ 新しい分野…</option></select>
     <input id="csn" placeholder="新しい分野の名前（例: 病理学）" hidden style="margin-top:6px">
-    <label class="field">ファイル（xlsx / pdf。1つ 24MB まで・複数可）</label>
-    <input type="file" id="cf" multiple accept=".xlsx,.xlsm,.pdf">
+    <label class="field">ファイル（xlsx / pdf / docx / pptx / csv。1つ 120MB まで・複数可）</label>
+    <input type="file" id="cf" multiple accept=".xlsx,.xlsm,.csv,.pdf,.docx,.pptx">
+    <p class="small muted">問題として読めたPDFは、取り込み後にサイト側の保存から消えます（容量節約。publish したPCの contrib/ には残ります）。それ以外の資料は参考資料としてスライド欄・メモの参照に出ます。</p>
     <label class="field">メモ（任意）</label><input id="cn" placeholder="例: 2025年度 後期の過去問">
     <div class="row" style="margin-top:12px"><button class="primary" id="cup">送信</button><span id="cst" class="small muted"></span></div></div>
     <div class="card"><b>あなたが追加したデータ</b>${mine.length ? mine.map(contribLine).join("") : `<p class="small muted">まだありません。</p>`}</div>`;
@@ -563,18 +539,22 @@ function renderAdd(subject) {
     const st = $("#cst");
     if (!subj) return toast("分野を選んでください");
     if (!files.length) return toast("ファイルを選んでください");
-    const big = files.find((f) => f.size > 24 * 1048576);
-    if (big) return toast(`${big.name} は 24MB を超えています`);
+    const MAXF = 120 * 1048576, CH = 20 * 1048576;
+    const big = files.find((f) => f.size > MAXF);
+    if (big) return toast(`${big.name} は 120MB を超えています`);
     $("#cup").disabled = true;
     let id = null;
     try {
       st.textContent = "準備中…";
       id = (await call("POST", "/api/contrib", { subject: subj, note: $("#cn").value, files: files.map((f) => ({ name: f.name, size: f.size })) })).id;
       for (let i = 0; i < files.length; i++) {
-        st.textContent = `送信中 ${i + 1}/${files.length}: ${files[i].name}`;
-        const r = await fetch(`${S.api}/api/contrib/${id}/${i}`, { method: "PUT", body: files[i],
-          headers: { "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "", "content-type": "application/octet-stream" } });
-        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+        const parts = Math.max(1, Math.ceil(files[i].size / CH));
+        for (let k = 0; k < parts; k++) { // 20MB ずつ送る
+          st.textContent = `送信中 ${i + 1}/${files.length}: ${files[i].name}${parts > 1 ? `（${k + 1}/${parts}）` : ""}`;
+          const r = await fetch(`${S.api}/api/contrib/${id}/${i}${parts > 1 ? "/" + k + "?parts=" + parts : ""}`, { method: "PUT", body: files[i].slice(k * CH, (k + 1) * CH),
+            headers: { "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "", "content-type": "application/octet-stream" } });
+          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+        }
       }
       await call("POST", `/api/contrib/${id}/submit`);
       await pullContrib();
@@ -888,7 +868,7 @@ function renderQuestion() {
       ${multi && !s.answered ? `<p class="small muted">${q.answer.length}つ選んでください</p>` : ""}
       <div class="opts">${optHtml}</div>
       ${s.hint || s.answered ? (q.hint ? `<div class="hint pre">💡 ${esc(q.hint)}</div>` : "") : ""}
-      ${after}${s.answered && S.online ? optSlHtml(q) : ""}${explain}
+      ${after}${explain}
     </div>
     <div class="actions row end">
       ${!s.answered && q.hint ? `<button id="hintb" ${s.hint ? "disabled" : ""}>ヒント <kbd>H</kbd></button>` : ""}
@@ -898,7 +878,7 @@ function renderQuestion() {
       ${s.answered && hasSlides(q) ? `<button id="slb">関連スライドを開く</button>` : ""}
       <span class="grow"></span>${buttons}
     </div>
-    <div id="memobox"></div><div id="askbox"></div>`;
+    <div id="memobox"></div><div id="qabox"></div><div id="askbox"></div>`;
   $("#prevq") && ($("#prevq").onclick = prevQ);
   app().querySelectorAll("[data-o]").forEach((b) => (b.onclick = () => choose(b.dataset.o)));
   $("#hintb") && ($("#hintb").onclick = () => { s.hint = true; renderQuestion(); });
@@ -915,7 +895,8 @@ function renderQuestion() {
   }));
   bindSupDelete(renderQuestion);
   bindSrc(app(), q); bindImgs();
-  if (s.answered && S.online) { mountMemo($("#memobox"), q); bindOptSl(q); }
+  if (s.answered && S.online) { mountMemo($("#memobox"), q); drawQaFor($("#qabox"), q); }
+  if (SV.open) { SV.optQ = q; drawOptBar(); }
   if (s.answered && S.chats[q.id]?.length) mountChat($("#askbox"), q.subject, q);
   window.scrollTo({ top: 0 });
 }
@@ -1131,81 +1112,176 @@ function openSlideAt(fid, page, q) { // 科目をまたいでも、そのファ�
   const sj = subjOfFile(fid); if (!sj) { toast("そのスライドは見つかりません（再取り込みで消えた可能性）"); return; }
   openSlides(sj, q && q.subject === sj ? q : null, false, fid, page);
 }
-function optSlHtml(q) {
-  const rep = slideCands(q.subject, q)[0], f = rep && fileInfo(rep.fid);
-  const rows = q.options.map((o) => {
-    const pin = S.optpins[q.id + "|" + o.id], fi = pin && fileInfo(pin.file);
-    return `<div class="osrow"><span class="lab">${esc(o.id)}</span><span class="small grow osl-t">${esc(((q.flags || []).includes("○×") ? "" : o.text).slice(0, 28))}</span>
-      ${fi ? `<button class="chip small" data-oshow="${esc(o.id)}" title="${esc(fi.name)}">📎 ${esc(fi.lec || "")} p.${pin.page}</button><button class="ghost small" data-oclr="${esc(o.id)}" title="解除">✕</button>` : ""}
-      <button class="ghost small" data-oset="${esc(o.id)}">${fi ? "変更" : "参考スライドを選ぶ"}</button></div>`;
-  }).join("");
-  return `<details class="optsl"><summary class="small">参考スライド（代表${f ? `：${esc(f.lec || "")} p.${rep.page}` : "：なし"}／選択肢ごと）</summary>
-    <div class="small muted" style="margin:4px 0">${f ? `<button class="chip small" data-orep>代表を開く</button> ` : ""}選択肢ごとの参考は他の科目のスライドからも選べます（全員に共有されます）。</div>${rows}</details>`;
+// 選択肢ごとの参考スライド：手動の指定（全員共有）＞ publish 時の自動割当（全科目から）
+function optSlide(q, oid) {
+  const pin = S.optpins[q.id + "|" + oid];
+  if (pin && fileInfo(pin.file)) return { fid: pin.file, page: pin.page, manual: true };
+  const a = q.os?.[oid];
+  if (a && fileInfo(a[0])) return { fid: a[0], page: a[1], manual: false };
+  return null;
 }
-function bindOptSl(q) {
-  const root = app();
-  root.querySelector("[data-orep]")?.addEventListener("click", () => openSlides(q.subject, q));
-  root.querySelectorAll("[data-oshow]").forEach((b) => (b.onclick = () => { const p = S.optpins[q.id + "|" + b.dataset.oshow]; if (p) openSlideAt(p.file, p.page, q); }));
-  root.querySelectorAll("[data-oset]").forEach((b) => (b.onclick = () => {
-    openSlides(q.subject, q); SV.target = { opt: b.dataset.oset, q }; syncTarget();
-    toast(`選択肢 ${b.dataset.oset} の参考ページを選びます。科目・ファイルを切り替えて「📌」を押してください`);
-  }));
-  root.querySelectorAll("[data-oclr]").forEach((b) => (b.onclick = async () => {
-    try { await call("POST", "/api/optpin", { qid: q.id, opt: b.dataset.oclr }); delete S.optpins[q.id + "|" + b.dataset.oclr]; renderQuestion(); } catch (e) { toast("解除できません: " + e.message); }
-  }));
+const isOX = (q) => (q.flags || []).includes("○×");
+function optLabel(q, o) { // ボタンに出す短い話題（全文は title に）
+  let t = isOX(q) ? q.stem : o.text;
+  t = String(t || "").replace(/\s+/g, " ").replace(/^[（(]?[a-hA-Hａ-ｈ①-⑳\d][)）.．、\s]+/, "").trim();
+  return t.length > 14 ? t.slice(0, 13) + "…" : t || o.id;
 }
+function drawOptBar() { // スライド欄の上段：代表の参考スライド＋選択肢ごとのボタン
+  const bar = $("#sp-opts"); if (!bar) return;
+  const q = SV.q || SV.optQ;
+  if (!q || !q.options?.length || isW(q)) { bar.hidden = true; return; }
+  const s = S.session, inSess = S.view === "quiz" && s?.qs?.[s.i]?.id === q.id, answered = inSess && s.answered;
+  if (inSess && !answered) { bar.hidden = true; return; } // 回答前は出さない（答えのネタばれ防止）
+  const rep = slideCands(q.subject, q)[0];
+  const opts = isOX(q) ? q.options.slice(0, 1) : q.options;
+  bar.hidden = !$("#sp-sbar").hidden;
+  bar.innerHTML = `${rep ? `<button class="chip small ${SV.fid === rep.fid && SV.page === rep.page ? "on" : ""}" data-osrep title="この問題の代表の参考スライド">代表</button>` : ""}
+    ${opts.map((o) => { const sl = optSlide(q, o.id), ok = answered && (q.answer || []).includes(o.id);
+      const cur = sl && SV.fid === sl.fid && SV.page === sl.page;
+      return `<button class="chip small osb ${cur ? "on" : ""} ${sl ? "" : "none"} ${SV.target?.opt === o.id ? "pick" : ""}" data-osb="${esc(o.id)}"
+        title="${esc((isOX(q) ? q.stem : o.text).slice(0, 200))}${sl ? `\n→ ${esc(fileInfo(sl.fid)?.name || "")} p.${sl.page}${sl.manual ? "（手動）" : "（自動）"}` : "\n参考スライドなし（✎ で選べます）"}">${isOX(q) ? "" : `<b>${esc(o.id)}</b> `}${esc(optLabel(q, o))}${ok ? " ✓" : ""}</button>`; }).join("")}
+    ${S.online ? `<button class="ghost small" id="osedit" title="選択肢の参考スライドを手動で変更">${SV.optEdit ? "✎ 変更中（選択肢を押す）" : "✎"}</button>` : ""}`;
+  bar.querySelector("[data-osrep]")?.addEventListener("click", () => { SV.target = null; openSlides(q.subject, q, false, rep.fid, rep.page); });
+  bar.querySelectorAll("[data-osb]").forEach((b) => (b.onclick = () => {
+    const oid = b.dataset.osb;
+    if (SV.optEdit) { SV.optEdit = false; SV.target = { opt: oid, q }; syncTarget(); toast(`選択肢 ${oid} の参考にするページを表示して「📌」を押してください（他の科目・🔍全科目検索からも選べます）`); drawOptBar(); return; }
+    const sl = optSlide(q, oid);
+    if (!sl) { toast("この選択肢の参考スライドはまだありません。✎ から選べます"); return; }
+    const sj = subjOfFile(sl.fid);
+    SV.optQ = q; openSlides(sj, sj === q.subject ? q : null, false, sl.fid, sl.page); SV.optQ = q; drawOptBar();
+  }));
+  $("#osedit", bar) && ($("#osedit", bar).onclick = () => { SV.optEdit = !SV.optEdit; if (!SV.optEdit) { SV.target = null; syncTarget(); } drawOptBar(); });
+}
+
+// ---------------------------------------------------------------- メモ（投稿形式。既定で全員に共有＝匿名。自分専用にも切り替えられる）
+async function pullMemoPosts() { S.mposts = (await call("GET", "/api/memoposts")).posts || []; }
+const memoTitle = (m) => m.title || (m.body || "").replace(/^[#>*\-\s]+/, "").split("\n")[0].slice(0, 40) || "（参照のみのメモ）";
+function memoCardHtml(m) {
+  const d = new Date(m.updated || m.at).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
+  return `<details class="qa memo-post${m.archived ? " arch" : ""}" data-mp="${m.id}" ${m._open ? "open" : ""}><summary><span class="muted small">${d}</span>
+      ${m.mine ? (m.shared ? `<span class="tag">共有中</span>` : `<span class="tag gray">自分だけ</span>`) : `<span class="tag gray">みんな</span>`}
+      ${esc(memoTitle(m))}</summary>
+    <div class="pre md" style="margin-top:6px">${md(m.body || "")}</div>
+    ${(m.refs || []).length ? `<div class="mrefs">${m.refs.map((r, i) => `<button class="chip small" data-mref="${m.id}:${i}">${refIcon(r)} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
+    ${m.mine ? `<div class="row end" style="gap:6px">
+      <button class="ghost small" data-mpe="${m.id}">編集</button>
+      <button class="ghost small" data-mps="${m.id}">${m.shared ? "自分だけにする" : "みんなに共有"}</button>
+      <button class="ghost small" data-mpd="${m.id}">削除</button></div>` : ""}</details>`;
+}
+const refIcon = (r) => ({ slide: "📎", qa: "💬", memo: "📝", sup: "🤖", file: "📄" })[r.t] || "📎";
 function mountMemo(box, q) {
-  const cur = () => S.memos[q.id] || { body: "", refs: [] };
-  let timer = 0;
-  const save = async () => {
-    clearTimeout(timer); const m = cur(); const st = $("#mst", box);
-    try { await call("PUT", "/api/memo", { qid: q.id, subject: q.subject, body: m.body, refs: m.refs }); if (st) st.textContent = "保存しました"; }
-    catch (e) { if (st) st.textContent = "保存できません: " + e.message; }
-  };
+  let edit = null; // { id?, title, body, refs, shared }
+  const posts = () => (S.mposts || []).filter((m) => m.qid === q.id);
   const draw = () => {
-    const m = cur();
-    box.innerHTML = `<div class="card memo"><b>メモ</b> <span class="small muted">（自分だけに表示されます）</span>
-      <textarea id="mtext" rows="3" placeholder="この問題で覚えておくこと。スライド・AIの説明・ほかのメモを引用してくっつけられます">${esc(m.body)}</textarea>
-      <div class="mrefs">${m.refs.map((r, i) => `<span class="mref"><button class="chip small" data-rf="${i}">${{ slide: "📎", qa: "💬", memo: "📝", sup: "🤖" }[r.t] || "📎"} ${esc(r.title || r.t)}</button><button class="ghost small" data-rx="${i}" title="外す">✕</button></span>`).join("")}</div>
-      <div class="row"><button class="small" id="madd">＋ 引用・参照を追加</button><span class="small muted" id="mst"></span></div></div>`;
-    const ta = $("#mtext", box);
-    ta.oninput = () => { S.memos[q.id] = { ...cur(), qid: q.id, subject: q.subject, body: ta.value }; $("#mst", box).textContent = ""; clearTimeout(timer); timer = setTimeout(save, 900); };
-    ta.onblur = () => { if ($("#mst", box)?.textContent === "") save(); };
-    box.querySelectorAll("[data-rx]").forEach((b) => (b.onclick = () => { const m = cur(); m.refs.splice(+b.dataset.rx, 1); S.memos[q.id] = { ...m, qid: q.id, subject: q.subject }; save().then(draw); }));
-    box.querySelectorAll("[data-rf]").forEach((b) => (b.onclick = () => showRef(cur().refs[+b.dataset.rf], q)));
-    $("#madd", box).onclick = () => addRef(q, (r) => { const m = cur(); if (!m.refs.some((x) => x.t === r.t && x.id === r.id && x.file === r.file && x.page === r.page)) m.refs.push(r); S.memos[q.id] = { ...m, qid: q.id, subject: q.subject }; save().then(draw); });
+    const ps = posts();
+    box.innerHTML = `<div class="card memo"><div class="row"><b class="grow">メモ</b>${edit ? "" : `<button class="small" id="mnew">＋ メモを書く</button>`}</div>
+      ${ps.length ? ps.map(memoCardHtml).join("") : edit ? "" : `<p class="small muted">この問題のメモはまだありません。メモは既定でみんなに共有されます（名前は出ません）。</p>`}
+      ${edit ? `<div class="medit">
+        <input id="mtitle" placeholder="タイトル（なければ本文の冒頭がタイトルになります）" value="${esc(edit.title || "")}">
+        <textarea id="mtext" rows="5" placeholder="本文（Markdown も使えます：# 見出し、- 箇条書き、**太字**、表 など）">${esc(edit.body || "")}</textarea>
+        <div class="mrefs">${edit.refs.map((r, i) => `<span class="mref"><button class="chip small" data-erf="${i}">${refIcon(r)} ${esc(r.title || r.t)}</button><button class="ghost small" data-erx="${i}" title="外す">✕</button></span>`).join("")}</div>
+        <div class="row" style="flex-wrap:wrap;gap:6px"><button class="small" id="madd">＋ 引用・参照・ファイル</button>
+          <label class="small"><input type="checkbox" id="mshared" ${edit.shared ? "checked" : ""}> みんなに共有（匿名）</label><span class="grow"></span>
+          <button class="small" id="mcancel">やめる</button><button class="primary small" id="msave">保存</button></div></div>` : ""}</div>`;
+    const keep = () => { if (!edit) return; edit.title = $("#mtitle", box).value; edit.body = $("#mtext", box).value; edit.shared = $("#mshared", box).checked; };
+    $("#mnew", box) && ($("#mnew", box).onclick = () => { edit = { title: "", body: "", refs: [], shared: true }; draw(); $("#mtext", box).focus(); });
+    box.querySelectorAll("details[data-mp]").forEach((d) => (d.ontoggle = () => { const m = S.mposts.find((x) => x.id === +d.dataset.mp); if (m) m._open = d.open; }));
+    box.querySelectorAll("[data-mref]").forEach((b) => (b.onclick = () => { const [id, i] = b.dataset.mref.split(":"); showRef(S.mposts.find((x) => x.id === +id)?.refs[+i], q); }));
+    box.querySelectorAll("[data-mpe]").forEach((b) => (b.onclick = () => { const m = S.mposts.find((x) => x.id === +b.dataset.mpe); edit = { id: m.id, title: m.title || "", body: m.body || "", refs: [...(m.refs || [])], shared: m.shared }; draw(); }));
+    box.querySelectorAll("[data-mps]").forEach((b) => (b.onclick = async () => {
+      const m = S.mposts.find((x) => x.id === +b.dataset.mps);
+      try { await call("PUT", "/api/memopost", { id: m.id, shared: !m.shared }); m.shared = !m.shared; toast(m.shared ? "みんなに共有しました（匿名）" : "自分だけのメモにしました"); draw(); } catch (e) { toast("変更できません: " + e.message); }
+    }));
+    box.querySelectorAll("[data-mpd]").forEach((b) => (b.onclick = async () => {
+      if (!confirm("このメモを削除しますか？")) return;
+      try { await call("DELETE", "/api/memopost?id=" + b.dataset.mpd); S.mposts = S.mposts.filter((x) => x.id !== +b.dataset.mpd); draw(); } catch (e) { toast("削除できません: " + e.message); }
+    }));
+    if (!edit) return;
+    box.querySelectorAll("[data-erx]").forEach((b) => (b.onclick = () => { keep(); edit.refs.splice(+b.dataset.erx, 1); draw(); }));
+    box.querySelectorAll("[data-erf]").forEach((b) => (b.onclick = () => showRef(edit.refs[+b.dataset.erf], q)));
+    $("#madd", box).onclick = () => { keep(); addRef(q, (r) => { if (!edit.refs.some((x) => x.t === r.t && x.id === r.id && x.file === r.file && x.page === r.page)) edit.refs.push(r); draw(); }, edit.id); };
+    $("#mcancel", box).onclick = () => { edit = null; draw(); };
+    $("#msave", box).onclick = async () => {
+      keep();
+      if (!edit.body.trim() && !edit.refs.length) return toast("メモが空です");
+      try {
+        if (edit.id) {
+          await call("PUT", "/api/memopost", { id: edit.id, title: edit.title, body: edit.body, refs: edit.refs, shared: edit.shared });
+          Object.assign(S.mposts.find((x) => x.id === edit.id), { title: edit.title.trim(), body: edit.body, refs: edit.refs, shared: edit.shared, updated: now() });
+        } else {
+          const r = await call("POST", "/api/memopost", { qid: q.id, subject: q.subject, title: edit.title, body: edit.body, refs: edit.refs, shared: edit.shared });
+          S.mposts.unshift({ id: r.id, qid: q.id, subject: q.subject, title: edit.title.trim(), body: edit.body, refs: edit.refs, shared: edit.shared, mine: true, at: now(), updated: now(), _open: true });
+        }
+        edit = null; draw(); toast("メモを保存しました");
+      } catch (e) { toast("保存できません: " + e.message); }
+    };
   };
   draw();
+}
+async function openMemoFile(r) { // 認証つきで取ってきて、新しいタブで開く（開けない形式はダウンロード）
+  try {
+    const res = await call("GET", "/api/memofile/" + r.id, null, true);
+    const blob = new Blob([await res.arrayBuffer()], { type: res.headers.get("content-type") || r.type || "application/octet-stream" });
+    const u = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = u; a.target = "_blank"; if (!/^(image\/|application\/pdf|text\/)/.test(blob.type)) a.download = r.title || "file"; a.click();
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+  } catch (e) { toast("開けません: " + e.message); }
 }
 function showRef(r, q) {
   if (!r) return;
   if (r.t === "slide") return openSlideAt(r.file, r.page, q);
+  if (r.t === "file") return openMemoFile(r);
   let title = r.title, body = "";
   if (r.t === "qa") { const x = S.qa.find((y) => String(y.id) === String(r.id)); if (!x) return toast("その質問は見つかりません（削除された可能性）"); title = x.title || x.question; body = `<div class="small muted">質問: ${esc(x.question)}</div><div class="pre">${md(x.answer)}</div>`; }
-  else if (r.t === "memo") { const m = S.memos[r.id]; if (!m) return toast("そのメモは見つかりません"); body = `<div class="pre">${esc(m.body)}</div>`; }
+  else if (r.t === "memo") { const m = (S.mposts || []).find((y) => String(y.id) === String(r.id)); if (!m) return toast("そのメモは見つかりません（削除・非共有の可能性）"); title = memoTitle(m); body = `<div class="pre md">${md(m.body || "")}</div>`; }
   else { const x = S.sups.find((y) => String(y.id) === String(r.id)); if (!x) return toast("見つかりません"); body = `<div class="pre">${md(x.body)}</div>`; }
   const d = dialog(`<div class="row"><b class="grow">${esc(title)}</b><button class="ghost" id="rx">閉じる</button></div>${body}`);
   $("#rx", d).onclick = () => d.close();
 }
-function addRef(q, add) {
+function addRef(q, add, selfId) {
   const subjects = Object.keys(S.subjects).filter((n) => (S.subjects[n].slides || []).length);
   const d = dialog(`<div class="row"><b class="grow">引用・参照を追加</b><button class="ghost" id="ax">閉じる</button></div>
-    <div class="chips"><button class="chip on" data-t="slide">スライド</button><button class="chip" data-t="qa">AIの説明</button><button class="chip" data-t="memo">ほかのメモ</button></div><div id="abody"></div>`);
+    <div class="chips"><button class="chip on" data-t="slide">スライド・資料</button><button class="chip" data-t="file">ファイルを添付</button><button class="chip" data-t="qa">AIの説明</button><button class="chip" data-t="memo">ほかのメモ</button></div><div id="abody"></div>`);
   $("#ax", d).onclick = () => d.close();
   const body = $("#abody", d);
+  const fileTitle = (f, pg) => `${f.lec ? f.lec + " " : ""}${f.name.split("/").pop()} p.${pg}`;
   const tabs = {
     slide() {
       const sj0 = SV.open && SV.subject ? SV.subject : (subjects.includes(q.subject) ? q.subject : subjects[0]);
-      body.innerHTML = subjects.length ? `${SV.open && SV.fid ? `<p><button id="acur" class="primary small">いま表示中のスライド p.${SV.page} を追加</button></p>` : ""}
+      body.innerHTML = subjects.length ? `${SV.open && SV.fid ? `<p><button id="acur" class="primary small">いま表示中のページ p.${SV.page} を追加</button></p>` : ""}
         <label class="field">科目</label><select id="asj">${subjects.map((n) => `<option ${n === sj0 ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
-        <label class="field">ファイル</label><select id="afl"></select>
-        <label class="field">ページ</label><input id="apg" inputmode="numeric" value="1" style="width:5em"> <button id="aok" class="small">追加</button>` : `<p class="muted small">スライドがありません</p>`;
+        <label class="field">ファイル（スライド・参考資料・追加データ）</label><select id="afl"></select>
+        <label class="field">ページ</label><input id="apg" inputmode="numeric" value="1" style="width:5em"> <button id="aok" class="small">追加</button>
+        <label class="field">または全科目から文字で探す</label><div class="row"><input id="asq" class="grow" placeholder="例: ネフローゼ 低アルブミン"><button class="small" id="asgo">検索</button></div><div class="glist" id="ashits"></div>`
+        : `<p class="muted small">スライド・資料がありません</p>`;
       if (!subjects.length) return;
-      const fill = () => { $("#afl", d).innerHTML = (S.subjects[$("#asj", d).value].slides || []).map((f) => `<option value="${f.id}">${esc((f.lec ? f.lec + " " : "") + f.name)}（${f.pages}p）</option>`).join(""); };
+      const fill = () => { $("#afl", d).innerHTML = (S.subjects[$("#asj", d).value].slides || []).map((f) => `<option value="${f.id}">${f.ref ? "［資料］" : ""}${esc((f.lec ? f.lec + " " : "") + f.name)}（${f.pages}p）</option>`).join(""); };
       $("#asj", d).onchange = fill; fill();
-      $("#acur", d) && ($("#acur", d).onclick = () => { const f = fileInfo(SV.fid); add({ t: "slide", id: SV.fid, file: SV.fid, page: SV.page, subject: f.subject, title: `${f.lec || ""} ${f.name} p.${SV.page}` }); d.close(); });
+      $("#acur", d) && ($("#acur", d).onclick = () => { const f = fileInfo(SV.fid); add({ t: "slide", id: SV.fid, file: SV.fid, page: SV.page, subject: f.subject, title: fileTitle(f, SV.page) }); d.close(); });
       $("#aok", d).onclick = () => { const f = fileInfo($("#afl", d).value); if (!f) return; const pg = Math.max(1, Math.min(f.pages, parseInt($("#apg", d).value, 10) || 1));
-        add({ t: "slide", id: f.id, file: f.id, page: pg, subject: f.subject, title: `${f.lec || ""} ${f.name} p.${pg}` }); d.close(); };
+        add({ t: "slide", id: f.id, file: f.id, page: pg, subject: f.subject, title: fileTitle(f, pg) }); d.close(); };
+      const go = async () => {
+        const hs = await searchAllSlides($("#asq", d).value);
+        $("#ashits", d).innerHTML = hs.map((h, i) => `<button class="gitem" data-sh="${i}"><span class="gnum">${esc(h.subject)}</span><span class="small grow">${esc(fileTitle(fileInfo(h.f) || { name: "?" }, h.p))}<br><span class="muted">${esc(h.s)}</span></span></button>`).join("") || `<p class="muted small">見つかりません</p>`;
+        $("#ashits", d).querySelectorAll("[data-sh]").forEach((b) => (b.onclick = () => { const h = hs[+b.dataset.sh], f = fileInfo(h.f); add({ t: "slide", id: h.f, file: h.f, page: h.p, subject: h.subject, title: fileTitle(f, h.p) }); d.close(); }));
+      };
+      $("#asgo", d).onclick = go; $("#asq", d).onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) go(); };
+    },
+    file() {
+      body.innerHTML = `<p class="small muted">画像・PDF・Word・Excel など（1つ 20MB まで）。メモを見た人が開けます。</p><input type="file" id="aff" multiple><div class="row"><button class="primary small" id="afu">添付する</button><span class="small muted" id="afs"></span></div>`;
+      $("#afu", d).onclick = async () => {
+        const fs = [...$("#aff", d).files]; if (!fs.length) return toast("ファイルを選んでください");
+        for (const f of fs) {
+          if (f.size > 20 * 1048576) { toast(`${f.name} は 20MB を超えています`); continue; }
+          $("#afs", d).textContent = "送信中: " + f.name;
+          try {
+            const r = await fetch(`${S.api}/api/memofile`, { method: "PUT", body: f, headers: { "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "", "x-name": encodeURIComponent(f.name), "content-type": f.type || "application/octet-stream" } });
+            const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status);
+            add({ t: "file", id: j.id, title: f.name, type: j.type });
+          } catch (e) { toast("添付できません: " + e.message); }
+        }
+        d.close();
+      };
     },
     qa() {
       body.innerHTML = `<input id="aq" placeholder="質問・回答を検索" style="margin:8px 0"><div class="glist" id="alist"></div>`;
@@ -1216,24 +1292,84 @@ function addRef(q, add) {
       $("#aq", d).oninput = list; list();
     },
     memo() {
-      const xs = Object.values(S.memos).filter((m) => m.qid !== q.id && (m.body || "").trim());
-      body.innerHTML = `<div class="glist">${xs.map((m) => `<button class="gitem" data-mi="${esc(m.qid)}"><span class="gnum">${esc(m.subject || "")}</span><span class="small grow">${esc((S.byId[m.qid]?.label || "") + " " + m.body.slice(0, 50))}</span></button>`).join("") || `<p class="muted small">ほかのメモがまだありません</p>`}</div>`;
-      body.querySelectorAll("[data-mi]").forEach((b) => (b.onclick = () => { const m = S.memos[b.dataset.mi]; add({ t: "memo", id: m.qid, subject: m.subject, title: ((S.byId[m.qid]?.label || "メモ") + " " + m.body.slice(0, 20)).trim() }); d.close(); }));
+      body.innerHTML = `<input id="amq" placeholder="メモを検索" style="margin:8px 0"><div class="glist" id="amlist"></div>`;
+      const list = () => { const f = $("#amq", d).value.trim().toLowerCase();
+        const xs = (S.mposts || []).filter((m) => m.id !== selfId && (!f || (memoTitle(m) + m.body).toLowerCase().includes(f))).slice(0, 80);
+        $("#amlist", d).innerHTML = xs.map((m) => `<button class="gitem" data-mi="${m.id}"><span class="gnum">${esc(m.subject || "")}</span><span class="small grow">${esc((S.byId[m.qid]?.label || "") + " " + memoTitle(m))}</span></button>`).join("") || `<p class="muted small">ほかのメモがまだありません</p>`;
+        $("#amlist", d).querySelectorAll("[data-mi]").forEach((b) => (b.onclick = () => { const m = S.mposts.find((x) => x.id === +b.dataset.mi); add({ t: "memo", id: String(m.id), subject: m.subject, title: memoTitle(m) }); d.close(); })); };
+      $("#amq", d).oninput = list; list();
     },
   };
   d.querySelectorAll("[data-t]").forEach((b) => (b.onclick = () => { d.querySelectorAll("[data-t]").forEach((x) => x.classList.toggle("on", x === b)); tabs[b.dataset.t](); }));
   tabs.slide();
 }
+async function searchAllSlides(text) { // 全科目のスライド・資料の文字から探す（Worker 側で検索）
+  const q = String(text || "").trim(); if (q.length < 2) return [];
+  try { return ((await call("GET", "/api/slidesearch?q=" + encodeURIComponent(q))).hits || []).filter((h) => fileInfo(h.f)); } catch { return []; }
+}
+
+// ---------------------------------------------------------------- AIの回答（保存済み）カード：科目ページの一覧と、回答後の問題ページで共通
+function qaCardHtml(x, tab) {
+  const d = new Date(x.at).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
+  const hasQ = x.qid && S.byId[x.qid];
+  return `<details class="qa${x.archived ? " arch" : ""}"><summary><span class="muted small">${d}${x.label ? " ・" + esc(x.label) : ""}</span>
+      ${x.mine ? (tab === "all" ? `<span class="tag">自分</span>` : x.shared ? `<span class="tag">共有中</span>` : `<span class="tag gray">非共有</span>`) : ""}${x.archived ? `<span class="tag gray">アーカイブ</span>` : ""}
+      ${esc(x.title || (x.question.length > 70 ? x.question.slice(0, 70) + "…" : x.question))}</summary>
+      <div class="small muted" style="margin-top:6px">質問: ${esc(x.question)}</div><div class="pre" style="margin-top:6px">${md(x.answer)}</div>
+      <div class="row end" style="gap:6px;flex-wrap:wrap">
+        ${hasQ && tab !== "q" ? `<button class="ghost small" data-qaopen="${esc(x.qid)}">この問題を開く ›</button>` : ""}
+        ${x.mine ? `<button class="ghost small" data-qatitle="${x.id}">タイトルを付ける・変更</button>
+        <button class="ghost small" data-qaset="${x.id}" data-f="shared" data-v="${!x.shared}">${x.shared ? "共有解除" : "共有する"}</button>
+        <button class="ghost small" data-qaset="${x.id}" data-f="archived" data-v="${!x.archived}">${x.archived ? "アーカイブから戻す" : "アーカイブ（非表示）"}</button>
+        <button class="ghost small" data-qadel="${x.id}">削除</button>` : ""}</div></details>`;
+}
+function bindQaCards(box, redraw) {
+  box.querySelectorAll("[data-qaopen]").forEach((b) => (b.onclick = () => openQuestion(b.dataset.qaopen)));
+  box.querySelectorAll("[data-qaset]").forEach((b) => (b.onclick = async () => {
+    const id = +b.dataset.qaset, fld = b.dataset.f, v = b.dataset.v === "true";
+    try {
+      await call("PUT", "/api/qa", { id, [fld]: v });
+      const x = S.qa.find((y) => y.id === id); if (x) x[fld] = v;
+      toast(fld === "shared" ? (v ? "みんなに共有しました（匿名）" : "共有を解除しました") : (v ? "アーカイブしました" : "アーカイブから戻しました"));
+      redraw();
+    } catch (e) { toast("変更できません: " + e.message); }
+  }));
+  box.querySelectorAll("[data-qatitle]").forEach((b) => (b.onclick = async () => {
+    const id = +b.dataset.qatitle, x = S.qa.find((y) => y.id === id); if (!x) return;
+    const v = prompt("このカードのタイトル（空にすると質問文の先頭を表示）", x.title || ""); if (v === null) return;
+    try { await call("PUT", "/api/qa", { id, title: v }); x.title = v.trim().slice(0, 100); redraw(); } catch (e) { toast("変更できません: " + e.message); }
+  }));
+  box.querySelectorAll("[data-qadel]").forEach((b) => (b.onclick = async () => {
+    if (!confirm("この質問を削除しますか？（共有分からも消えます）")) return;
+    try { await call("DELETE", "/api/qa?id=" + b.dataset.qadel); S.qa = S.qa.filter((x) => String(x.id) !== b.dataset.qadel); redraw(); }
+    catch (e) { toast("削除できません: " + e.message); }
+  }));
+}
+function openQuestion(qid) { // 一覧から元の問題へ（1問だけの出題。回答すると保存済みのAI回答・メモが出る）
+  const q = S.byId[qid]; if (!q) return toast("その問題は見つかりません（削除・非表示の可能性）");
+  startQuiz([q], q.subject, { single: true });
+}
+function drawQaFor(box, q) { // 回答後の問題ページ：この問題の保存済みAI回答（自分＋みんなの共有分）
+  if (!box) return;
+  const xs = S.qa.filter((x) => x.qid === q.id && (x.mine || x.shared) && (!x.archived || S.qaArchQ));
+  const nArch = S.qa.filter((x) => x.qid === q.id && x.mine && x.archived).length;
+  box.innerHTML = xs.length || nArch ? `<div class="card"><div class="row"><b class="grow">この問題のAIの回答（${xs.length}）</b>
+    ${nArch ? `<label class="small muted"><input type="checkbox" id="qaarq" ${S.qaArchQ ? "checked" : ""}> アーカイブも（${nArch}）</label>` : ""}</div>${xs.map((x) => qaCardHtml(x, "q")).join("")}</div>` : "";
+  const redraw = () => drawQaFor(box, q);
+  $("#qaarq", box) && ($("#qaarq", box).onchange = (e) => { S.qaArchQ = e.target.checked; redraw(); });
+  bindQaCards(box, redraw);
+}
 
 // ---------------------------------------------------------------- slides viewer（画面下部）
 const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/";
-const SV = { layout: localStorage.getItem("mq.sp.layout") || (matchMedia("(min-width: 900px)").matches ? "side" : "bottom"), open: false, subject: "", q: null, files: [], fid: "", page: 1, cands: [], docs: new Map(), fit: matchMedia("(max-width: 600px)").matches ? "width" : "page", busy: 0, target: null, query: "", texts: new Map(), hidden: localStorage.getItem("mq.sp.hid") !== "0" };
+const SV = { layout: localStorage.getItem("mq.sp.layout") || (matchMedia("(min-width: 900px)").matches ? "side" : "bottom"), open: false, subject: "", q: null, files: [], fid: "", page: 1, cands: [], docs: new Map(), fit: matchMedia("(max-width: 600px)").matches ? "width" : "page", busy: 0, target: null, optQ: null, optEdit: false, query: "", texts: new Map(), hidden: localStorage.getItem("mq.sp.hid") !== "0" };
 const unitKey = (u) => { const m = String(u || "").match(/\d+/); return m ? +m[0] : 999; };
 function slideFiles(subject) { return S.subjects[subject]?.slides || []; }
-function slideCands(subject, q) {
+function slideCands(subject, q) { // この問題の関連ページ（代表の📌は他の科目のスライドでもよい）
+  if (!q) return [];
+  subject = q.subject;
   const files = slideFiles(subject), out = [];
-  const add = (fid, page, why) => { if (files.some((f) => f.id === fid) && !out.some((c) => c.fid === fid && c.page === page)) out.push({ fid, page, why }); };
-  if (!q || q.subject !== subject) return out;
+  const add = (fid, page, why) => { if (fileInfo(fid) && !out.some((c) => c.fid === fid && c.page === page)) out.push({ fid, page, why }); };
   const pin = S.pins[q.id]; if (pin) add(pin.file, pin.page, "📌");
   for (const [fi, p] of q.sl || []) { const f = S.subjects[subject]?.slides?.[fi]; if (f) add(f.id, p, ""); }
   if (!out.length) { const f = files.find((x) => x.lec && x.lec === q.unit); if (f) add(f.id, 1, ""); }
@@ -1284,7 +1420,10 @@ function panel() {
       </span>
       <button class="ghost" id="sp-close" title="閉じる">×</button>
     </div>
-    <div class="sp-sbar" id="sp-sbar" hidden><input id="sp-q" placeholder="検索（Enterで次へ）"><button class="ghost" id="sp-qp" title="前へ">↑</button><button class="ghost" id="sp-qn" title="次へ">↓</button><span class="small muted" id="sp-qc"></span></div>
+    <div class="sp-opts" id="sp-opts" hidden></div>
+    <div class="sp-sbar" id="sp-sbar" hidden><input id="sp-q" placeholder="検索（Enterで次へ）"><button class="ghost" id="sp-qp" title="前へ">↑</button><button class="ghost" id="sp-qn" title="次へ">↓</button>
+      <label class="small muted"><input type="checkbox" id="sp-qall"> 全科目</label><span class="small muted" id="sp-qc"></span><button class="ghost" id="sp-qx" title="検索を閉じる">×</button></div>
+    <div class="sp-qhits" id="sp-qhits" hidden></div>
     <div class="sp-view" id="sp-view" tabindex="0"><div id="sp-pages"></div><p class="muted center" id="sp-msg"></p></div>`;
   document.body.appendChild(el);
   $("#sp-close").onclick = closeSlides;
@@ -1298,9 +1437,11 @@ function panel() {
   $("#sp-fit").onclick = () => { SV.fit = SV.fit === "page" ? "width" : "page"; drawPage(); };
   $("#sp-tab").onclick = openSlideTab;
   $("#sp-pin").onclick = pinSlide;
-  $("#sp-subj").onchange = (e) => { const sj = e.target.value; openSlides(sj, SV.q && SV.q.subject === sj ? SV.q : null, false, null); };
-  $("#sp-find").onclick = () => { const b = $("#sp-sbar"); b.hidden = !b.hidden; if (!b.hidden) $("#sp-q").focus(); else { SV.query = ""; markHits(); } };
-  $("#sp-q").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); searchSlides(e.shiftKey ? -1 : 1, true); } };
+  $("#sp-subj").onchange = (e) => { const sj = e.target.value; openSlides(sj, SV.q || SV.optQ, false, slideFiles(sj)[0]?.id, 1); };
+  const findToggle = (on) => { const b = $("#sp-sbar"); b.hidden = !on; $("#sp-qhits").hidden = true; drawOptBar(); if (on) $("#sp-q").focus(); else { SV.query = ""; markHits(); } };
+  $("#sp-find").onclick = () => findToggle($("#sp-sbar").hidden);
+  $("#sp-qx").onclick = () => findToggle(false);
+  $("#sp-q").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); $("#sp-qall").checked ? searchAllUi() : searchSlides(e.shiftKey ? -1 : 1, true); } };
   $("#sp-qn").onclick = () => searchSlides(1, false); $("#sp-qp").onclick = () => searchSlides(-1, false);
   $("#sp-hid").onclick = () => { SV.hidden = !SV.hidden; localStorage.setItem("mq.sp.hid", SV.hidden ? "1" : "0"); drawPage(); };
   // 大きさの変更（ドラッグ）: 下表示なら高さ、右表示なら幅
@@ -1353,7 +1494,8 @@ function openSlides(subject, q, keepPage = false, fid = null, page = 1) {
 }
 function openSlides0(subject, q, keepPage, fid, page) {
   const el = panel();
-  if (SV.target && (!q || SV.target.q.id !== q.id)) SV.target = null;
+  if (SV.target && q && SV.target.q.id !== q.id) SV.target = null;
+  if (q) SV.optQ = q;
   const sameQ = SV.open && SV.q && q && SV.q.id === q.id;
   SV.subject = subject; SV.q = q; SV.files = slideFiles(subject); SV.cands = slideCands(subject, q);
   if (!SV.files.length) { toast("この科目の講義スライドはありません"); return; }
@@ -1363,28 +1505,35 @@ function openSlides0(subject, q, keepPage, fid, page) {
   const subs = Object.keys(S.subjects).filter((n) => (S.subjects[n].slides || []).length);
   $("#sp-subj").hidden = subs.length < 2; $("#sp-subj").innerHTML = subs.map((n) => `<option ${n === subject ? "selected" : ""}>${esc(n)}</option>`).join("");
   $("#sp-cands").innerHTML = SV.cands.length ? `<span class="small muted">関連:</span>` + SV.cands.map((c, i) => {
-    const f = SV.files.find((x) => x.id === c.fid);
-    return `<button class="chip small" data-cand="${i}" title="${esc(f.name)}">${c.why}${esc(f.lec || "")} p.${c.page}</button>`;
+    const f = fileInfo(c.fid);
+    return `<button class="chip small" data-cand="${i}" title="${esc(f.subject + " / " + f.name)}">${c.why}${esc(f.subject !== subject ? f.subject + " " : "")}${esc(f.lec || "")} p.${c.page}</button>`;
   }).join("") : "";
-  $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => (b.onclick = () => { const c = SV.cands[+b.dataset.cand]; showSlide(c.fid, c.page); }));
+  $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => (b.onclick = () => { const c = SV.cands[+b.dataset.cand]; goSlide(c.fid, c.page); }));
   if (SV.fid && SV.files.some((f) => f.id === SV.fid)) $("#sp-file").value = SV.fid;
+  drawOptBar();
   if (fid) return showSlide(fid, page);
   if (keepPage && sameQ) return drawPage();
   const c = SV.cands[0];
+  if (c && !SV.files.some((f) => f.id === c.fid)) return openSlides0(subjOfFile(c.fid), q, false, c.fid, c.page);
   return c ? showSlide(c.fid, c.page) : showSlide(SV.fid && SV.files.some((f) => f.id === SV.fid) ? SV.fid : SV.files[0].id, keepPage ? SV.page : 1);
+}
+function goSlide(fid, page) { // 表示中の科目になければ、そのファイルの科目に切り替えて開く（問題はそのまま）
+  if (SV.files.some((f) => f.id === fid)) return showSlide(fid, page);
+  const sj = subjOfFile(fid); if (sj) openSlides(sj, SV.q || SV.optQ, false, fid, page);
 }
 function syncTarget() { // 選択肢ごとの参考スライドを選んでいる間の表示
   const t = SV.target, pin = $("#sp-pin"); if (!pin) return;
+  $("#sp-cands").querySelectorAll(".tag.warn").forEach((x) => x.remove());
   if (t) { pin.hidden = false; pin.textContent = `📌 選択肢 ${t.opt} の参考にする`; $("#sp-cands").insertAdjacentHTML("afterbegin", `<span class="tag warn">選択肢 ${esc(t.opt)} の参考ページを選択中</span>`); }
   else pin.textContent = "📌 このページを関連付け";
 }
 function slidesNeutral(subject) { // 未回答の問題に移ったとき：前の問題の候補を消す（答えのネタばれ防止）
   if (!SV.open) return;
   if (SV.subject !== subject) { openSlides(subject, null); return; }
-  SV.q = null; SV.cands = []; SV.target = null;
+  SV.q = null; SV.cands = []; SV.target = null; SV.optQ = S.session?.qs?.[S.session.i] || null; SV.optEdit = false; drawOptBar();
   $("#sp-cands").innerHTML = `<span class="small muted">回答すると関連ページが出ます</span>`; $("#sp-pin").hidden = true;
 }
-function closeSlides() { SV.open = false; SV.target = null; $("#slidepanel").hidden = true; document.body.classList.remove("sp-side"); padBody(); }
+function closeSlides() { SV.open = false; SV.target = null; SV.optEdit = false; $("#slidepanel").hidden = true; document.body.classList.remove("sp-side"); padBody(); }
 async function showSlide(fid, page) {
   const same = SV.fid === fid && SV.els?.length && SV.els[0].isConnected;
   SV.fid = fid; SV.page = page; $("#sp-file").value = fid;
@@ -1400,6 +1549,8 @@ function syncPageUi() {
   const inp = $("#sp-page"); if (document.activeElement !== inp) inp.value = SV.page;
   $("#sp-total").textContent = " / " + f.pages;
   $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => { const c = SV.cands[+b.dataset.cand]; b.classList.toggle("on", c.fid === SV.fid && c.page === SV.page); });
+  const q = SV.q || SV.optQ;
+  $("#sp-opts")?.querySelectorAll("[data-osb]").forEach((b) => { const sl = q && optSlide(q, b.dataset.osb); b.classList.toggle("on", !!sl && sl.fid === SV.fid && sl.page === SV.page); });
 }
 function trackPage() { // スクロール位置から「いま見ているページ」を求める
   if (!SV.els?.length) return;
@@ -1498,6 +1649,15 @@ async function fixInvisible(page, ctx, vp, lib) {
     ctx.fillStyle = lum > 128 ? "#8a8a8a" : "#b0b0b0"; ctx.fillText(it.str, 0, 0); ctx.restore();
   }
 }
+async function searchAllUi() { // 全科目のスライド・資料から探して一覧
+  const box = $("#sp-qhits"), q = $("#sp-q").value.trim(); SV.query = q.toLowerCase();
+  $("#sp-qc").textContent = "検索中…";
+  const hs = await searchAllSlides(q);
+  $("#sp-qc").textContent = hs.length ? `${hs.length} 件` : "見つかりません";
+  box.hidden = !hs.length;
+  box.innerHTML = hs.map((h, i) => { const f = fileInfo(h.f); return `<button class="gitem" data-qh="${i}"><span class="gnum">${esc(h.subject)}</span><span class="small grow">${esc((f.lec ? f.lec + " " : "") + f.name.split("/").pop())} p.${h.p}<br><span class="muted">${esc(h.s)}</span></span></button>`; }).join("");
+  box.querySelectorAll("[data-qh]").forEach((b) => (b.onclick = () => { const h = hs[+b.dataset.qh]; box.hidden = true; goSlide(h.f, h.p); }));
+}
 // ---- スライド内の文字検索
 async function pageTexts(fid) {
   if (SV.texts.has(fid)) return SV.texts.get(fid);
@@ -1531,18 +1691,16 @@ async function openSlideTab() {
   } catch (e) { if (w) w.close(); toast("開けません: " + e.message); }
 }
 async function pinSlide() {
-  const q = SV.q; if (!q) return;
+  const q = SV.target?.q || SV.q; if (!q) return;
   if (SV.target) { // 選択肢ごとの参考スライド（他科目のスライドもOK）
     const t = SV.target;
     try {
       await call("POST", "/api/optpin", { qid: q.id, opt: t.opt, file: SV.fid, page: SV.page });
       S.optpins[q.id + "|" + t.opt] = { qid: q.id, opt: t.opt, file: SV.fid, page: SV.page, by: S.user };
-      SV.target = null; syncTarget(); toast(`選択肢 ${t.opt} の参考ページを p.${SV.page} にしました`);
-      if (S.view === "quiz" && S.session?.qs[S.session.i]?.id === q.id) renderQuestion();
+      SV.target = null; syncTarget(); drawOptBar(); toast(`選択肢 ${t.opt} の参考ページを p.${SV.page} にしました`);
     } catch (e) { toast("登録できません: " + e.message); }
     return;
   }
-  if (SV.subject !== q.subject) { toast("代表の関連ページは、この問題と同じ科目のスライドから選んでください"); return; }
   try {
     await call("POST", "/api/slidepin", { qid: q.id, file: SV.fid, page: SV.page });
     S.pins[q.id] = { qid: q.id, file: SV.fid, page: SV.page, by: S.user };
@@ -1624,12 +1782,18 @@ function renderSettings() {
         prefer: "選んだユーザーの解説を表示し、その下に他のユーザーの解説を目立たない色で並べます。", parallel: "すべてのユーザーの解説を、区切って並べます。" }[S.settings.exMode]}</p>
       <label class="field">優先するユーザー</label>
       <select id="exu"><option value="">自分 → ノートの持ち主 → 最新の順</option>${exUsers().map((u) => `<option ${u === S.settings.exUser ? "selected" : ""}>${esc(u)}</option>`).join("")}</select></div>
+    <div class="card"><b>出題する問題の種類</b>
+      <label class="small" style="display:block;margin-top:6px"><input type="checkbox" id="ruleqs" ${S.settings.ruleQs ? "checked" : ""}> 「見取り図」「検査」の表から機械的に作った問題も出す</label>
+      <p class="small muted">ふだんは出しません。見取り図・検査・まとめなどの資料からは、AIが自然な問題に整えたオリジナル問題が publish のたびに追加されます（下の「オリジナル問題の自動生成」）。</p></div>
+    ${S.online ? `<div class="card" id="qgenbox"></div><div class="card" id="probbox"></div>` : ""}
     <div class="card"><b>その他</b><div class="row" style="margin-top:8px"><button id="reset">この端末の進捗を消去</button></div></div>
     ${S.online ? `<div class="card">${advancedHtml()}</div>` : ""}
     <p class="small muted">データ更新: ${esc(S.index.built)}</p>`;
   $("#switch").onclick = () => { localStorage.removeItem(LS.pw); sessionStorage.removeItem(LS.pw); location.reload(); };
   app().querySelectorAll("[data-exm]").forEach((b) => (b.onclick = () => { S.settings.exMode = b.dataset.exm; save(LS.set, S.settings); renderSettings(); }));
   $("#npct2").onchange = (e) => { S.settings.newPct = +e.target.value; save(LS.set, S.settings); };
+  $("#ruleqs").onchange = (e) => { S.settings.ruleQs = e.target.checked; save(LS.set, S.settings); };
+  if (S.online) { renderQgen(); renderProblems(); }
   $("#exu").onchange = (e) => { S.settings.exUser = e.target.value; save(LS.set, S.settings); };
   if (S.online) { S._watch = null; renderWatch(); bindAdvanced(renderSettings); const det = app().querySelector("details.adv"); if (S._advOpen) det.open = true; det.ontoggle = () => (S._advOpen = det.open); }
   $("#chpin") && ($("#chpin").onclick = async () => {
@@ -1652,6 +1816,53 @@ function renderSettings() {
     } catch { toast("読み込めませんでした"); }
   };
   $("#reset").onclick = () => { if (confirm("この端末の進捗を消去します（同期サーバーの記録は残ります）。よろしいですか？")) { S.progress = {}; save(progKey(), {}); renderHome(); } };
+}
+
+// ---------------------------------------------------------------- オリジナル問題の自動生成（設定）
+async function renderQgen() {
+  const box = $("#qgenbox"); if (!box) return;
+  let d; try { d = await call("GET", "/api/qgen"); } catch (e) { box.innerHTML = `<b>オリジナル問題の自動生成</b><p class="small muted">読み込めません: ${esc(e.message)}</p>`; return; }
+  const own = S.contribOwner && S.contribOwner === S.user, cfg = d.cfg || {}, mats = d.materials || [];
+  const subs = [...new Set([...(S.allSubjects || S.index.subjects).map((x) => x.name), ...mats.map((m) => m.subject)])];
+  const prio = new Set(cfg.prio || []), nOf = (sj) => (cfg.n || {})[sj] ?? "";
+  const open = S._qgOpen || {};
+  box.innerHTML = `<b>オリジナル問題の自動生成</b>
+    <p class="small muted">publish のたびに、資料（見取り図・検査・まとめ・スライドなど）から分野ごとに決めた数だけ、AIがオリジナル問題を作って追加します。
+      どこから何回作ったかを記録し、同じ問題になりにくいよう、まだ使っていない部分を優先します。「優先」にした資料は選ばれやすくなります（他の資料からも満遍なく作ります）。
+      ${own ? "" : "変更できるのはノートの持ち主だけです。"}</p>
+    <div class="row" style="gap:6px;flex-wrap:wrap"><label class="small">既定（下で指定のない分野）<input id="qgdef" type="number" min="0" max="50" style="width:4.5em" value="${cfg.default || 0}" ${own ? "" : "disabled"}> 問／回</label></div>
+    ${subs.map((sj) => { const ms = mats.filter((m) => m.subject === sj);
+      return `<details class="qgsub" data-sj="${esc(sj)}" ${open[sj] ? "open" : ""}><summary><b>${esc(sj)}</b>
+        <span class="small">　1回あたり <input type="number" min="0" max="50" style="width:4em" data-qgn="${esc(sj)}" value="${nOf(sj)}" placeholder="既定" ${own ? "" : "disabled"}> 問</span>
+        <span class="small muted">　資料 ${ms.length}・生成済み ${ms.reduce((a, m) => a + m.made, 0)} 問</span></summary>
+        ${ms.length ? `<table class="small qgt"><tr><th>優先</th><th>資料（シート・ファイル）</th><th>使った部分</th><th>作った数</th></tr>${ms.map((m) =>
+          `<tr><td><input type="checkbox" data-qgp="${m.id}" ${prio.has(m.id) ? "checked" : ""} ${own ? "" : "disabled"}></td><td>${esc(m.name)}</td><td>${m.touched}/${m.chunks}</td><td>${m.made}</td></tr>`).join("")}</table>`
+          : `<p class="small muted">資料の一覧は、次の publish のあとに表示されます。</p>`}</details>`; }).join("")}
+    ${own ? `<div class="row end" style="margin-top:8px"><span class="small muted" id="qgst"></span><button class="primary" id="qgsave">保存（次の publish から反映）</button></div>` : ""}`;
+  box.querySelectorAll("details.qgsub").forEach((x) => (x.ontoggle = () => { (S._qgOpen ||= {})[x.dataset.sj] = x.open; }));
+  $("#qgsave", box) && ($("#qgsave", box).onclick = async () => {
+    const n = {}; box.querySelectorAll("[data-qgn]").forEach((i) => { if (i.value !== "") n[i.dataset.qgn] = +i.value; });
+    const pr = [...box.querySelectorAll("[data-qgp]")].filter((i) => i.checked).map((i) => i.dataset.qgp);
+    try { await call("PUT", "/api/qgen", { n, default: +$("#qgdef", box).value || 0, prio: pr }); $("#qgst", box).textContent = "保存しました"; } catch (e) { toast("保存できません: " + e.message); }
+  });
+}
+// ---------------------------------------------------------------- 読めなかった資料（Drive から取れない・壊れている）→ 取り直す
+async function renderProblems() {
+  const box = $("#probbox"); if (!box) return;
+  let d; try { d = await call("GET", "/api/slideproblems"); } catch { box.hidden = true; return; }
+  const own = S.contribOwner && S.contribOwner === S.user, items = d.items || [], rf = new Set((d.refetch || []).map((x) => x.pat));
+  box.innerHTML = `<b>読み込めなかった資料</b>
+    <p class="small muted">Drive から取れなかった・中身が壊れていた・文字が読めなかった資料です（前回の publish 時点）。「取り直す」を押すと、次の publish でそのファイルを Drive から取り直して読み直します
+      （publish するPCで <code>./publish.sh --refetch "名前の一部"</code> としても同じです）。${own ? "" : "操作できるのはノートの持ち主だけです。"}</p>
+    ${items.length ? items.map((x) => { const pat = x.file.split("/").pop();
+      return `<div class="advrow"><div class="small"><b>${esc(x.subject)}</b> ${esc(x.file)}<br><span class="muted">${esc(x.why)}</span></div>
+      ${own ? `<button class="small" data-rf="${esc(pat)}" data-on="${rf.has(pat) ? 1 : 0}">${rf.has(pat) ? "取り直し予約済み（取消）" : "取り直す"}</button>` : ""}</div>`; }).join("")
+      : `<p class="small muted">ありません。</p>`}
+    ${[...rf].filter((x) => !items.some((y) => y.file.endsWith(x))).length ? `<p class="small">取り直し予約: ${[...rf].map(esc).join("、")}</p>` : ""}
+    ${own ? `<div class="row"><input id="rfp" class="grow" placeholder="一覧にないファイルも、名前の一部で取り直しを予約できます"><button class="small" id="rfadd">予約</button></div>` : ""}`;
+  const set = async (pat, remove) => { try { await call("PUT", "/api/refetch", { pat, remove }); toast(remove ? "取り消しました" : "次の publish で取り直します"); renderProblems(); } catch (e) { toast("できません: " + e.message); } };
+  box.querySelectorAll("[data-rf]").forEach((b) => (b.onclick = () => set(b.dataset.rf, b.dataset.on === "1")));
+  $("#rfadd", box) && ($("#rfadd", box).onclick = () => { const v = $("#rfp", box).value.trim(); if (v) set(v, false); });
 }
 
 // ---------------------------------------------------------------- keys & nav

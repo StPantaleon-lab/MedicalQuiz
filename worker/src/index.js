@@ -5,6 +5,8 @@
 //  - AI補足の保存
 // 認証: サイトのパスワードから作ったトークン（X-Access）。管理用は Bearer ADMIN_TOKEN。
 
+const MAX_FILE = 120 * 1048576, CHUNK = 20 * 1048576; // データ追加の1ファイルの上限（20MBずつに分けて送る）
+const blobKeys = (id, n, f) => (f && f.parts > 1 ? [...Array(f.parts).keys()].map((k) => `contrib:${id}:${n}:${k}`) : [`contrib:${id}:${n}`]);
 const JSON_H = { "content-type": "application/json; charset=utf-8" };
 const now = () => Date.now();
 const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10); // JST
@@ -63,7 +65,7 @@ async function api(req, env, url) {
   const user = await auth(req, env);
   const p = url.pathname.slice(4); // "/api" を除く
   const M = req.method;
-  const rawUpload = M === "PUT" && /^\/contrib\/[0-9a-f]{12}\/\d+$/.test(p); // ファイル本体のアップロード（JSONではない）
+  const rawUpload = M === "PUT" && (/^\/contrib\/[0-9a-f]{12}\/\d+(?:\/\d+)?$/.test(p) || p === "/memofile"); // ファイル本体のアップロード（JSONではない）
   const body = (M === "POST" || M === "PUT") && !rawUpload ? await req.json().catch(() => ({})) : {};
 
   // ------------------------------------------------ PIN（ユーザー名の本人確認）
@@ -224,8 +226,8 @@ async function api(req, env, url) {
       if (!subject || /[\/\\\u0000-\u001f]/.test(subject)) throw fail(400, "分野（科目）名が不正です");
       if (!files.length) throw fail(400, "ファイルがありません");
       for (const f of files) {
-        if (!/\.(xlsx|xlsm|pdf|png|jpe?g)$/i.test(f.name)) throw fail(400, `${f.name}: xlsx / pdf / 画像 だけ追加できます`);
-        if (f.size > 24 * 1048576) throw fail(400, `${f.name}: 24MB までです`);
+        if (!/\.(xlsx|xlsm|csv|pdf|docx|pptx|png|jpe?g)$/i.test(f.name)) throw fail(400, `${f.name}: xlsx / csv / pdf / docx / pptx / 画像 だけ追加できます`);
+        if (f.size > MAX_FILE) throw fail(400, `${f.name}: ${MAX_FILE / 1048576}MB までです`);
       }
       const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM contribs WHERE user = ? AND at > ?").bind(user, now() - 864e5).first();
       if (recent.n >= 20) throw fail(429, "1日に追加できるのは20回までです");
@@ -234,7 +236,7 @@ async function api(req, env, url) {
         .bind(id, user, subject, subject, String(body.note || "").slice(0, 500), JSON.stringify(files), now(), now()).run();
       return json({ ok: true, id });
     }
-    const m = p.match(/^\/contrib\/([0-9a-f]{12})(?:\/(\w+))?$/);
+    const m = p.match(/^\/contrib\/([0-9a-f]{12})(?:\/(\w+))?(?:\/(\d+))?$/);
     if (!m) throw fail(404, "not found");
     const c = await row(m[1]);
     const files = JSON.parse(c.files || "[]");
@@ -242,10 +244,14 @@ async function api(req, env, url) {
       const n = Number(m[2]);
       if (c.user !== user || c.status !== "uploading") throw fail(403, "このデータには追加できません");
       if (!files[n]) throw fail(400, "ファイル番号が不正です");
+      // 大きなファイルは 20MB ずつ分けて送られてくる（KV の1値は 25MiB まで）。?parts=K の最後の分が届いたら完了
+      const k = m[3] === undefined ? 0 : Number(m[3]), parts = Math.max(1, Math.min(8, Number(url.searchParams.get("parts")) || 1));
       const buf = await req.arrayBuffer();
-      if (buf.byteLength > 24 * 1048576) throw fail(413, "24MB までです");
-      await env.KV.put(`contrib:${c.id}:${n}`, buf);
-      files[n].ok = true; files[n].size = buf.byteLength;
+      if (buf.byteLength > CHUNK) throw fail(413, "1回に送れるのは 20MB までです");
+      await env.KV.put(parts > 1 ? `contrib:${c.id}:${n}:${k}` : `contrib:${c.id}:${n}`, buf);
+      files[n].parts = parts;
+      files[n].got = (files[n].got || 0) + buf.byteLength;
+      if (k === parts - 1) { files[n].ok = true; files[n].size = files[n].got; delete files[n].got; }
       await env.DB.prepare("UPDATE contribs SET files = ? WHERE id = ?").bind(JSON.stringify(files), c.id).run();
       return json({ ok: true });
     }
@@ -260,7 +266,7 @@ async function api(req, env, url) {
       const a = body.action;
       if (a === "cancel") { // 送信途中・未反映のものを取り消す
         if (!["uploading", "pending", "failed"].includes(c.status)) throw fail(400, "反映済みのものは「取り除く」を使ってください");
-        for (let i = 0; i < files.length; i++) await env.KV.delete(`contrib:${c.id}:${i}`);
+        for (let i = 0; i < files.length; i++) for (const key of blobKeys(c.id, i, files[i])) await env.KV.delete(key);
         await env.DB.prepare("DELETE FROM contribs WHERE id = ?").bind(c.id).run();
       } else if (a === "remove") {
         await env.DB.prepare("UPDATE contribs SET status = 'removed', changed = ? WHERE id = ?").bind(now(), c.id).run();
@@ -274,6 +280,52 @@ async function api(req, env, url) {
       return json({ ok: true });
     }
     throw fail(404, "not found");
+  }
+
+  // ------------------------------------------------ 全科目のスライド・資料から文字検索
+  if (p === "/slidesearch" && M === "GET") {
+    const q = (url.searchParams.get("q") || "").trim().toLowerCase();
+    if (q.length < 2) return json({ hits: [] });
+    const words = q.split(/\s+/).filter(Boolean).slice(0, 5), hits = [];
+    for (const subj of JSON.parse((await env.KV.get("cfg:stext_list")) || "[]")) {
+      const rows = JSON.parse((await env.KV.get("stext:" + subj)) || "[]");
+      for (const r of rows) {
+        const t = r.t.toLowerCase();
+        if (!words.every((w) => t.includes(w))) continue;
+        const i = t.indexOf(words[0]);
+        hits.push({ subject: subj, f: r.f, p: r.p, s: r.t.slice(Math.max(0, i - 30), i + 60) });
+        if (hits.length >= 200) break;
+      }
+      if (hits.length >= 200) break;
+    }
+    return json({ hits });
+  }
+  // ------------------------------------------------ オリジナル問題の自動生成の設定（見るのは誰でも、変えるのはノートの持ち主だけ）
+  if (p === "/qgen" && M === "GET") {
+    return json({ cfg: JSON.parse((await env.KV.get("cfg:qgen")) || "{}"), materials: JSON.parse((await env.KV.get("cfg:materials")) || "[]") });
+  }
+  if (p === "/qgen" && M === "PUT") {
+    const owner = (await env.KV.get("cfg:owner")) || "";
+    if (!owner || user !== owner) throw fail(403, "ノートの持ち主だけが変更できます");
+    const n = {};
+    for (const [k, v] of Object.entries(body.n || {})) { const x = Math.max(0, Math.min(50, Number(v) || 0)); if (x) n[String(k).slice(0, 60)] = x; }
+    const prio = (Array.isArray(body.prio) ? body.prio : []).map((x) => String(x).slice(0, 40)).slice(0, 500);
+    await env.KV.put("cfg:qgen", JSON.stringify({ n, default: Math.max(0, Math.min(50, Number(body.default) || 0)), prio, at: now() }));
+    return json({ ok: true });
+  }
+  // ------------------------------------------------ 読めなかった資料と「取り直す」指定（ノートの持ち主だけ）
+  if (p === "/slideproblems" && M === "GET") {
+    return json({ items: JSON.parse((await env.KV.get("cfg:slide_problems")) || "[]"), refetch: JSON.parse((await env.KV.get("cfg:refetch")) || "[]") });
+  }
+  if (p === "/refetch" && M === "PUT") {
+    const owner = (await env.KV.get("cfg:owner")) || "";
+    if (!owner || user !== owner) throw fail(403, "ノートの持ち主だけが操作できます");
+    const pat = String(body.pat || "").trim().slice(0, 200);
+    let l = JSON.parse((await env.KV.get("cfg:refetch")) || "[]");
+    if (body.remove) l = l.filter((x) => x.pat !== pat);
+    else if (pat && !l.some((x) => x.pat === pat)) l.push({ pat, by: user, at: now() });
+    await env.KV.put("cfg:refetch", JSON.stringify(l.slice(-50)));
+    return json({ ok: true, refetch: l });
   }
 
   // ------------------------------------------------ 講義スライド（PDF）
@@ -298,7 +350,65 @@ async function api(req, env, url) {
     return json({ ok: true });
   }
 
-  // ------------------------------------------------ 回答後のメモ（自分だけ。引用参照つき）
+  // ------------------------------------------------ メモ（投稿形式。1問に何件でも・タイトルつき・既定で全員に共有（匿名））
+  if (p === "/memoposts" && M === "GET") {
+    await extraMigrate(env);
+    const { results } = await env.DB.prepare(
+      "SELECT id, qid, subject, title, body, refs, shared, archived, at, updated, (user = ?1) AS mine FROM memo_posts WHERE user = ?1 OR shared = 1 ORDER BY at DESC LIMIT 5000",
+    ).bind(user).all();
+    return json({ posts: results.map((x) => ({ ...x, refs: safeJson(x.refs, []), mine: !!x.mine, shared: !!x.shared, archived: !!x.archived })) });
+  }
+  if (p === "/memopost" && (M === "POST" || M === "PUT")) {
+    await extraMigrate(env);
+    const refs = (r) => (Array.isArray(r) ? r : []).slice(0, 40).map((x) => ({
+      t: ["slide", "qa", "memo", "sup", "file"].includes(x.t) ? x.t : "slide",
+      id: String(x.id ?? "").slice(0, 200), file: String(x.file || "").slice(0, 100), page: Number(x.page) || 1,
+      subject: String(x.subject || "").slice(0, 100), title: String(x.title || "").slice(0, 200), type: String(x.type || "").slice(0, 80) }));
+    if (M === "POST") {
+      const qid = String(body.qid || "").slice(0, 200);
+      if (!qid) throw fail(400, "qid がありません");
+      const text = String(body.body || "").slice(0, 30000);
+      if (!text.trim() && !(body.refs || []).length) throw fail(400, "メモが空です");
+      const r = await env.DB.prepare("INSERT INTO memo_posts (user, qid, subject, title, body, refs, shared, archived, at, updated) VALUES (?,?,?,?,?,?,?,0,?,?) RETURNING id")
+        .bind(user, qid, String(body.subject || "").slice(0, 100), String(body.title || "").trim().slice(0, 100), text, JSON.stringify(refs(body.refs)),
+          body.shared === false ? 0 : 1, now(), now()).first();
+      return json({ ok: true, id: r.id });
+    }
+    const id = Number(body.id), sets = [], vals = [];
+    if (typeof body.title === "string") { sets.push("title = ?"); vals.push(body.title.trim().slice(0, 100)); }
+    if (typeof body.body === "string") { sets.push("body = ?"); vals.push(body.body.slice(0, 30000)); }
+    if (Array.isArray(body.refs)) { sets.push("refs = ?"); vals.push(JSON.stringify(refs(body.refs))); }
+    if (typeof body.shared === "boolean") { sets.push("shared = ?"); vals.push(body.shared ? 1 : 0); }
+    if (typeof body.archived === "boolean") { sets.push("archived = ?"); vals.push(body.archived ? 1 : 0); }
+    if (!id || !sets.length) throw fail(400, "変更がありません");
+    const r = await env.DB.prepare(`UPDATE memo_posts SET ${sets.join(", ")}, updated = ? WHERE id = ? AND user = ?`).bind(...vals, now(), id, user).run();
+    if (!r.meta.changes) throw fail(403, "自分のメモだけ変更できます");
+    return json({ ok: true });
+  }
+  if (p === "/memopost" && M === "DELETE") {
+    await extraMigrate(env);
+    const r = await env.DB.prepare("DELETE FROM memo_posts WHERE id = ? AND user = ?").bind(Number(url.searchParams.get("id")), user).run();
+    if (!r.meta.changes) throw fail(403, "自分のメモだけ削除できます");
+    return json({ ok: true });
+  }
+  // メモに付けるファイル（画像・PDF・Word など。1つ 20MB まで）
+  if (p === "/memofile" && M === "PUT") {
+    const buf = await req.arrayBuffer();
+    if (buf.byteLength > CHUNK) throw fail(413, "20MB までです");
+    const id = [...crypto.getRandomValues(new Uint8Array(10))].map((x) => x.toString(16).padStart(2, "0")).join("");
+    const name = decodeURIComponent(req.headers.get("x-name") || "file").slice(0, 120), type = (req.headers.get("content-type") || "application/octet-stream").slice(0, 80);
+    await env.KV.put("mfile:" + id, buf, { metadata: { name, type, user } });
+    return json({ ok: true, id, name, type });
+  }
+  if (p.startsWith("/memofile/") && M === "GET") {
+    const id = p.slice(10);
+    if (!/^[0-9a-f]{20}$/.test(id)) throw fail(400, "不正な ID");
+    const r = await env.KV.getWithMetadata("mfile:" + id, { type: "stream" });
+    if (!r.value) throw fail(404, "ファイルがありません");
+    return new Response(r.value, { headers: { "content-type": r.metadata?.type || "application/octet-stream", "cache-control": "private, max-age=2592000, immutable" } });
+  }
+
+  // ------------------------------------------------ 回答後のメモ（旧形式。memo_posts に移行済み）
   if (p === "/memos" && M === "GET") {
     await extraMigrate(env);
     const { results } = await env.DB.prepare("SELECT qid, subject, body, refs, at FROM memos WHERE user = ? ORDER BY at DESC LIMIT 3000").bind(user).all();
@@ -395,6 +505,12 @@ async function extraMigrate(env) { // 古いDBにも memos / opt_pins を作る�
   if (extraReady) return;
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS memos (user TEXT NOT NULL, qid TEXT NOT NULL, subject TEXT, body TEXT, refs TEXT, at INTEGER, PRIMARY KEY (user, qid))").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS opt_pins (qid TEXT NOT NULL, opt TEXT NOT NULL, file TEXT NOT NULL, page INTEGER NOT NULL, by TEXT, at INTEGER, PRIMARY KEY (qid, opt))").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS memo_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, qid TEXT NOT NULL, subject TEXT, title TEXT, body TEXT, refs TEXT, shared INTEGER NOT NULL DEFAULT 1, archived INTEGER NOT NULL DEFAULT 0, at INTEGER, updated INTEGER)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS memo_posts_q ON memo_posts (qid)").run();
+  if (!(await env.KV.get("cfg:memo_migrated"))) { // 旧メモ（1問1件・自分だけ）を投稿形式へ。自分だけのまま移す
+    await env.DB.prepare("INSERT INTO memo_posts (user, qid, subject, title, body, refs, shared, archived, at, updated) SELECT user, qid, subject, '', body, refs, 0, 0, at, at FROM memos").run();
+    await env.KV.put("cfg:memo_migrated", "1");
+  }
   extraReady = true;
 }
 async function qaMigrate(env) { // 既存のDBに共有・アーカイブの列を足す（初回だけ。既にあればエラーを無視）
@@ -568,9 +684,9 @@ async function admin(req, env, url) {
     return json({ items: results.map((r) => ({ ...r, files: JSON.parse(r.files || "[]") })) });
   }
   if (p.startsWith("/contrib/") && M === "GET") {
-    const m = p.match(/^\/contrib\/([0-9a-f]{12})\/(\d+)$/);
+    const m = p.match(/^\/contrib\/([0-9a-f]{12})\/(\d+)(?:\/(\d+))?$/);
     if (!m) throw fail(400, "不正な ID");
-    const b = await env.KV.get(`contrib:${m[1]}:${m[2]}`, { type: "stream" });
+    const b = await env.KV.get(m[3] === undefined ? `contrib:${m[1]}:${m[2]}` : `contrib:${m[1]}:${m[2]}:${m[3]}`, { type: "stream" });
     if (!b) throw fail(404, "ファイルがありません");
     return new Response(b, { headers: { "content-type": "application/octet-stream" } });
   }
@@ -578,6 +694,14 @@ async function admin(req, env, url) {
     await contribMigrate(env);
     const { items = [] } = await req.json();
     for (const it of items) {
+      if (Array.isArray(it.purge) && it.purge.length) { // 取り込み済みの「問題」PDFは、サイト側の保存から消す（publish したPCには残る）
+        const r = await env.DB.prepare("SELECT files FROM contribs WHERE id = ?").bind(String(it.id)).first();
+        if (r) {
+          const fs = JSON.parse(r.files || "[]");
+          for (const n of it.purge) if (fs[n] && !fs[n].purged) { for (const key of blobKeys(it.id, n, fs[n])) await env.KV.delete(key); fs[n].purged = true; }
+          await env.DB.prepare("UPDATE contribs SET files = ? WHERE id = ?").bind(JSON.stringify(fs), String(it.id)).run();
+        }
+      }
       if (it.touch) { await env.DB.prepare("UPDATE contribs SET built = ? WHERE id = ?").bind(now(), String(it.id)).run(); continue; }
       await env.DB.prepare(`UPDATE contribs SET status = CASE WHEN status IN ('pending', 'failed', 'active') THEN ?2 ELSE status END,
         n_q = ?3, n_new = ?4, n_merged = ?5, msg = ?6, built = ?7 WHERE id = ?1`)
@@ -588,6 +712,20 @@ async function admin(req, env, url) {
   }
   if (p === "/watch" && M === "GET") {
     return json(JSON.parse((await env.KV.get("cfg:watch")) || "{}"));
+  }
+  if (p.startsWith("/cfg/")) { // publish からの汎用データ（stext/〔科目〕＝スライド検索用の文字、slide_problems、refetch、materials、qgen など）
+    const name = decodeURIComponent(p.slice(5));
+    if (!/^[\w\-\/\u3000-\u9fff\uff00-\uffef]{1,120}$/.test(name)) throw fail(400, "不正な名前");
+    const key = name.startsWith("stext/") ? "stext:" + name.slice(6) : "cfg:" + name;
+    if (M === "GET") return json({ value: JSON.parse((await env.KV.get(key)) || "null") });
+    if (M === "PUT") {
+      await env.KV.put(key, await req.text());
+      if (name.startsWith("stext/")) {
+        const l = new Set(JSON.parse((await env.KV.get("cfg:stext_list")) || "[]")); l.add(name.slice(6));
+        await env.KV.put("cfg:stext_list", JSON.stringify([...l]));
+      }
+      return json({ ok: true });
+    }
   }
   if (p === "/watch/report" && M === "POST") {
     const b = await req.json();

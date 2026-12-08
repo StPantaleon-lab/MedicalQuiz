@@ -24,6 +24,8 @@ class Batch:
     at: int
     files: list
     paths: list = field(default_factory=list)
+    paths_all: list = field(default_factory=list)   # 取得した全ファイル（index はサイトのファイル番号と同じ。取れなかった所は None）
+    purge: list = field(default_factory=list)
     report: list = field(default_factory=list)
     n_q: int = 0
     n_new: int = 0
@@ -56,14 +58,19 @@ def fetch(remote, root: Path) -> list[Batch]:
         for n, f in enumerate(b.files):
             p = d / f"{n}_{safe_name(f.get('name', 'file'))}"
             if not p.exists() or p.stat().st_size != f.get("size", -1):
+                if f.get("purged"):
+                    b.report.append(f"{f.get('name')}: サイト側の元ファイルは取り込み後に削除済みで、このPCにもありません（以前 publish したPCの contrib/ を使ってください）")
+                    b.ok = False
+                    continue
                 try:
-                    p.write_bytes(remote.contrib_file(b.id, n))
+                    p.write_bytes(remote.contrib_file(b.id, n, int(f.get("parts") or 1)))
                     print(f"  追加データを取得: {b.user}「{f.get('name')}」→ {b.subject}")
                 except Exception as e:  # noqa: BLE001
                     b.report.append(f"{f.get('name')}: 取得できませんでした（{e}）")
                     b.ok = False
                     continue
             b.paths.append(p)
+        b.paths_all = [d / f"{n}_{safe_name(f.get('name', 'file'))}" for n, f in enumerate(b.files)]
     return out
 
 
@@ -113,7 +120,7 @@ def route_slides(batches: list, slides_root: Path, find_folder) -> int:
                 continue
             folder = find_folder(slides_root, b.subject) or (slides_root / b.subject)
             folder.mkdir(parents=True, exist_ok=True)
-            dst = folder / pth.name
+            dst = folder / re.sub(r"^\d+_", "", pth.name)
             if not dst.exists():
                 shutil.copy2(pth, dst)
             b.report.append(f"{pth.name}: 講義スライドとして slides/{folder.name}/ に登録しました")
@@ -121,6 +128,45 @@ def route_slides(batches: list, slides_root: Path, find_folder) -> int:
             b.slides_n = getattr(b, "slides_n", 0) + 1
         b.paths = keep
     return moved
+
+
+REF_EXT = {".pdf", ".docx", ".xlsx", ".xlsm", ".csv", ".pptx"}
+
+
+def _is_question_book(p: Path) -> bool:
+    try:
+        import openpyxl
+        from notebook import SHEETS
+        names = [n for k in ("past", "original") for n in SHEETS[k][0]]
+        return any(any(n in ws for n in names) for ws in openpyxl.load_workbook(p, read_only=True).sheetnames)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def reference_paths(batches: list) -> list[tuple[str, Path]]:
+    """サイトから追加されたファイルのうち、参考資料として表示するもの（問題として読むPDFは除く）。"""
+    out = []
+    for b in batches:
+        if getattr(b, "qs", None) is not None:
+            continue
+        for pth in b.paths:
+            if pth.suffix.lower() not in REF_EXT:
+                continue
+            if pth.suffix.lower() in (".xlsx", ".xlsm") and _is_question_book(pth):
+                continue      # 問題の入った学習ノートは問題として取り込むので、参考資料にはしない（答えがそのまま見えてしまう）
+            if pth.suffix.lower() == ".pdf":
+                try:
+                    import ocr
+                    from pdfq import _fitz, classify
+                    doc = _fitz().open(ocr.ensure_text(pth))   # スキャンの問題PDFも OCR 後の文字で判定
+                    doc._scanned = True
+                    if classify(doc) in ("questions", "figures", "answers"):
+                        continue
+                except Exception:  # noqa: BLE001
+                    continue
+            name = re.sub(r"^\d+_", "", pth.name)
+            out.append((f"追加データ（{b.user}）/{name}", pth))
+    return out
 
 
 def load_batch(b: Batch, cache_dir: Path):
@@ -139,14 +185,20 @@ def load_batch(b: Batch, cache_dir: Path):
         try:
             res = parse_pdf_set(pdfs, b.subject)
             pdf_qs = res.questions
+            if pdf_qs:   # 問題として読めたPDF（問題冊子・別冊・正答表）は、文字にしたのでサイト側の元ファイルは不要
+                b.purge = [i for i, pp in enumerate(b.paths_all or b.paths) if pp in set(res.used)]
             b.report += res.report
         except ImportError:
             b.report.append("PDF を読むには PyMuPDF が必要です（.venv/bin/pip install pymupdf）")
         except Exception as e:  # noqa: BLE001
             b.report.append(f"PDF を読めませんでした（{e}）")
     others = [p for p in b.paths if p not in xl and p not in pdfs]
-    if others:
-        b.report.append(f"画像だけのファイル {len(others)} 件は、今は問題に結び付けられません（xlsx に貼るか PDF にしてください）")
+    imgs = [p for p in others if p.suffix.lower() in (".png", ".jpg", ".jpeg")]
+    docs = [p for p in others if p not in imgs]
+    if imgs:
+        b.report.append(f"画像だけのファイル {len(imgs)} 件は、今は問題に結び付けられません（xlsx に貼るか PDF にしてください）")
+    if docs:
+        b.report.append(f"{len(docs)} 件を参考資料として登録しました（スライド欄・メモの参照から開けます）")
     return nbs, pdf_qs
 
 

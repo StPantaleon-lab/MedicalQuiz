@@ -242,3 +242,18 @@ details.optsl summary { cursor: pointer; }
 .osl-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 tr.urow { cursor: pointer; }
 tr.urow:hover td { background: rgba(127,127,127,.12); }
+
+/* スライド欄：選択肢ごとの参考スライド・全科目検索 */
+.sp-opts { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 0 10px 6px; flex: none; }
+.sp-opts .osb { max-width: 13em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-opts .osb.none { opacity: .45; }
+.sp-opts .osb.pick { outline: 2px solid #e8a200; }
+.sp-qhits { max-height: 40vh; overflow: auto; padding: 0 10px 6px; flex: none; }
+/* メモ（投稿） */
+.memo-post .md h1, .memo-post .md h2, .memo-post .md h3 { font-size: 1em; margin: .4em 0 .2em; }
+.medit input, .medit textarea { width: 100%; margin: 4px 0; }
+
+.qgsub { margin: 6px 0; } .qgsub summary { cursor: pointer; }
+table.qgt { width: 100%; margin-top: 4px; } table.qgt td, table.qgt th { padding: 2px 4px; text-align: left; vertical-align: top; }
+.sp-sbar[hidden], .sp-opts[hidden], .sp-qhits[hidden] { display: none !important; }
+@media (max-width: 600px) { .sp-opts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .sp-opts > * { flex: none; } }

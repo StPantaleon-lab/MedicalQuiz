@@ -29,6 +29,7 @@ import sheetwatch as SW  # noqa: E402
 from merge import Merger  # noqa: E402
 from media import Media  # noqa: E402
 from memos import Memos, snapshot  # noqa: E402
+import qgen as QG  # noqa: E402
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC  # noqa: E402
@@ -182,6 +183,22 @@ def main():
     subjects = sorted(set(notes) | {b.subject for b in live})
     if not subjects:
         sys.exit(f"{args.notes} に xlsx がなく、サイトから追加されたデータもありません。")
+    # 講義スライド・参考資料を全科目ぶん先に読む（選択肢ごとの参考スライドは科目をまたいで探すため）
+    slide_pre = {}
+    for subject in subjects:
+        sfolder = find_slide_folder(slides_root, subject)
+        if sfolder and sfolder.name != subject:
+            print(f"  講義スライド: slides/{subject}/ がないので slides/{sfolder.name}/ を使います（.env の SLIDES_GDRIVE の科目名を「{subject}」にすると確実です）")
+        sfolder = sfolder or (slides_root / subject)
+        refs = CB.reference_paths([b for b in live if b.subject == subject])
+        slide_pre[subject] = (sfolder, SL.load_folder(sfolder, cache_dir / "slides_pdf", extra=refs))
+    # オリジナル問題の自動生成（設定はサイトの設定画面の奥。分野ごとの数・優先する資料）
+    qcfg = {} if args.no_remote else (remote.get_cfg_json("qgen", {}) or {})
+    if os.environ.get("QGEN_N"):          # .env で全分野の既定数を決めることもできる
+        qcfg.setdefault("default", int(os.environ["QGEN_N"]))
+    qg = QG.QGen(ai, extra_dir / "generated", qcfg)
+    materials_all = []
+    gidx = SL.GlobalIndex({s: [f for f in v[1] if f.size <= SL.KV_MAX] for s, v in slide_pre.items()})
     if live:
         print(f"サイトから追加されたデータ {len(live)} 件（取り除き済み {sum(1 for b in batches if b.status == 'removed')} 件）")
 
@@ -256,6 +273,14 @@ def main():
                 if col_map:
                     nb = load_notebook(path, col_map)
             qs = nb.questions
+            # 資料からオリジナル問題を作る（ためた分も毎回出題に加える）
+            mats = QG.sheet_materials(subject, path, "ノート") + QG.file_materials(subject, slide_pre[subject][1])
+            materials_all += qg.material_list(mats)
+            try:
+                qg.run(subject, mats, [q for q in qs if q.kind in ("disease", "exam")])
+            except Exception as e:  # noqa: BLE001
+                report_lines.append(f"[{subject}] オリジナル問題の自動生成に失敗: {e}")
+            qs = qs + qg.load(subject)
             if lecture_n > 0:
                 for lec in nb.lectures:
                     qs.extend(ai.gen_lecture(subject, lec, lecture_n))
@@ -266,6 +291,16 @@ def main():
             units.update(nb.units)
             lectures += nb.lectures
             ctx_parts.append(f"# 科目「{subject}」の学習ノート\n{notebook_text(path)}")
+        if not path:
+            mats = QG.file_materials(subject, slide_pre[subject][1])
+            materials_all += qg.material_list(mats)
+            try:
+                qg.run(subject, mats, [])
+            except Exception as e:  # noqa: BLE001
+                report_lines.append(f"[{subject}] オリジナル問題の自動生成に失敗: {e}")
+            gq, _ = refine(qg.load(subject), subject, "（AI生成）")
+            for q in gq:
+                mg.add(q, owner, "gen", 0)
         n_add = n_mer = 0
         for bt in [b for b in live if b.subject == subject]:
             nbs, pqs = CB.load_batch(bt, cache_dir)
@@ -312,17 +347,14 @@ def main():
         ctx_note = "\n\n".join(ctx_parts)
 
         # AI質問用の文脈（ノート全文＋講義資料）を Worker に置く
-        sfolder = find_slide_folder(slides_root, subject)
-        if sfolder and sfolder.name != subject:
-            print(f"  講義スライド: slides/{subject}/ がないので slides/{sfolder.name}/ を使います（.env の SLIDES_GDRIVE の科目名を「{subject}」にすると確実です）")
-        sfolder = sfolder or (slides_root / subject)
-        sfiles = SL.load_folder(sfolder, cache_dir / "slides_pdf")
+        sfolder, sfiles = slide_pre[subject]
         SL.assign_lectures(sfolder, sfiles, nb_lectures, nb_units)
         ctx_slides = SL.context_text(sfiles)
         slide_meta, slide_match = [], {}
         if sfiles:
             viewable = [f for f in sfiles if f.pdf]
-            tf = SL.index_pages(viewable)
+            slides_only = [f for f in viewable if not (f.rel.startswith("追加データ") or f.path.suffix.lower() in SL.DOCS)]
+            tf = SL.index_pages(slides_only)
             # 表示用 PDF を Worker に置く（内容が同じものは送らない）
             uploaded = set()
             if remote.enabled and not args.no_remote and viewable:
@@ -339,9 +371,14 @@ def main():
                 except Exception as e:  # noqa: BLE001
                     report_lines.append(f"[{subject}] スライドを Worker に送れませんでした: {e}")
             shown = [f for f in viewable if f.id in uploaded or args.no_remote]
-            slide_meta = [{"id": f.id, "name": f.rel, "lec": f.lec, "pages": len(f.pages)} for f in shown]
+            slide_meta = [{"id": f.id, "name": f.rel, "lec": f.lec, "pages": len(f.pages),
+                           **({"ref": 1} if f.rel.startswith("追加データ") or f.path.suffix.lower() in SL.DOCS else {})} for f in shown]
+            _ids = {id(g) for g in slides_only}
+            sl_shown = [f for f in shown if id(f) in _ids]   # 代表の関連ページは講義スライドから（参考資料は選択肢ごと・メモで使う）
             for q in kept:
-                m = SL.match_question(q.public(), shown, tf)
+                m = SL.match_question(q.public(), sl_shown, tf)
+                if m:   # 番号は表示ファイル一覧（shown）の中の位置にそろえる
+                    m = [[next(i for i, g in enumerate(shown) if g is sl_shown[fi]), p_, s_] for fi, p_, s_ in m]
                 if m:
                     slide_match[q.id] = m
             for f in sfiles:
@@ -381,14 +418,26 @@ def main():
             units[q.unit] += 1
         unit_list = [{"id": u, "title": nb_units.get(u, ""), "count": units[u]} for u in sorted(units, key=unit_sort_key)]
         pub = []
+        n_os = 0
         for q in kept:
             d = q.public()
             if q.id in slide_match:
                 d["sl"] = slide_match[q.id]
+            # 選択肢ごとの参考スライド（全科目から一番近いページ。サイトで変更可）
+            os_ = {}
+            for oid, txt in SL.option_texts(d).items():
+                hit = gidx.search(txt, subject)
+                if hit:
+                    os_[oid] = hit[0][:2]
+            if os_:
+                d["os"] = os_
+                n_os += 1
             bt_ = [x for x in getattr(q, "_bt", []) if x != "notes"]
             if bt_:
                 d["bt"] = bt_ + (["notes"] if "notes" in getattr(q, "_bt", []) else [])
             pub.append(d)
+        if n_os:
+            print(f"  選択肢ごとの参考スライドを自動で割り当て: {n_os} 問")
         bundle = {"subject": subject, "units": unit_list, "questions": pub, "slides": slide_meta}
         fname = f"s_{sha(subject, n=12)}.json"
         (out / fname).write_text(json.dumps(seal(key, bundle)), "utf-8")
@@ -404,6 +453,28 @@ def main():
     for p in out.glob("s_*.json"):
         if p.name not in files_written:
             p.unlink()
+    report_lines += qg.report
+    for line in qg.report:
+        print(line)
+    if remote.enabled and not args.no_remote:
+        try:
+            remote.put_cfg_json("materials", materials_all)
+            remote.put_cfg_json("qgen_built", int(time.time() * 1000))
+        except Exception as e:  # noqa: BLE001
+            print(f"※ 資料の一覧を送れませんでした: {e}")
+    # スライド内の文字検索（サイトで全科目を検索）用の文字と、読めなかった資料の一覧を Worker に置く
+    if remote.enabled and not args.no_remote:
+        try:
+            for subj, rows in gidx.texts_by_subject().items():
+                remote.put_cfg_json(f"stext/{subj}", rows)
+            remote.put_cfg_json("slide_problems", [{"subject": s, "file": f, "why": why}
+                                                   for s, (fo, _) in slide_pre.items() for f, why in SL.PROBLEMS_BY.get(str(fo), [])])
+        except Exception as e:  # noqa: BLE001
+            print(f"※ スライドの検索用データを送れませんでした: {e}")
+    if SL.PROBLEMS:
+        print(f"※ 読めなかった資料 {len(SL.PROBLEMS)} 件（サイトの設定画面から「取り直す」を指定できます）:")
+        for f, why in SL.PROBLEMS[:20]:
+            print(f"   - {f}: {why}")
     meta = {"v": 1, "kdf": "PBKDF2-SHA256", "iter": ITER, "salt": b64(salt),
             "check": seal(key, {"ok": True}), "index": seal(key, index), "build": sha(str(time.time()), n=8)}
     (out / "meta.json").write_text(json.dumps(meta), "utf-8")
@@ -417,7 +488,9 @@ def main():
             print(f"※ 問題の画像を Worker に送れませんでした: {e}")
         try:
             remote.contrib_report([{"id": b.id, "ok": (b.ok and b.n_q > 0) or getattr(b, "slides_n", 0) > 0, "n_q": b.n_q, "n_new": b.n_new, "n_merged": b.n_merged,
-                                    "msg": " / ".join(b.report)} for b in live if not getattr(b, "watch", False)]
+                                    "msg": " / ".join(b.report),
+                                    "purge": [] if os.environ.get("KEEP_CONTRIB_PDF") == "1" or not b.ok or b.n_q <= 0 else b.purge}
+                                   for b in live if not getattr(b, "watch", False)]
                                   + [{"id": b.id, "touch": True} for b in batches if b.status == "removed"])
         except Exception as e:  # noqa: BLE001
             print(f"※ 追加データの取り込み結果を Worker に書き戻せませんでした: {e}")

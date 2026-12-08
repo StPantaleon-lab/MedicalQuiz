@@ -41,7 +41,7 @@ def has_text(pdf: Path, probe: int = 6) -> bool:
     return n == 0 or sum(len(doc[i].get_text().strip()) for i in range(n)) >= 20 * n
 
 
-def ocr_pdf(src: Path, dpi: int = 200, langs: str = "jpn+eng") -> Path | None:
+def ocr_pdf(src: Path, dpi: int = 300, langs: str = "jpn") -> Path | None:
     global _warned
     if not available():
         if not _warned:
@@ -50,7 +50,7 @@ def ocr_pdf(src: Path, dpi: int = 200, langs: str = "jpn+eng") -> Path | None:
             _warned = True
         return None
     h = hashlib.sha1(src.read_bytes()).hexdigest()[:20]
-    out = CACHE / f"ocr_{h}.pdf"
+    out = CACHE / f"ocr2_{h}.pdf"
     if out.exists():
         return out
     fitz = _fitz()
@@ -63,7 +63,7 @@ def ocr_pdf(src: Path, dpi: int = 200, langs: str = "jpn+eng") -> Path | None:
             png = Path(td) / f"p{i}.png"
             pg.get_pixmap(dpi=dpi).save(png)
             base = Path(td) / f"p{i}"
-            r = subprocess.run(["tesseract", str(png), str(base), "-l", langs, "--psm", "3", "pdf"], capture_output=True, text=True)
+            r = subprocess.run(["tesseract", str(png), str(base), "-l", langs, "--psm", "4", "-c", "preserve_interword_spaces=1", "pdf"], capture_output=True, text=True)
             one = base.with_suffix(".pdf")
             if r.returncode == 0 and one.exists():
                 res.insert_pdf(fitz.open(one))

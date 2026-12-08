@@ -22,6 +22,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 VIEWABLE = {".pdf", ".pptx", ".ppt", ".odp"}
+DOCS = {".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xlsm", ".xls", ".ods", ".csv"}   # 参考資料（PDFにして表示）
+PROBLEMS: list[tuple[str, str]] = []
+PROBLEMS_BY: dict = {}   # フォルダ → [(ファイル, 理由)]
+
+
+def _prob(folder, rel, why):
+    PROBLEMS.append((rel, why))
+    PROBLEMS_BY.setdefault(str(folder), []).append((rel, why))   # (ファイル, 理由) 読めなかった資料。サイトの設定画面に出して「取り直す」を押せるようにする
 TEXT_ONLY = {".txt", ".md"}
 KV_MAX = 24 * 1024 * 1024  # Workers KV の1値の上限（25MiB）より少し小さく
 
@@ -90,21 +98,81 @@ def _to_pdf(p: Path, cache: Path) -> Path | None:
     return None
 
 
-def load_folder(folder: Path, cache: Path) -> list[SlideFile]:
+def _doc_text_pages(p: Path) -> list[str]:
+    """LibreOffice がないときの文字の取り出し（docx: 約1500字ごと、xlsx/csv: シートごと）。"""
+    ext = p.suffix.lower()
+    try:
+        if ext == ".docx":
+            import docx  # type: ignore
+            text = "\n".join(x.text for x in docx.Document(p).paragraphs)
+            return [text[i:i + 1500] for i in range(0, max(len(text), 1), 1500)]
+        if ext in (".xlsx", ".xlsm"):
+            import openpyxl
+            wb = openpyxl.load_workbook(p, read_only=True, data_only=True)
+            out = []
+            for ws in wb.worksheets:
+                rows = ["\t".join("" if v is None else str(v) for v in r) for r in ws.iter_rows(values_only=True)]
+                out.append(f"［{ws.title}］\n" + "\n".join(r for r in rows if r.strip()))
+            return out
+        if ext == ".csv":
+            return [p.read_text("utf-8", errors="ignore")]
+    except Exception:  # noqa: BLE001
+        pass
+    return []
+
+
+def _text_pdf(pages: list[str], cache: Path, h: str) -> Path | None:
+    """文字だけの PDF を作る（表示・検索・文字選択用）。"""
+    try:
+        try:
+            import pymupdf as fitz  # type: ignore
+        except ImportError:
+            import fitz  # type: ignore
+    except ImportError:
+        return None
+    out = cache / f"txt_{h}.pdf"
+    if out.exists():
+        return out
+    cache.mkdir(parents=True, exist_ok=True)
+    doc = fitz.open()
+    for text in pages or [""]:
+        lines, chunk = text.splitlines() or [""], []
+        for ln in lines + [None]:
+            if ln is not None and sum(len(x) // 56 + 1 for x in chunk) + len(ln) // 56 + 1 <= 66:
+                chunk.append(ln)
+                continue
+            pg = doc.new_page(width=595, height=842)
+            pg.insert_textbox(fitz.Rect(30, 30, 565, 812), "\n".join(chunk), fontname="japan", fontsize=8.5)
+            chunk = [] if ln is None else [ln]
+    doc.save(out)
+    return out
+
+
+def load_folder(folder: Path, cache: Path, extra=()) -> list[SlideFile]:
+    """extra: [(表示名, パス)] フォルダの外の資料（サイトから追加されたデータなど）も一緒に読む。"""
     files = []
-    if not folder.is_dir():
+    if not folder.is_dir() and not extra:
         return files
     warned_soffice = False
     # リンク（ショートカット）は辿らない・深さ8まで・同じ中身のファイルは1回だけ
     import os
     paths = []
-    for dp, dns, fns in os.walk(folder, followlinks=False):
+    for dp, dns, fns in (os.walk(folder, followlinks=False) if folder.is_dir() else ()):
         if len(Path(dp).relative_to(folder).parts) >= 8:
             dns[:] = []
         dns[:] = sorted(d for d in dns if not d.startswith("."))
         paths += [Path(dp) / f for f in fns]
+    try:   # Drive から取れなかったファイル（gdrive_fetch.py の記録）
+        import json as _j0
+        for k, v in (_j0.loads((folder / ".drive_status.json").read_text("utf-8")).get("failed") or {}).items():
+            _prob(folder, k, "Drive から取得できませんでした: " + str(v.get("err", ""))[:150])
+    except (OSError, ValueError):
+        pass
     seen_hash = set()
-    for p in sorted(paths):
+    rels = {p: str(p.relative_to(folder)) for p in paths}
+    for label, ep in extra:
+        rels[Path(ep)] = label
+    for p in sorted(paths) + [Path(ep) for _, ep in extra]:
         if p.is_symlink() or not p.is_file() or p.name.startswith((".", "~$")) or p.name == "対応.txt":
             continue
         try:
@@ -115,7 +183,7 @@ def load_folder(folder: Path, cache: Path) -> list[SlideFile]:
             continue
         seen_hash.add(h)
         ext = p.suffix.lower()
-        rel = str(p.relative_to(folder))
+        rel = rels[p]
         # 同じ中身なら前回抜き出した文字を使う（pdftotext・変換を省く）
         tc = cache / f"text_{h[:20]}.json"
         if tc.exists():
@@ -144,13 +212,24 @@ def load_folder(folder: Path, cache: Path) -> list[SlideFile]:
                               "今回は文字だけ AI 質問に使います")
                         warned_soffice = True
                     f = SlideFile(rel, p, _pptx_pages(p) if ext == ".pptx" else [])
+            elif ext in DOCS:   # Word・Excel などの参考資料
+                pdf = _to_pdf(p, cache)
+                if not pdf:
+                    pdf = _text_pdf(_doc_text_pages(p), cache, h[:16])
+                if not pdf:
+                    _prob(folder, rel, "PDF にできませんでした（LibreOffice がない／ファイルが壊れている）")
+                    continue
+                f = SlideFile(rel, p, _pdf_pages(pdf), pdf=pdf)
             elif ext in TEXT_ONLY:
                 f = SlideFile(rel, p, [p.read_text("utf-8", errors="ignore")])
             else:
                 continue
         except Exception as e:  # noqa: BLE001
             print(f"  ※ {rel}: 読み取り失敗 {e}")
+            _prob(folder, rel, f"読み取り失敗: {str(e)[:150]}")
             continue
+        if f.pdf and not any(x.strip() for x in f.pages) and ext in VIEWABLE | DOCS:
+            _prob(folder, rel, "文字が読み取れません（画像だけ。OCR できない環境の可能性）")
         f.pages = [re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+", " ", t)).strip() for t in f.pages]
         if f.pdf:
             b = f.pdf.read_bytes()
@@ -302,4 +381,58 @@ def match_question(q: dict, files: list[SlideFile], tf: Tfidf, k: int = 3) -> li
         best = next(((s, fi, p) for s, _, fi, p in scored if files[fi].lec == unit), None)
         if best:
             out.append([best[1], best[2] if best[0] >= 0.03 else 1, round(best[0], 3)])
+    return out
+
+
+# ------------------------------------------------------------------ 科目をまたいだ検索（選択肢ごとの参考スライド）
+class GlobalIndex:
+    """全科目の表示できるページを1つにまとめた索引（転置索引で速く引く）。"""
+
+    def __init__(self, by_subject: dict):
+        self.docs = []          # (subject, file_id, page, text)
+        for subj, files in by_subject.items():
+            for f in files:
+                if f.pdf and f.id:
+                    for i, txt in enumerate(f.pages):
+                        if txt.strip():
+                            self.docs.append((subj, f.id, i + 1, txt))
+        self.tf = Tfidf([_grams(d[3]) for d in self.docs])
+        self.post: dict = {}
+        for di, d in enumerate(self.docs):
+            for g, w in self.tf.vec(_grams(d[3])).items():
+                self.post.setdefault(g, []).append((di, w))
+
+    def search(self, text: str, subject: str = "", k: int = 1, need: float = 0.12):
+        qv = self.tf.vec(_grams(text))
+        if not qv:
+            return []
+        acc: dict = {}
+        for g, w in qv.items():
+            for di, dw in self.post.get(g, ()):
+                acc[di] = acc.get(di, 0.0) + w * dw
+        out = []
+        for di, sc in sorted(acc.items(), key=lambda x: -x[1] * (1.2 if self.docs[x[0]][0] == subject else 1)):
+            if sc < need:
+                break
+            out.append([self.docs[di][1], self.docs[di][2], round(sc, 3)])
+            if len(out) >= k:
+                break
+        return out
+
+    def texts_by_subject(self) -> dict:
+        out: dict = {}
+        for subj, fid, page, txt in self.docs:
+            out.setdefault(subj, []).append({"f": fid, "p": page, "t": re.sub(r"\s+", " ", txt)[:4000]})
+        return out
+
+
+def option_texts(q: dict) -> dict:
+    """選択肢ごとの検索文（選択肢の文＋その選択肢の解説）。"""
+    out = {}
+    for o in q.get("options", []):
+        t = " ".join([o.get("text", ""), o.get("expl", "") or ""]).strip()
+        if q.get("flags") and "○×" in q["flags"]:
+            t = q.get("stem", "")[:300] + " " + (o.get("expl") or "")
+        if len(t) >= 4:
+            out[o.get("id")] = t
     return out

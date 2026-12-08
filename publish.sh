@@ -13,6 +13,7 @@
 #   --preview   ビルド後にローカルでサイトを開く（http://localhost:8000）
 #   --remove 科目  その科目をサイトから外す
 #   --refresh-slides  講義資料を Drive から取り直す（既定は手元にあるファイルを飛ばす）
+#   --refetch 名前の一部  そのファイルだけ Drive から取り直す（読み込まれないファイル用。複数回指定可）
 #   --retry-ai     前回まで AI 補修に失敗し続けた問題も、もう一度 AI に送る
 #   --memos        AI補修メモ（ai_memos/）を Claude に渡す zip にまとめる
 #   --reset-pin 名前  そのユーザー名の PIN を解除（次のログインで再設定）
@@ -34,7 +35,7 @@ load_env() {
 
 # ---------------------------------------------------------------- 引数
 INIT=0 INITW=0 NOAI=0 NOPUSH=0 PREVIEW=0 NOWAIT=0
-REMOVE=() ARGS=() RESETPIN="" MEMOS=0 REFRESH_SLIDES="" IFPENDING=0
+REMOVE=() ARGS=() RESETPIN="" MEMOS=0 REFRESH_SLIDES="" IFPENDING=0 REFETCH=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --init) INIT=1 ;;
@@ -47,6 +48,7 @@ while [[ $# -gt 0 ]]; do
     --if-pending) IFPENDING=1 ;;
     --retry-ai) export AI_RETRY_FAILED=1 ;;
     --refresh-slides) REFRESH_SLIDES=1 ;;
+    --refetch) shift; REFETCH="${REFETCH:-}${REFETCH:+;}${1:?--refetch には名前の一部が必要です}" ;;
     --reset-pin) shift; RESETPIN="${1:?--reset-pin にはユーザー名が必要です}" ;;
     --remove) shift; REMOVE+=("${1:?--remove には科目名が必要です}") ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
@@ -183,6 +185,10 @@ maybe_redeploy_worker() {  # Worker のコードが変わっていたら自動�
 
 sync_slides() {  # 講義資料を Google Drive から取ってくる（任意）
   local root="${SLIDES_DIR:-slides}"
+  # 取り直す指定: ./publish.sh --refetch "名前の一部"、またはサイトの設定画面の「読めなかった資料 → 取り直す」
+  REFETCH_SITE="$( [[ -x .venv/bin/python && -n "${WORKER_URL:-}" ]] && .venv/bin/python tools/remote.py refetch-get 2>/dev/null || true)"
+  REFETCH_PATS="${REFETCH:-}${REFETCH:+${REFETCH_SITE:+;}}${REFETCH_SITE}"
+  [[ -n "$REFETCH_PATS" ]] && echo "取り直す資料: $REFETCH_PATS"
   # (1) 共有リンク: SLIDES_GDRIVE='成長と発達=https://drive.google.com/drive/folders/xxxx;消化器=https://drive.google.com/file/d/yyyy/view'
   #     リンクは「リンクを知っている全員が閲覧可」にしたフォルダまたはファイル。
   if [[ -n "${SLIDES_GDRIVE:-}" ]]; then
@@ -196,8 +202,10 @@ sync_slides() {  # 講義資料を Google Drive から取ってくる（任意�
       mkdir -p "$root/$subj"
       echo "講義資料を取得: $subj ← $url"
       # gdown を直接使うと、フォルダ同士のショートカット（前期⇄後期など）で一覧取得が終わらないので包んで使う
-      timeout 3600 .venv/bin/python tools/gdrive_fetch.py "$url" "$root/$subj" ${REFRESH_SLIDES:+--refresh} || c_warn "取得に失敗: $subj（上のエラー文を確認）"
+      timeout 3600 .venv/bin/python tools/gdrive_fetch.py "$url" "$root/$subj" ${REFRESH_SLIDES:+--refresh} ${REFETCH_PATS:+--refetch "$REFETCH_PATS"} || c_warn "取得に失敗: $subj（上のエラー文を確認）"
     done
+    # サイトの設定画面で「取り直す」を押したものは、取り直しが済んだので指定を消す
+    [[ -n "${REFETCH_SITE:-}" ]] && .venv/bin/python tools/remote.py refetch-done 2>/dev/null || true
   fi
   # (2) 非公開のまま使う場合: rclone（SLIDES_RCLONE='gdrive:フォルダ'。中は 科目名/ に分けておく）
   [[ -n "${SLIDES_RCLONE:-}" ]] || return 0
@@ -284,7 +292,11 @@ try:
     items = r.contrib_list()
 except Exception:
     items = []
-print(sum(1 for x in items if x.get("status") == "pending" or (x.get("status") == "removed" and (x.get("changed") or 0) > (x.get("built") or 0))))
+n = sum(1 for x in items if x.get("status") == "pending" or (x.get("status") == "removed" and (x.get("changed") or 0) > (x.get("built") or 0)))
+n += 1 if r.get_cfg_json("refetch", []) else 0          # サイトで「取り直す」を予約したとき
+q = r.get_cfg_json("qgen", {}) or {}
+n += 1 if (q.get("at") or 0) > (r.get_cfg_json("qgen_built", 0) or 0) else 0   # 自動生成の設定を変えたとき
+print(n)
 PY
 )
   w=$(.venv/bin/python tools/sheetwatch.py --check 2>/dev/null || echo 0)

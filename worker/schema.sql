@@ -116,3 +116,18 @@ CREATE TABLE IF NOT EXISTS opt_pins (         -- 選択肢ごとの参考スラ�
   at   INTEGER,
   PRIMARY KEY (qid, opt)
 );
+
+CREATE TABLE IF NOT EXISTS memo_posts (       -- メモ（投稿形式。1問に何件でも。既定で全員に共有＝匿名）
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  user     TEXT NOT NULL,
+  qid      TEXT NOT NULL,
+  subject  TEXT,
+  title    TEXT,
+  body     TEXT,
+  refs     TEXT,                              -- 引用・参照（スライド・資料・AIの説明・ほかのメモ・ファイル）の JSON
+  shared   INTEGER NOT NULL DEFAULT 1,
+  archived INTEGER NOT NULL DEFAULT 0,
+  at       INTEGER,
+  updated  INTEGER
+);
+CREATE INDEX IF NOT EXISTS memo_posts_q ON memo_posts (qid);
