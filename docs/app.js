@@ -1,7 +1,7 @@
 // 医学クイズ — 暗号化された問題データをブラウザで復号して出題する。
 // Worker（任意）があれば：ユーザー名で進捗を同期／不備報告とその場修正／AIに質問／AI補足。
 
-const KIND = { past: "定期試験過去問", kokushi: "国試過去問", cbt: "CBT過去問", original: "オリジナル", written: "記述", disease: "見取り図", exam: "検査", lecture: "AI講義" };
+const KIND = { past: "定期試験過去問", kokushi: "国試過去問", cbt: "CBT過去問", original: "オリジナル", written: "記述", disease: "見取り図", exam: "検査", lecture: "AI講義", slide: "講義スライド問題" };
 const HIDDEN_KINDS = new Set(["kokushi", "cbt"]); // 用意だけしてまだ表示しない（.env の SHOW_KINDS=kokushi,cbt で表示）
 const EX_MODES = { single: "単独表示", prefer: "優先表示", parallel: "並列表示" };
 const SHORT_EX = 15; // これ以下の短い解説は、ほかに詳しい解説があれば使わない
@@ -511,7 +511,9 @@ function contribLine(c) {
     ${c.subject !== c.orig_subject ? `<span class="small muted">（${esc(c.orig_subject)} から移動）</span>` : ""}</div>
     <div class="small">${c.files.map((f) => esc(f.name)).join("、")}</div>
     <div class="small ${c.status === "failed" ? "ng-t" : c.status === "active" ? "ok-t" : "muted"}">${esc(st)}</div>
-    ${c.msg && c.status !== "removed" ? `<div class="small muted pre">${esc(c.msg)}</div>` : ""}</div>`;
+    ${c.msg && c.status !== "removed" ? `<div class="small muted pre">${esc(c.msg)}</div>` : ""}
+    ${c.status === "failed" && (c.can || c.mine) ? `<button class="small" data-ca="retry" data-id="${c.id}" style="margin-top:4px">再取り込み</button>
+      <span class="small muted">（次のデータ更新でもう一度読み取ります）</span>` : ""}</div>`;
 }
 function renderAdd(subject) {
   S.view = "add"; setTitle("データを追加");
@@ -530,6 +532,7 @@ function renderAdd(subject) {
     <label class="field">メモ（任意）</label><input id="cn" placeholder="例: 2025年度 後期の過去問">
     <div class="row" style="margin-top:12px"><button class="primary" id="cup">送信</button><span id="cst" class="small muted"></span></div></div>
     <div class="card"><b>あなたが追加したデータ</b>${mine.length ? mine.map(contribLine).join("") : `<p class="small muted">まだありません。</p>`}</div>`;
+  bindAdvanced(() => renderAdd(subject));
   const sel = $("#cs");
   sel.onchange = () => { $("#csn").hidden = sel.value !== "__new"; };
   if (!names.length) { sel.value = "__new"; $("#csn").hidden = false; }
@@ -588,12 +591,12 @@ function bindAdvanced(rerender) {
       const to = prompt(`「${c.subject}」に入れたこのデータを、どの分野へ移しますか？（分野名を入力）`, c.subject);
       if (!to || to.trim() === c.subject) return;
       body.subject = to.trim();
-    } else if (!confirm({ remove: "このデータ群から来た問題・解説をまとめて取り除きます。よろしいですか？（あとで元に戻せます）",
+    } else if (a !== "retry" && !confirm({ remove: "このデータ群から来た問題・解説をまとめて取り除きます。よろしいですか？（あとで元に戻せます）",
       restore: "取り除いたデータを元に戻します（次のデータ更新で反映）。", cancel: "この追加を取り消します（ファイルも削除されます）。" }[a])) return;
     try {
       await call("POST", `/api/contrib/${c.id}/action`, body);
       await pullContrib(); applyRemoved();
-      toast({ remove: "取り除きました", restore: "元に戻しました（次のデータ更新で反映）", cancel: "取り消しました", move: "移動しました（次のデータ更新で反映）" }[a]);
+      toast({ retry: "再取り込みを予約しました（次のデータ更新で読み取ります）", remove: "取り除きました", restore: "元に戻しました（次のデータ更新で反映）", cancel: "取り消しました", move: "移動しました（次のデータ更新で反映）" }[a]);
       rerender();
     } catch (e) { toast("できませんでした: " + e.message); }
   }));
@@ -607,13 +610,14 @@ async function renderWatch() {
   let d;
   try { d = await call("GET", "/api/watch"); } catch (e) { box.innerHTML = `<p class="small muted">読み込めませんでした: ${esc(e.message)}</p>`; return; }
   if (!d.can) { box.innerHTML = ""; return; }
+  S._wopen = S._wopen || new Set();     // 開いている大分野（小分野は開いたときだけ表示）
   const cfg = S._watch = S._watch || { sheets: d.cfg.sheets || [], map: { ...(d.cfg.map || {}) }, dflt: d.cfg.dflt || "CBT" };
   const found = d.found || {};
   const names = [...new Set([...(S.allSubjects || S.index.subjects).map((x) => x.name), ...Object.values(cfg.map), cfg.dflt].filter(Boolean))];
   const keys = [...new Set([...Object.keys(found), ...Object.keys(cfg.map)])].sort();
   const majors = [...new Set(keys.map((k) => k.split("/")[0]))];
   const opt = (cur, blank) => `${blank ? `<option value="">${blank}</option>` : ""}${names.map((n) => `<option ${n === cur ? "selected" : ""}>${esc(n)}</option>`).join("")}<option value="__new">＋ 新しい分野…</option>`;
-  const row = (k, label, indent) => `<div class="erow" style="${indent ? "padding-left:14px" : ""}"><span class="grow small">${esc(label)}${found[k] ? ` <span class="muted">（${found[k]}問）</span>` : ""}</span>
+  const row = (k, label, indent, cnt = found[k]) => `<div class="erow" style="${indent ? "padding-left:14px" : ""}"><span class="grow small">${esc(label)}${cnt ? ` <span class="muted">（${cnt}問）</span>` : ""}</span>
     <select data-wm="${esc(k)}">${opt(cfg.map[k], indent ? "（上の設定に従う）" : "（既定に従う）")}</select></div>`;
   box.innerHTML = `<hr><b>スプレッドシート監視</b>
     <p class="small muted">Google スプレッドシート（「リンクを知っている全員が閲覧可」にしたもの）に追加した問題・解答解説を、次のデータ更新のときに取り込みます。
@@ -623,7 +627,14 @@ async function renderWatch() {
     <button class="small" id="wadd">＋ スプレッドシートを追加</button>
     ${(d.status || []).length ? `<div class="small muted pre" style="margin-top:6px">前回の取り込み: ${(d.status || []).map((x) => `${esc(x.name)}: ${esc(x.msg || "変更なし")}`).join("\n")}</div>` : ""}
     <label class="field" style="margin-top:10px">分野の対応付け（細かい指定が優先されます）</label>
-    ${keys.length ? majors.map((m) => row(m, m + "（すべて）", false) + keys.filter((k) => k.includes("/") && k.split("/")[0] === m).map((k) => row(k, k.split("/").slice(1).join("/"), true)).join("")).join("")
+    ${keys.length ? majors.map((m) => {
+        const subs = keys.filter((k) => k.includes("/") && k.split("/")[0] === m);
+        const tot = (found[m] || 0) + subs.reduce((a, k) => a + (found[k] || 0), 0);
+        const set = subs.filter((k) => cfg.map[k]).length, open = S._wopen.has(m);
+        return `<div class="wmaj">${row(m, m + "（すべて）", false, tot)}
+          ${subs.length ? `<button class="ghost small wtog" data-wt="${esc(m)}">${open ? "▾" : "▸"} 小分野 ${subs.length}${set ? `（個別指定 ${set}）` : ""}</button>
+          <div class="wsubs" ${open ? "" : "hidden"}>${subs.map((k) => row(k, k.split("/").slice(1).join("/"), true)).join("")}</div>` : ""}</div>`;
+      }).join("")
       : `<p class="small muted">シートを登録して一度データ更新すると、見つかった分野がここに並びます。</p>`}
     <div class="erow"><span class="grow small">どこにも当てはまらないもの（既定）</span><select data-wm="__dflt">${opt(cfg.dflt, "")}</select></div>
     <div class="row" style="margin-top:10px"><button class="primary small" id="wsave">保存</button><span class="small muted">保存後、次のデータ更新（publish）で反映されます。</span></div>`;
@@ -636,6 +647,12 @@ async function renderWatch() {
     if (v === "__new") { v = (prompt("新しい分野の名前（例: CBT）") || "").trim(); if (!v) { el.value = cfg.map[el.dataset.wm] || ""; return; } }
     if (el.dataset.wm === "__dflt") cfg.dflt = v || "CBT"; else if (v) cfg.map[el.dataset.wm] = v; else delete cfg.map[el.dataset.wm];
     sync(); renderWatch();
+  }));
+  box.querySelectorAll("[data-wt]").forEach((el) => (el.onclick = () => {
+    const m = el.dataset.wt, sub = el.nextElementSibling;
+    if (S._wopen.has(m)) S._wopen.delete(m); else S._wopen.add(m);
+    sub.hidden = !S._wopen.has(m);
+    el.textContent = el.textContent.replace(/^[▸▾]/, sub.hidden ? "▸" : "▾");
   }));
   box.querySelectorAll("[data-wd]").forEach((el) => (el.onclick = () => { sync(); cfg.sheets.splice(+el.dataset.wd, 1); renderWatch(); }));
   $("#wadd").onclick = () => { sync(); cfg.sheets.push({ name: "", url: "" }); renderWatch(); };

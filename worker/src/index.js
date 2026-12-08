@@ -270,6 +270,10 @@ async function api(req, env, url) {
         await env.DB.prepare("DELETE FROM contribs WHERE id = ?").bind(c.id).run();
       } else if (a === "remove") {
         await env.DB.prepare("UPDATE contribs SET status = 'removed', changed = ? WHERE id = ?").bind(now(), c.id).run();
+      } else if (a === "retry") { // 取り込めなかったものを、次のデータ更新でもう一度読む
+        if (c.status !== "failed") throw fail(400, "取り込めなかったデータだけ再取り込みできます");
+        if (files.some((f) => f.purged)) throw fail(400, "元ファイルがサイト側に残っていないため再取り込みできません（もう一度追加してください）");
+        await env.DB.prepare("UPDATE contribs SET status = 'pending', msg = '', changed = ? WHERE id = ?").bind(now(), c.id).run();
       } else if (a === "restore") {
         await env.DB.prepare("UPDATE contribs SET status = 'pending', changed = ? WHERE id = ?").bind(now(), c.id).run();
       } else if (a === "move") {

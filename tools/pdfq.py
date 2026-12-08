@@ -102,6 +102,8 @@ def page_lines(doc) -> list[Line]:
 def classify(doc) -> str:
     """questions / figures / answers / ""（読めない）"""
     text = "".join(_ptext(doc, p) for p in doc)
+    if len(OX_RE.findall(_n(text))) >= 2:
+        return "questions"          # 「60. 文  ①正しい ②誤っている」の正誤問題
     if re.search(r"[A-F]\d{3}\s+[A-E0-9]", text) and re.search(r"正答|正解|解答", text):
         return "answers"
     if len(re.findall(r"No\.\s*\d+[\s\S]{0,14}?問題\s*\d+", _n(text))) >= 2:
@@ -148,6 +150,10 @@ Q_RE = re.compile(r"^\s*(\d{1,3})\s+(?![.．、)）])(\S.*)$")
 Q2_RE = re.compile(r"^\s*(?:問|第)\s*(\d{1,3})\s*問?[\s　.．:：)）]*(\S.*)$")   # 定期試験の「問1」「第1問」
 OPT_RE = re.compile(r"^\s*[（(]?([a-hａ-ｈ])[\s　.．)）]\s*(.*)$")
 GRID_RE = re.compile(r"^[\s　\d①-⑳]+$")
+# 正誤形式（定期試験）:「60. 膵ラ氏島ホルモン産生腫瘍である   ①正しい ②誤っている」
+OX_RE = re.compile(r"[①1]\s*[.．:：]?\s*正し(?:い)?\s*[、,，/／]?\s*[②2]\s*[.．:：]?\s*誤(?:っ(?:ている)?|り)?")
+OXNUM_RE = re.compile(r"^\s*(?:問\s*)?(\d{1,3})\s*[.．、)）:：]\s*(\S.*)$")
+OX_HEAD_RE = re.compile(r"＜?\s*設\s*問\s*＞?|正しいものに\s*[①1○〇]|誤っているものに")
 
 
 @dataclass
@@ -202,6 +208,77 @@ def parse_questions(lines: list[Line]) -> list[RawQ]:
         else:
             cur.stem.append(t.strip())
     return qs
+
+
+@dataclass
+class OxCase:
+    stem: list = field(default_factory=list)
+    stem_end: tuple = (0, 0.0)                 # 症例文の最後の行（ページ, y）
+    body_start: tuple | None = None            # 設問・最初の小問の行（ページ, y）
+    items: list = field(default_factory=list)  # [(番号, 文, ページ, y)]
+
+
+def is_ox(doc) -> bool:
+    return len(OX_RE.findall(_n("".join(_ptext(doc, p) for p in doc)))) >= 2
+
+
+def parse_ox(lines: list[Line]) -> list[OxCase]:
+    """正誤形式：症例文（＋図）→「＜設問＞」→ 番号つきの文が並ぶ。症例ごとに小問をまとめる。"""
+    cases: list[OxCase] = []
+    cur = OxCase()
+    for i, ln in enumerate(lines):
+        t = _n(ln.text).strip()
+        if not t or re.fullmatch(r"[A-Z]{1,2}|[-‐ー\d\s]+", t):
+            continue                       # 「G」のような区分記号・ページ番号
+        m = OXNUM_RE.match(t)
+        nxt = _n(lines[i + 1].text) if i + 1 < len(lines) else ""
+        if m and (OX_RE.search(t) or OX_RE.fullmatch(nxt.strip())):
+            if cur.body_start is None:
+                cur.body_start = (ln.page, ln.y)
+            cur.items.append((int(m.group(1)), OX_RE.sub("", m.group(2)).strip(" 　"), ln.page, ln.y))
+            continue
+        if OX_RE.search(t) and len(OX_RE.sub("", t).strip()) < 3:
+            continue                       # 「①正しい ②誤っている」だけの行
+        if OX_HEAD_RE.search(t):
+            if cur.body_start is None:
+                cur.body_start = (ln.page, ln.y)
+            continue
+        if cur.items:                      # 小問のあとに文 → 次の症例
+            cases.append(cur)
+            cur = OxCase()
+        cur.stem.append(t)
+        cur.stem_end = (ln.page, ln.y)
+    if cur.items:
+        cases.append(cur)
+    return cases
+
+
+def ox_figures(doc, case: OxCase) -> list[bytes]:
+    """症例文と設問の間の範囲（写真・図が貼ってある所）を1枚の画像にする。"""
+    if case.body_start is None:
+        return []
+    (p0, y0), (p1, y1) = case.stem_end, case.body_start
+    spans = []
+    if not case.stem:
+        p0, y0 = p1, doc[p1].rect.height * 0.06
+    else:
+        y0 += 14                           # 最後の行の下から
+    if p0 == p1:
+        spans.append((p0, y0, y1 - 2))
+    else:
+        spans.append((p0, y0, doc[p0].rect.height * 0.94))
+        spans.append((p1, doc[p1].rect.height * 0.06, y1 - 2))
+    out = []
+    for pn, a, b in spans:
+        page = doc[pn]
+        if b - a < 50:
+            continue
+        clip = page.rect & (page.rect.x0, a, page.rect.x1, b)
+        has_img = any(not (r & clip).is_empty for x in page.get_images() for r in page.get_image_rects(x[0]))
+        has_drw = sum(1 for d in page.get_drawings() if not (d["rect"] & clip).is_empty) >= 3
+        if has_img or has_drw or getattr(doc, "_scanned", False):
+            out.append(page.get_pixmap(dpi=150, clip=clip).tobytes("png"))
+    return out
 
 
 def _is_calc(q: RawQ) -> bool:
@@ -350,6 +427,40 @@ def scan_crops(doc, raws: list[RawQ]) -> dict[int, list[bytes]]:
 
 
 # ---------------------------------------------------------------------------
+def _ox_questions(res, p, doc, lines, subject, exam, book, answers):
+    ans = answers.get(book) or answers.get("") or {}
+    group = f"第{exam}回{book}" if exam.isdigit() and len(exam) <= 3 else exam
+    n = nfig = 0
+    for case in parse_ox(lines):
+        figs = ox_figures(doc, case)
+        nfig += len(figs)
+        head = _join(case.stem)
+        for num, text, _pg, _y in case.items:
+            src = f"{group} 問{num}"
+            stem = (head + "\n" if head else "") + text
+            q = Question(id=f"{subject}|K|{sha(group, str(num), text[:60])}", subject=subject, kind=res.kind,
+                         unit="未分類", source=src, label=src, stem=stem,
+                         options=[Option("○", "正しい"), Option("×", "誤り")], flags=["○×"],
+                         raw={"問題文": stem, "形式": "正誤（①正しい ②誤っている）"})
+            a = _n(str(ans.get(num, ""))).strip()
+            if a in ("1", "①", "○", "〇", "正"):
+                q.answer = ["○"]
+            elif a in ("2", "②", "×", "誤"):
+                q.answer = ["×"]
+            q._imgs = [(b, "") for b in figs]
+            q._from_pdf = True
+            q._ox_head = head
+            q._ox_text = text                  # 既存の問題に画像だけ付けるときの照合用
+            if figs or re.search(r"写真|図|像|所見", head):
+                q.flags.append("画像")
+            if not q.answer:
+                q.issues.append("no_answer")
+            q.issues = sorted(set(q.issues) | set(validate(q)))
+            res.questions.append(q)
+            n += 1
+    res.report.append(f"{p.name}: {group} 正誤問題 {n} 問（正答あり {sum(1 for q in res.questions if q.answer and q.source.startswith(group))}、画像 {nfig} 枚）")
+
+
 def parse_pdf_set(paths: list[Path], subject: str, cat_hint: str = "") -> PdfSet:
     fitz = _fitz()
     res = PdfSet()
@@ -391,13 +502,16 @@ def parse_pdf_set(paths: list[Path], subject: str, cat_hint: str = "") -> PdfSet
     for p, doc in books:
         exam, book = exam_id(doc, p.stem)
         lines = page_lines(doc)
+        if is_ox(doc):
+            _ox_questions(res, p, doc, lines, subject, exam, book, answers)
+            continue
         raws = parse_questions(lines)
         inl = inline_images(doc, raws)
         if getattr(doc, "_scanned", False):
             for k, v in scan_crops(doc, raws).items():
                 inl.setdefault(k, []).extend(v)
         ans = answers.get(book) or answers.get("") or {}
-        group = f"第{exam}回{book}" if exam.isdigit() else exam
+        group = f"第{exam}回{book}" if exam.isdigit() and len(exam) <= 3 else exam
         tag = {"kokushi": "国試", "cbt": "CBT"}.get(res.kind, "")
         nfig = 0
         for r in raws:
@@ -421,6 +535,7 @@ def parse_pdf_set(paths: list[Path], subject: str, cat_hint: str = "") -> PdfSet
             pics = [(png, cap) for png, cap in fig_by.get((book, r.num), [])]
             pics += [(b, "") for b in inl.get(r.num, [])]
             q._imgs = pics
+            q._from_pdf = True
             nfig += len(pics)
             if re.search(r"別冊|(?:写真|図|像)(?:を|とを)?(?:別に)?示す", stem):
                 q.flags.append("画像")

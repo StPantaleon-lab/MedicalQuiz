@@ -54,7 +54,9 @@ def _pdf_pages(p: Path) -> list[str]:
         pages = r.stdout.split("\f")
         if pages and not pages[-1].strip():
             pages = pages[:-1]
-        return pages
+        if any(x.strip() for x in pages):
+            return pages
+        # pdftotext で文字が取れない PDF（一部の日本語フォント）は PyMuPDF で読む
     try:
         import fitz  # type: ignore
         return [pg.get_text() for pg in fitz.open(p)]

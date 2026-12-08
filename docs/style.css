@@ -257,3 +257,8 @@ tr.urow:hover td { background: rgba(127,127,127,.12); }
 table.qgt { width: 100%; margin-top: 4px; } table.qgt td, table.qgt th { padding: 2px 4px; text-align: left; vertical-align: top; }
 .sp-sbar[hidden], .sp-opts[hidden], .sp-qhits[hidden] { display: none !important; }
 @media (max-width: 600px) { .sp-opts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } .sp-opts > * { flex: none; } }
+
+/* スプレッドシート監視：大分野ごとにまとめ、小分野は開いたときだけ */
+.wmaj { border-bottom: 1px solid var(--line, #e5e5e5); padding: 4px 0; }
+.wmaj .wtog { padding: 2px 6px; margin-left: 4px; }
+.wsubs[hidden] { display: none !important; }

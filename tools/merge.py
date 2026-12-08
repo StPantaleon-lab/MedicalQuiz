@@ -109,6 +109,8 @@ class Merger:
         ck = content_key(q)
         if base is None and ck is not None:
             base = self.by_content.get(ck)
+        if base is None and getattr(q, "_from_pdf", False):
+            base = self.find_similar(q, batch)
         if base is None:
             q.by = q.by or by
             q._batches = {batch}
@@ -121,6 +123,60 @@ class Merger:
             return "new"
         self._merge(base, q, by, batch, at)
         return "merged"
+
+    def find_similar(self, q: Question, batch: str = ""):
+        """PDF から読んだ問題に対応する既存の問題（出典の書き方が違う・○×の1文だけ一致など）。1つに決まらなければ None。
+        - 年（下2桁）と問番号が同じ（前期/後期が両方に書いてあれば一致も必要。「本試」などは区別しない）
+        - 問題の文（○×なら小問の1文）が既存の問題文に含まれる／既存の問題文がこちらに含まれる"""
+        import difflib
+        text = ntext(getattr(q, "_ox_text", "") or q.stem)
+        stem = ntext(q.stem)
+
+        def term(g):
+            return "前" if "前" in g else ("後" if "後" in g else "")
+
+        A = []
+        for k in q.keys or exam_keys(q.source):
+            yy = re.match(r"\d{2}", str(k[0]))
+            if not yy:
+                continue
+            for b in self.qs:
+                if batch and batch in b._batches:
+                    continue
+                for bk in b.keys:
+                    if str(bk[0])[:2] == yy.group(0) and bk[1] == k[1] and (not term(bk[0]) or not term(k[0]) or term(bk[0]) == term(k[0])):
+                        if b not in A:
+                            A.append(b)
+        B = []
+        if len(text) >= 8:
+            for b in self.qs:
+                if batch and batch in b._batches:
+                    continue
+                bs = ntext(b.stem)
+                if text in bs or (len(bs) >= 8 and bs in stem):
+                    B.append(b)
+        both = [b for b in A if b in B]
+        if len(both) == 1:
+            return both[0]
+        if len(B) == 1:
+            return B[0]
+        if len(A) == 1 and difflib.SequenceMatcher(None, text, ntext(A[0].stem)).ratio() >= 0.5:
+            return A[0]
+        return None
+
+    def attach_images(self, q: Question, images: list, batch: str = ""):
+        """答えが無いなどで問題としては使えない PDF の問題から、画像だけを対応する既存の問題に付ける。"""
+        base = self.find_similar(q, batch)
+        if base is None or not images:
+            return None
+        have = {i["id"] for i in base.images}
+        base.images += [i for i in images if i["id"] not in have]
+        if "画像" not in base.flags:
+            base.flags.append("画像")
+        head = getattr(q, "_ox_head", "")
+        if head and ntext(head) not in ntext(base.stem):
+            base.stem = head + "\n" + base.stem      # 画像の説明（症例文）が無い問題には症例文を足す
+        return base
 
     def _index(self, base, q):
         for k in q.keys:

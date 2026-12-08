@@ -30,6 +30,7 @@ from merge import Merger  # noqa: E402
 from media import Media  # noqa: E402
 from memos import Memos, snapshot  # noqa: E402
 import qgen as QG  # noqa: E402
+import lecq as LQ  # noqa: E402
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC  # noqa: E402
@@ -202,6 +203,22 @@ def main():
     if live:
         print(f"サイトから追加されたデータ {len(live)} 件（取り除き済み {sum(1 for b in batches if b.status == 'removed')} 件）")
 
+    def slide_quiz(subject, nb, where):
+        """講義スライドまとめの「引用・解説」列の問題（画像の問題はスライドの該当ページの図を付ける）"""
+        out = []
+        sfolder, sfiles = slide_pre.get(subject, (None, []))
+        if nb.lectures and sfiles and sfolder:
+            SL.assign_lectures(sfolder, sfiles, nb.lectures, nb.units)
+        for lec in nb.lectures:
+            got, rep = LQ.lecture_questions(subject, lec, ai)
+            out += got
+            report_lines.extend(f"[{subject}] {r}{where}" for r in rep)
+        n_img = LQ.attach_slide_images(out, sfiles, rep := [])
+        report_lines.extend(f"[{subject}] {r}{where}" for r in rep)
+        if out:
+            report_lines.append(f"[{subject}] 講義スライド内の問題 {len(out)} 問{where}（スライドから図を付けた {n_img} 問）")
+        return out
+
     def refine(qs, subject, where):
         """修正版の適用 → 失敗したものだけAI補修 → 出題できないものを除く"""
         applied = []
@@ -242,6 +259,8 @@ def main():
             seen.add(q.id)
             uniq.append(q)
         for q in dropped:
+            if getattr(q, "_from_pdf", False) and getattr(q, "_imgs", None) and set(q.issues) <= {"no_answer"}:
+                continue        # 画像だけ既存の問題に付ける候補（付けられなかったときに後で報告）
             report_lines.append(f"[{subject}] 除外{where} {q.label or q.id}: {', '.join(sorted(q.issues))} | {q.raw.get('問題文・選択肢', q.stem)[:60]!r}")
         for q in uniq:
             soft = set(q.issues) & SOFT_ISSUES
@@ -284,6 +303,7 @@ def main():
             if lecture_n > 0:
                 for lec in nb.lectures:
                     qs.extend(ai.gen_lecture(subject, lec, lecture_n))
+            qs = qs + slide_quiz(subject, nb, "")
             kept, dropped = refine(qs, subject, "")
             n_drop += len(dropped)
             for q in kept:
@@ -304,7 +324,7 @@ def main():
         n_add = n_mer = 0
         for bt in [b for b in live if b.subject == subject]:
             nbs, pqs = CB.load_batch(bt, cache_dir)
-            qs = [q for x in nbs for q in x.questions] + pqs
+            qs = [q for x in nbs for q in x.questions] + pqs + [q for x in nbs for q in slide_quiz(subject, x, f"（追加: {bt.user}）")]
             for q in qs:
                 if bt.user != owner:
                     q.seed = ""          # xlsx の演習記録はノートの持ち主の分だけ使う
@@ -316,14 +336,27 @@ def main():
                 bt.n_q += 1
                 bt.n_new += r == "new"
                 bt.n_merged += r == "merged"
+            # 答えが無いなどで使えない PDF の問題でも、画像は対応する既存の問題に付ける（図だけ補う目的の追加）
+            n_img = 0
+            for q in dropped:
+                if getattr(q, "_from_pdf", False) and getattr(q, "_imgs", None):
+                    if mg.find_similar(q, bt.id) is not None:
+                        mg.attach_images(q, [media.add(*(x if isinstance(x, tuple) else (x, ""))) for x in q._imgs], bt.id)
+                        n_img += 1
+                    elif set(q.issues) <= {"no_answer"}:
+                        report_lines.append(f"[{subject}] 除外（追加: {bt.user}） {q.label}: 正答が無く、画像を付ける既存の問題も見つかりませんでした")
+            if n_img:
+                bt.n_img = n_img
+                bt.report.append(f"既存の問題に画像を付けた {n_img} 問")
+                n_drop -= n_img
             n_add += bt.n_new
             n_mer += bt.n_merged
             n_dup = getattr(mg, "dups", 0) - d0
             if n_dup:
                 bt.report.append(f"解説が既存と同じためまとめた {n_dup} 問"
                                  + ("（ほぼ全問が既存と同じ＝同じノートの写しの可能性）" if n_dup >= 0.8 * max(bt.n_q, 1) else ""))
-            if dropped:
-                bt.report.append(f"読み取れず除外 {len(dropped)} 問")
+            if len(dropped) - n_img > 0:
+                bt.report.append(f"読み取れず除外 {len(dropped) - n_img} 問")
             if pqs and not getattr(bt, "watch", False):
                 ctx_parts.append(f"# 追加データ（{bt.user}・PDFの試験問題）\n" + "\n".join(
                     f"- {q.source}: {q.stem} " + " ".join(f"{o.id}. {o.text}" for o in q.options) + (f" 【正解】{','.join(q.answer)}" if q.answer else "")
@@ -487,7 +520,7 @@ def main():
         except Exception as e:  # noqa: BLE001
             print(f"※ 問題の画像を Worker に送れませんでした: {e}")
         try:
-            remote.contrib_report([{"id": b.id, "ok": (b.ok and b.n_q > 0) or getattr(b, "slides_n", 0) > 0, "n_q": b.n_q, "n_new": b.n_new, "n_merged": b.n_merged,
+            remote.contrib_report([{"id": b.id, "ok": (b.ok and (b.n_q > 0 or getattr(b, "n_img", 0) > 0)) or getattr(b, "slides_n", 0) > 0, "n_q": b.n_q, "n_new": b.n_new, "n_merged": b.n_merged,
                                     "msg": " / ".join(b.report),
                                     "purge": [] if os.environ.get("KEEP_CONTRIB_PDF") == "1" or not b.ok or b.n_q <= 0 else b.purge}
                                    for b in live if not getattr(b, "watch", False)]
