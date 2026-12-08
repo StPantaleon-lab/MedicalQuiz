@@ -12,12 +12,12 @@
    "ok": true
   }
  ],
- "status": "pending",
+ "status": "failed",
  "n_q": 0,
  "n_new": 0,
  "n_merged": 0,
- "msg": null,
+ "msg": "0_2022_消化器（後期）.pdf: 2022後期 正誤問題 5 問（正答あり 0、画像 2 枚） / 読み取れず除外 5 問",
  "at": 1796709981891,
- "built": null,
+ "built": 1796712003273,
  "changed": 1796709998093
 }
