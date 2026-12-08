@@ -123,6 +123,13 @@ def main():
     ap.add_argument("--plain", action="store_true", help="暗号化せずに .cache/plain/ にも書き出す（確認用）")
     ap.add_argument("--no-remote", action="store_true", help="Worker（報告・補足・AI質問の文脈）とやりとりしない")
     args = ap.parse_args()
+    _t0 = time.time()
+    _lap = [time.time()]
+
+    def lap(name):   # 段階ごとの所要時間を出す（どこが重いかを見る用）
+        now = time.time()
+        print(f"  ⏱ {name}: {now - _lap[0]:.1f} 秒")
+        _lap[0] = now
 
     password = os.environ.get("QUIZ_PASSWORD", "")
     if len(password) < 8:
@@ -193,6 +200,7 @@ def main():
         sfolder = sfolder or (slides_root / subject)
         refs = CB.reference_paths([b for b in live if b.subject == subject])
         slide_pre[subject] = (sfolder, SL.load_folder(sfolder, cache_dir / "slides_pdf", extra=refs))
+    lap("追加データ・監視シート・講義資料の読み込み")
     # オリジナル問題の自動生成（設定はサイトの設定画面の奥。分野ごとの数・優先する資料）
     qcfg = {} if args.no_remote else (remote.get_cfg_json("qgen", {}) or {})
     if os.environ.get("QGEN_N"):          # .env で全分野の既定数を決めることもできる
@@ -200,6 +208,7 @@ def main():
     qg = QG.QGen(ai, extra_dir / "generated", qcfg)
     materials_all = []
     gidx = SL.GlobalIndex({s: [f for f in v[1] if f.size <= SL.KV_MAX] for s, v in slide_pre.items()})
+    lap("全科目のスライド索引")
     if live:
         print(f"サイトから追加されたデータ {len(live)} 件（取り除き済み {sum(1 for b in batches if b.status == 'removed')} 件）")
 
@@ -554,6 +563,8 @@ def main():
         state = "修正版あり" if r.get("qid") in overrides else "未修正"
         report_lines.append(f"[報告] {r.get('subject', '')} {r.get('label') or r.get('qid')}（{r.get('by', '')}）: {r.get('comment', '')} → {state}")
 
+    lap("科目ごとの問題作成・スライド対応付け・暗号化・書き出し")
+    print(f"  ⏱ ビルド合計: {time.time() - _t0:.1f} 秒")
     rp = cache_dir / "build_report.txt"
     rp.parent.mkdir(parents=True, exist_ok=True)
     rp.write_text("\n".join(report_lines) + "\n", "utf-8")

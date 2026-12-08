@@ -200,9 +200,23 @@ sync_slides() {  # 講義資料を Google Drive から取ってくる（任意�
       [[ -n "$subj" && "$url" == http* ]] || { c_warn "SLIDES_GDRIVE の書式は『科目名=URL;科目名=URL』です: $ent"; continue; }
       [[ -f "notes/${subj}_学習ノート.xlsx" ]] || c_warn "SLIDES_GDRIVE の科目名「$subj」に一致するノート（notes/${subj}_学習ノート.xlsx）がありません。科目名はノートのファイル名の「_学習ノート」より前と同じにしてください"
       mkdir -p "$root/$subj"
+      # Drive のフォルダ一覧の取得は時間がかかる（フォルダごとに通信する）ので、毎回はやらない。
+      #   取りにいく条件: --refresh-slides / --refetch / 初回 / 前回から SLIDES_CHECK_HOURS（既定6）時間以上
+      #                   / 取れなかったファイルがあり前回から1時間以上（.env に SLIDES_CHECK_HOURS=0 で毎回）
+      local stamp="$root/$subj/.drive_checked" age_min=999999 need=1 failed_n=0
+      [[ -f "$stamp" ]] && age_min=$(( ( $(date +%s) - $(stat -c %Y "$stamp") ) / 60 ))
+      [[ -f "$root/$subj/.drive_status.json" ]] && failed_n="$(.venv/bin/python -c "import json,sys;print(len(json.load(open(sys.argv[1])).get('failed') or {}))" "$root/$subj/.drive_status.json" 2>/dev/null || echo 0)"
+      if [[ -z "$REFRESH_SLIDES" && -z "$REFETCH_PATS" && $age_min -lt $(( ${SLIDES_CHECK_HOURS:-6} * 60 )) ]]; then
+        need=0
+        [[ "${failed_n:-0}" -gt 0 && $age_min -ge 60 ]] && need=1
+      fi
+      if [[ $need -eq 0 ]]; then
+        echo "講義資料: $subj は ${age_min} 分前に Drive を確認済みなので省きます（--refresh-slides で今すぐ確認）"
+        continue
+      fi
       echo "講義資料を取得: $subj ← $url"
       # gdown を直接使うと、フォルダ同士のショートカット（前期⇄後期など）で一覧取得が終わらないので包んで使う
-      timeout 3600 .venv/bin/python tools/gdrive_fetch.py "$url" "$root/$subj" ${REFRESH_SLIDES:+--refresh} ${REFETCH_PATS:+--refetch "$REFETCH_PATS"} || c_warn "取得に失敗: $subj（上のエラー文を確認）"
+      timeout 3600 .venv/bin/python tools/gdrive_fetch.py "$url" "$root/$subj" ${REFRESH_SLIDES:+--refresh} ${REFETCH_PATS:+--refetch "$REFETCH_PATS"} && touch "$stamp" || c_warn "取得に失敗: $subj（上のエラー文を確認）"
     done
     # サイトの設定画面で「取り直す」を押したものは、取り直しが済んだので指定を消す
     [[ -n "${REFETCH_SITE:-}" ]] && .venv/bin/python tools/remote.py refetch-done 2>/dev/null || true
@@ -305,11 +319,11 @@ PY
   IMPORTED+=("追加データ${n}件")
 fi
 maybe_redeploy_worker
-sync_slides
+T0=$SECONDS; sync_slides; echo "⏱ 講義資料の同期 $((SECONDS-T0)) 秒"
 BUILD_ARGS=()
 [[ $NOAI -eq 1 ]] && BUILD_ARGS+=(--no-ai)
 echo "ビルド中…"
-.venv/bin/python tools/build.py "${BUILD_ARGS[@]}"
+T0=$SECONDS; .venv/bin/python tools/build.py "${BUILD_ARGS[@]}"; echo "⏱ ビルド $((SECONDS-T0)) 秒"
 touch docs/.nojekyll
 
 if [[ $PREVIEW -eq 1 ]]; then

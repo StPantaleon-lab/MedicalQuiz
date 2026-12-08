@@ -171,6 +171,28 @@ def load_folder(folder: Path, cache: Path, extra=()) -> list[SlideFile]:
     except (OSError, ValueError):
         pass
     seen_hash = set()
+    # 大きなファイルを毎回全部読まない: 「パス・サイズ・更新日時」が前回と同じなら前回の SHA1 を使う
+    import json as _js
+    sidx_path = cache / "stat_index.json"
+    try:
+        sidx = _js.loads(sidx_path.read_text("utf-8"))
+    except (OSError, ValueError):
+        sidx = {}
+    sidx_new, n_read = {}, 0
+
+    def _sha(pth: Path) -> str:
+        nonlocal n_read
+        st = pth.stat()
+        key = str(pth)
+        ent = sidx.get(key)
+        if ent and ent[0] == st.st_size and ent[1] == st.st_mtime_ns:
+            sidx_new[key] = ent
+            return ent[2]
+        n_read += 1
+        h_ = hashlib.sha1(pth.read_bytes()).hexdigest()
+        sidx_new[key] = [st.st_size, st.st_mtime_ns, h_]
+        return h_
+
     rels = {p: str(p.relative_to(folder)) for p in paths}
     for label, ep in extra:
         rels[Path(ep)] = label
@@ -178,7 +200,7 @@ def load_folder(folder: Path, cache: Path, extra=()) -> list[SlideFile]:
         if p.is_symlink() or not p.is_file() or p.name.startswith((".", "~$")) or p.name == "対応.txt":
             continue
         try:
-            h = hashlib.sha1(p.read_bytes()).hexdigest()
+            h = _sha(p)
         except OSError:
             continue
         if h in seen_hash:
@@ -245,6 +267,13 @@ def load_folder(folder: Path, cache: Path, extra=()) -> list[SlideFile]:
                                    ensure_ascii=False), "utf-8")
         except OSError:
             pass
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        sidx_path.write_text(_js.dumps({**sidx, **sidx_new}, ensure_ascii=False), "utf-8")
+    except OSError:
+        pass
+    if n_read:
+        print(f"  講義資料 {folder.name}: 新しい・変わったファイル {n_read} 個を読み込みました（ほか {len(sidx_new) - n_read} 個は前回と同じなので読み飛ばし）")
     return files
 
 
