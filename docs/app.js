@@ -1367,7 +1367,6 @@ function addRef(q, add, selfId) {
     <div class="chips"><button class="chip on" data-t="slide">スライド・資料</button><button class="chip" data-t="file">ファイルを添付</button><button class="chip" data-t="qa">AIの説明</button><button class="chip" data-t="memo">ほかのメモ</button></div><div id="abody"></div>`);
   $("#ax", d).onclick = () => d.close();
   const body = $("#abody", d);
-  const fileTitle = (f, pg) => `${f.lec ? f.lec + " " : ""}${f.name.split("/").pop()} p.${pg}`;
   const tabs = {
     slide() {
       const sj0 = SV.open && SV.subject ? SV.subject : (subjects.includes(q.subject) ? q.subject : subjects[0]);
@@ -1598,6 +1597,7 @@ function panel() {
       <button class="ghost small" id="sp-find" title="このスライド内を文字検索">🔍 検索</button>
       <button class="ghost small" id="sp-hid" title="背景と同じ色で見えない文字を灰色で表示"></button>
       <button class="ghost small" id="sp-pin" title="いま表示しているページを、この問題の関連ページとして登録（全員に反映）">📌 このページを関連付け</button>
+      <button class="ghost small" id="sp-memo" title="このページへの参照つきのメモを、この問題に投稿（タイトルはページの文字から。あとで編集できます）">📝 このページをメモに追加</button>
       <button class="ghost small" id="sp-layout" title="スライドの表示位置を切り替え"></button>
       <button class="ghost small" id="sp-fit" title="ページ全体／幅に合わせる"></button>
       <button class="ghost small" id="sp-tab" title="別タブで開く">別タブ ↗</button>
@@ -1621,6 +1621,7 @@ function panel() {
   $("#sp-fit").onclick = () => { SV.fit = SV.fit === "page" ? "width" : "page"; drawPage(); };
   $("#sp-tab").onclick = openSlideTab;
   $("#sp-pin").onclick = pinSlide;
+  $("#sp-memo").onclick = memoFromPage;
   $("#sp-subj").onchange = (e) => { const sj = e.target.value; openSlides(sj, SV.q || SV.optQ, false, slideFiles(sj, SV.g)[0]?.id, 1); };
   $("#sp-grp").onchange = (e) => {
     SV.g = e.target.value; const q = SV.q || SV.optQ;
@@ -1694,7 +1695,7 @@ function openSlides0(subject, q, keepPage, fid, page) {
   if (!SV.files.length) { toast(SV.g === "slides" ? "この科目の講義スライドはありません" : `この科目の「${groupName(SV.g)}」の資料はありません`); return; }
   SV.open = true; el.hidden = false; applyLayout();
   $("#sp-file").innerHTML = SV.files.map((f) => `<option value="${f.id}">${esc((f.lec ? f.lec + " " : "") + f.name)}</option>`).join("");
-  $("#sp-pin").hidden = !q;
+  $("#sp-pin").hidden = !q; $("#sp-memo").hidden = !memoQ();
   const subs = [...Object.keys(S.subjects).filter((n) => slideFiles(n, SV.g).length), ...(S.resBy?.[SV.g]?.[UNASSIGNED] ? [UNASSIGNED] : [])];
   $("#sp-subj").hidden = subs.length < 2; $("#sp-subj").innerHTML = subs.map((n) => `<option ${n === subject ? "selected" : ""}>${esc(n)}</option>`).join("");
   const gs = resGroups().filter((g) => Object.keys(S.subjects).some((n) => slideFiles(n, g.key).length) || (S.resBy?.[g.key]?.[UNASSIGNED] || []).length);
@@ -1729,7 +1730,7 @@ function slidesNeutral(subject) { // 未回答の問題に移ったとき：前�
   if (!slideFiles(subject, SV.g).length) { if (SV.g === "slides") return; SV.g = "slides"; if (!slideFiles(subject).length) return; }
   if (SV.subject !== subject) { openSlides(subject, null); return; }
   SV.q = null; SV.cands = []; SV.target = null; SV.optQ = S.session?.qs?.[S.session.i] || null; SV.optEdit = false; drawOptBar();
-  $("#sp-cands").innerHTML = `<span class="small muted">回答すると関連ページが出ます</span>`; $("#sp-pin").hidden = true;
+  $("#sp-cands").innerHTML = `<span class="small muted">回答すると関連ページが出ます</span>`; $("#sp-pin").hidden = true; $("#sp-memo").hidden = !memoQ();
 }
 function closeSlides() { SV.open = false; SV.target = null; SV.optEdit = false; $("#slidepanel").hidden = true; document.body.classList.remove("sp-side"); padBody(); }
 async function showSlide(fid, page) {
@@ -1894,6 +1895,44 @@ async function openSlideTab() {
     const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
     if (w) w.location.href = url + "#page=" + SV.page; else location.href = url + "#page=" + SV.page;
   } catch (e) { if (w) w.close(); toast("開けません: " + e.message); }
+}
+const fileTitle = (f, pg) => `${f.lec ? f.lec + " " : ""}${f.name.split("/").pop()} p.${pg}`;
+// ---- 表示中のページへの参照つきメモを、そのまま投稿する（タイトルはページに書いてある文字の一部。足したいことはあとで編集）
+const memoQ = () => (S.online ? SV.target?.q || SV.q || S.session?.qs?.[S.session.i] || null : null);
+async function pageTitle(fid, page) { // ページ内でいちばん大きい文字（見出し）を中心に、そのまま引用
+  const f = fileInfo(fid);
+  if (!f || f.st === "link" || (f.st === "pages" && !inApp(f, page))) return "";
+  try {
+    const { doc } = await getDoc(fid);
+    const items = (await (await doc.getPage(page)).getTextContent()).items.filter((x) => x.str && x.str.trim());
+    if (!items.length) return "";
+    const hmax = Math.max(...items.map((x) => x.height || 0));
+    const i0 = Math.max(0, items.findIndex((x) => (x.height || 0) >= hmax * 0.95)); // 見出し（最大の文字）の位置
+    let t = "";
+    for (let i = i0; i < items.length && t.length < 40; i++) {
+      if (i > i0 && (items[i].height || 0) < hmax * 0.6 && t.length >= 6) break; // 小さい文字に変わったら見出しは終わり
+      t += (t && /[A-Za-z0-9]$/.test(t) && /^[A-Za-z0-9]/.test(items[i].str.trim()) ? " " : "") + items[i].str.trim();
+    }
+    t = t.replace(/\s+/g, " ").trim();
+    if (t.length < 4) t = items.map((x) => x.str.trim()).join(" ").replace(/\s+/g, " ").slice(0, 40);
+    return t.slice(0, 40);
+  } catch (e) { return ""; }
+}
+async function memoFromPage() {
+  const q = memoQ(), fid = SV.fid, page = SV.page, f = fileInfo(fid);
+  if (!q || !f) return toast("この問題が選ばれていません");
+  const dup = (S.mposts || []).find((m) => m.mine && m.qid === q.id && (m.refs || []).some((r) => r.t === "slide" && r.file === fid && +r.page === page));
+  if (dup) return toast("このページのメモはすでに追加済みです（問題の画面のメモ欄で編集できます）");
+  const btn = $("#sp-memo"); btn.disabled = true;
+  try {
+    const title = (await pageTitle(fid, page)) || fileTitle(f, page);
+    const ref = { t: "slide", id: fid, file: fid, page, subject: f.subject, title: fileTitle(f, page) };
+    const r = await call("POST", "/api/memopost", { qid: q.id, subject: q.subject, title, body: "", refs: [ref], shared: true });
+    S.mposts.unshift({ id: r.id, qid: q.id, subject: q.subject, title, body: "", refs: [ref], shared: true, mine: true, at: now(), updated: now(), _open: false });
+    const box = $("#memobox"); if (box && box.innerHTML && S.session?.qs?.[S.session.i]?.id === q.id) mountMemo(box, q);
+    toast(`メモに追加しました（みんなに共有）：「${title}」。問題の画面のメモ欄で編集できます`);
+  } catch (e) { toast("追加できません: " + e.message); }
+  finally { btn.disabled = false; }
 }
 async function pinSlide() {
   const q = SV.target?.q || SV.q; if (!q) return;

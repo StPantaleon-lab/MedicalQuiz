@@ -11,3 +11,6 @@ worker/wrangler.toml
 worker/.dev.vars
 worker/.wrangler/
 node_modules/
+ai_memos/
+contrib/
+resources/

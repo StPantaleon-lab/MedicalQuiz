@@ -464,6 +464,8 @@ def main():
             return views
         MB = 1048576
         kv_auto = int(float(os.environ.get("RESOURCE_KV_MB", "15")) * MB)
+        kv_budget = int(float(os.environ.get("RESOURCE_KV_GB", "0.8")) * 1073741824)   # 全体を KV に置く資料の合計の上限
+        kv_whole = 0
         pad = int(os.environ.get("RESOURCE_PAGE_PAD", "1"))
         gmap = {g.key: g for g in groups_}
         info = remote.r2_info()
@@ -506,12 +508,18 @@ def main():
                 st = "kv"
             elif r2_on and r2_used + sz <= r2_max:
                 st, r2_used = "r2", r2_used + sz
+            elif sz <= SL.KV_MAX and kv_whole + sz <= kv_budget:
+                st = "kv"          # 余裕があるうちは、大きな資料も全ページ取り込む（小さい順に詰める）
             else:
-                if mode == "r2" or (r2_on and gk not in warned):
+                if gk not in warned:
                     warned.add(gk)
-                    report_lines.append(f"[{subject or '資料'}] {f.rel}: " + ("R2 が設定されていないので" if not r2_on else
-                                        f"R2 の上限（{r2_max / 1073741824:.2f}GB）を超えるので") + "、必要なページだけ置きます")
-                st = "kv" if gk == RS.SLIDES and sz <= SL.KV_MAX else "pages"
+                    why = ("1ファイルが大きすぎる（SLIDE_MAX_MB）" if sz > SL.KV_MAX else
+                           f"Worker に置く資料の合計が上限（{kv_budget / 1073741824:.2f}GB）に達した" + ("ので R2 も上限" if r2_on else ""))
+                    report_lines.append(f"[{subject or '資料'}] {f.rel} ほか: {why}ため、必要なページだけ置きます"
+                                        + ("" if r2_on else "（R2 を使うと、大きな資料も全ページ置けます）"))
+                st = "pages"
+            if st == "kv":
+                kv_whole += sz
             for _try in (1, 2):
                 v = {"st": st, **({"src": src} if src else {})}
                 try:
@@ -579,6 +587,8 @@ def main():
         print("  資料の置き場所: " + "・".join(f"{names[k]} {v_}" for k, v_ in n_st.items() if v_)
               + (f"（R2 {r2_used / 1073741824:.2f}/{r2_max / 1073741824:.2f}GB）" if r2_on else "")
               + (f"（KV の資料 約{kv_bytes / 1073741824:.2f}GB。無料プランは KV 全体で 1GB まで）" if kv_bytes > 0.7 * 1073741824 else ""))
+        if n_st.get("pages") and not warned:
+            report_lines.append("一部の資料は、必要なページだけ置いています（保存=pages の指定）。全ページ置くなら 保存=auto か kv にしてください")
         return views
 
     _pdfs: list = []

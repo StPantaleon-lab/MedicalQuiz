@@ -367,7 +367,25 @@ fi
 
 # ---------------------------------------------------------------- push
 [[ -d .git ]] || die "git リポジトリではありません。./publish.sh --init を実行してください"
+# 公開してはいけないもの（資料・ノート・キャッシュ・秘密情報）が .gitignore に無い／すでに追加済みでも、ここで直す
+for ig in notes/ .cache/ .env .venv/ __pycache__/ '*.pyc' notes_extra/ slides/ worker/wrangler.toml worker/.dev.vars worker/.wrangler/ node_modules/ ai_memos/ contrib/ resources/; do
+  grep -qxF "$ig" .gitignore 2>/dev/null || { echo "$ig" >> .gitignore; c_warn ".gitignore に $ig を追加しました"; }
+done
+# 送信前の未 push のコミットに、資料などが入っていたら、そのコミットをまとめ直す（作業フォルダの中身はそのまま）
+git fetch -q origin main 2>/dev/null || true
+if git rev-parse -q --verify origin/main >/dev/null 2>&1 && [[ -n "$(git rev-list origin/main..HEAD 2>/dev/null)" ]]; then
+  if git -c core.quotepath=false diff --name-only origin/main HEAD | grep -qE '^(resources|slides|notes|notes_extra|contrib|ai_memos|\.cache)/'; then
+    c_warn "未 push のコミットに資料などが入っていたので、まとめ直します"
+    git reset -q --soft origin/main
+  fi
+fi
+git rm -r -q --cached --ignore-unmatch resources slides notes notes_extra contrib ai_memos .cache >/dev/null 2>&1 || true
 git add -A
+# GitHub は 100MB を超えるファイルを受け付けない
+big="$(git diff --cached --name-only -z | xargs -0 -I{} sh -c 'f="$1"; [ -f "$f" ] && [ "$(wc -c <"$f")" -gt 94371840 ] && echo "$f"' _ {} 2>/dev/null || true)"
+if [[ -n "$big" ]]; then
+  while IFS= read -r f; do git reset -q -- "$f"; c_warn "100MB を超えるので push から外しました: $f"; done <<<"$big"
+fi
 if git diff --cached --quiet; then
   c_ok "変更はありません"; exit 0
 fi

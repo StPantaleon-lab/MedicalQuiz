@@ -12,6 +12,9 @@
   - Nextcloud の共有リンク  https://ホスト/s/トークン  （パスワード付きなら  リンク|パスワード）
   - WebDAV                  webdav:https://ユーザー:パスワード@ホスト/remote.php/dav/files/ユーザー/フォルダ
   - 手元のフォルダ          /home/…/Nextcloud/医学資料 や ~/… （Nextcloud のデスクトップ同期など。いちばん確実）
+  - Nextcloud にログインして開いたフォルダのアドレス  http://ホスト/index.php/f/372/
+                            → 後ろに  |ユーザー名:アプリパスワード  を付ける（アプリパスワードは Nextcloud の
+                              設定 → セキュリティ → 「アプリパスワード」で作る。ログインパスワードは使わない）
   - Google Drive のフォルダ https://drive.google.com/drive/folders/…
 
 リンクの後ろに | で区切って書ける追加の指定（順不同）:
@@ -73,6 +76,8 @@ class Group:
             return "gdrive"
         if u.startswith("webdav:"):
             return "webdav"
+        if re.match(r"https?://.+?/(?:index\.php/)?f/\d+/?", u):
+            return "nextcloud_f"           # Nextcloud にログインして開いたフォルダのアドレス（共有リンクではない）
         if re.match(r"https?://", u):
             return "nextcloud" if re.search(r"/(?:index\.php/)?s/[A-Za-z0-9]+/?$", u) else "webdav"
         return "local"
@@ -155,6 +160,8 @@ def _split_auth(url: str):
 
 def dav_base(g: Group):
     """→ [(WebDAV の基点 URL, 認証)] 試す順"""
+    if g.kind == "nextcloud_f":
+        return [(_nc_folder(g), _nc_auth(g))]
     if g.kind == "nextcloud":
         m = re.match(r"(https?://.+?)/(?:index\.php/)?s/([A-Za-z0-9]+)/?$", g.url)
         host, tok = m.group(1), m.group(2)
@@ -162,6 +169,38 @@ def dav_base(g: Group):
                 (f"{host}/public.php/webdav/", (tok, g.password))]
     url, auth = _split_auth(g.url[len("webdav:"):] if g.url.startswith("webdav:") else g.url)
     return [(url.rstrip("/") + "/", auth)]
+
+
+def _nc_auth(g: Group):
+    u, _, pw = g.password.partition(":")
+    return (u, pw) if u and pw else None
+
+
+def _nc_folder(g: Group) -> str:
+    """…/index.php/f/372/ ＋ ユーザー名:アプリパスワード → …/remote.php/dav/files/ユーザー/フォルダ/ （ID からパスを引く）"""
+    m = re.match(r"(https?://.+?)/(?:index\.php/)?f/(\d+)", g.url)
+    host, fid = m.group(1), m.group(2)
+    auth = _nc_auth(g)
+    if not auth:
+        raise urllib.error.URLError("このリンクはログインが必要です。リンクの後ろに |ユーザー名:アプリパスワード を付けてください")
+    cache = g.dir / ".dav_base" if g.dir else None
+    body = (b'<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:nc="http://nextcloud.org/ns"><d:prop>'
+            b'<nc:meta-path-for-user/></d:prop></d:propfind>')
+    try:
+        with _req(f"{host}/remote.php/dav/meta/{fid}", "PROPFIND", auth, body, {"Depth": "0", "Content-Type": "application/xml"}, 15) as r:
+            root = ET.fromstring(r.read())
+        path = root.findtext(".//{http://nextcloud.org/ns}meta-path-for-user") or ""
+        if not path:
+            raise urllib.error.URLError("フォルダの場所を取得できませんでした（Nextcloud 17 以降が必要です）")
+        base = f"{host}/remote.php/dav/files/{urllib.parse.quote(auth[0])}{urllib.parse.quote(path.rstrip('/'))}/"
+        if cache:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(base, "utf-8")
+        return base
+    except urllib.error.URLError:
+        raise
+    except urllib.error.HTTPError:
+        raise
 
 
 NS = {"d": "DAV:"}
@@ -190,7 +229,17 @@ def propfind(url: str, auth, timeout=30, final: list | None = None) -> list[dict
 def reachable(g: Group, timeout=8) -> tuple[str, tuple | None, str]:
     """→ (使える基点 URL, 認証, エラー文)。届かなければ基点は ""。"""
     err, hint_http = "", False
-    for base, auth in dav_base(g):
+    try:
+        bases = dav_base(g)
+    except urllib.error.HTTPError as e:
+        why = "ユーザー名かアプリパスワードが違う" if e.code in (401, 403) else "リンクが違う（フォルダが見つからない）" if e.code == 404 else "サーバーのエラー"
+        return "", None, f"HTTP {e.code}（{why}）[{g.url}]"
+    except urllib.error.URLError as e:
+        bases = []
+        err = str(getattr(e, "reason", e))
+        if "ログイン" in err or "Nextcloud 17" in err:
+            return "", None, err
+    for base, auth in bases:
         try:
             fin: list = []
             propfind(base, auth, timeout, fin)
@@ -206,7 +255,7 @@ def reachable(g: Group, timeout=8) -> tuple[str, tuple | None, str]:
                 hint_http = True
         except Exception as e:  # noqa: BLE001
             err = str(getattr(e, "reason", e))
-    host = urllib.parse.urlsplit(dav_base(g)[0][0]).hostname or ""
+    host = urllib.parse.urlsplit(g.url.replace("webdav:", "")).hostname or ""
     hint = ""
     if hint_http:       # サーバーには届いている（Tailscale は関係ない）
         return "", None, err
@@ -462,6 +511,12 @@ def src_url(g: Group, rel: str) -> str:
             d, _, n = rel.rpartition("/")
             return (f"{m.group(1)}/index.php/s/{m.group(2)}/download?path={urllib.parse.quote('/' + d)}"
                     f"&files={urllib.parse.quote(n)}")
+    if g.kind == "nextcloud_f":
+        try:
+            base = (g.dir / ".dav_base").read_text("utf-8")
+        except OSError:
+            return ""
+        return base + q          # ログインした人だけが開ける（ブラウザで Nextcloud にログイン済みならそのまま開く）
     if g.kind == "webdav":
         sp = urllib.parse.urlsplit(u[7:] if u.startswith("webdav:") else u)
         host = sp.hostname + (f":{sp.port}" if sp.port else "")
