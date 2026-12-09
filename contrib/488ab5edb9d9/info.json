@@ -1,0 +1,29 @@
+{
+ "id": "488ab5edb9d9",
+ "user": "pelagius",
+ "subject": "消化器",
+ "orig_subject": "消化器",
+ "note": "",
+ "files": [
+  {
+   "name": "2023 消化器（後期）内科.pdf",
+   "size": 333123,
+   "parts": 1,
+   "ok": true
+  },
+  {
+   "name": "2024 消化器(後期) 解答.pdf",
+   "size": 66842189,
+   "parts": 4,
+   "ok": true
+  }
+ ],
+ "status": "pending",
+ "n_q": 0,
+ "n_new": 0,
+ "n_merged": 0,
+ "msg": null,
+ "at": 1796783658267,
+ "built": null,
+ "changed": 1796783684822
+}
