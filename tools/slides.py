@@ -383,6 +383,26 @@ def index_pages(files: list[SlideFile]) -> Tfidf:
     return tf
 
 
+def _postings(files: list) -> dict:
+    """{文字の並び: [(ファイル番号, ページ番号(0始まり), 重み)]} — 全ページと総当たりで比べずに済ませる"""
+    key = tuple(id(f) for f in files)
+    if _POST.get("key") == key:
+        return _POST["post"]
+    post: dict = {}
+    for fi, f in enumerate(files):
+        if not f.pdf:
+            continue
+        for pi, pv in enumerate(f.vecs):
+            for g, w in pv.items():
+                post.setdefault(g, []).append((fi, pi, w))
+    _POST.clear()
+    _POST.update(key=key, post=post)
+    return post
+
+
+_POST: dict = {}
+
+
 def question_text(q: dict) -> str:
     ans = [o.get("text", "") for o in q.get("options", []) if o.get("id") in q.get("answer", [])]
     return " ".join([q.get("stem", ""), " ".join(ans), (q.get("explanation") or "")[:600], q.get("topic", "") or ""])
@@ -395,22 +415,26 @@ def match_question(q: dict, files: list[SlideFile], tf: Tfidf, k: int = 3) -> li
         return []
     unit = q.get("unit") or ""
     known = unit and unit != "未分類"
+    post = _postings(files)
+    acc: dict = {}
+    for g, x in qv.items():
+        for fi, pi, w in post.get(g, ()):
+            acc[(fi, pi)] = acc.get((fi, pi), 0.0) + x * w
     scored = []
-    for fi, f in enumerate(files):
-        if not f.pdf:
-            continue
+    for (fi, pi), sc in acc.items():
+        f = files[fi]
         same = known and f.lec == unit
         # 同じ講義のファイルは弱い一致でも採用。別の講義のファイルは強く一致したときだけ
         need = 0.04 if same else (0.15 if known and f.lec else 0.11)
-        for pi, pv in enumerate(f.vecs):
-            if pv:
-                sc = _cos(qv, pv)
-                scored.append((sc * (1.35 if same else 1.0), sc >= need, fi, pi + 1))
+        scored.append((sc * (1.35 if same else 1.0), sc >= need, fi, pi + 1))
     scored.sort(reverse=True)
     out = [[fi, p, round(s, 3)] for s, ok, fi, p in scored if ok][:k]
     # その講義のファイルがあるのに候補に入らなかったら、そのファイルを開く（一致が弱ければ1ページ目）
     if known and not any(files[fi].lec == unit for fi, _, _ in out):
         best = next(((s, fi, p) for s, _, fi, p in scored if files[fi].lec == unit), None)
+        if best is None:     # 一致する文字が1つも無い → 総当たりのときと同じく、その講義の最後のファイルの1ページ目
+            fis = [fi for fi, f in enumerate(files) if f.pdf and f.lec == unit and any(f.vecs)]
+            best = (0.0, fis[-1], 1) if fis else None
         if best:
             out.append([best[1], best[2] if best[0] >= 0.03 else 1, round(best[0], 3)])
     return out
@@ -429,6 +453,8 @@ class GlobalIndex:
                         if txt.strip():
                             self.docs.append((subj, f.id, i + 1, txt))
         self.tf = Tfidf([_grams(d[3]) for d in self.docs])
+        import hashlib
+        self.sig = hashlib.sha1("|".join(f"{d[0]}:{d[1]}:{d[2]}" for d in self.docs).encode()).hexdigest()[:16]
         self.post: dict = {}
         for di, d in enumerate(self.docs):
             for g, w in self.tf.vec(_grams(d[3])).items():

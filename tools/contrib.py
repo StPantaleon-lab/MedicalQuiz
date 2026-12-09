@@ -169,6 +169,37 @@ def reference_paths(batches: list) -> list[tuple[str, Path]]:
     return out
 
 
+def _parse_cached(pdfs: list, subject: str, cache_dir: Path):
+    """PDF の読み取り（ページの描画・図の切り出し）は重いので、PDF と pdfq.py が前回と同じなら結果を使い回す。"""
+    import hashlib
+    import pickle
+    src = Path(__file__).with_name("pdfq.py").read_bytes()
+    h = hashlib.sha1(src + subject.encode())
+    for p in pdfs:
+        st = p.stat()
+        h.update(f"{p.name}|{st.st_size}|{st.st_mtime_ns}".encode())
+    d = cache_dir / "pdfparse"
+    f = d / (h.hexdigest()[:20] + ".pkl")
+    if f.exists():
+        try:
+            res, used = pickle.loads(f.read_bytes())
+            res.used = [pdfs[i] for i in used]
+            return res
+        except Exception:  # noqa: BLE001
+            pass
+    res = parse_pdf_set(pdfs, subject)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        used = [i for i, p in enumerate(pdfs) if p in set(res.used)]
+        keep = res.used
+        res.used = []
+        f.write_bytes(pickle.dumps((res, used)))
+        res.used = keep
+    except Exception:  # noqa: BLE001
+        pass
+    return res
+
+
 def load_batch(b: Batch, cache_dir: Path):
     """→ (notebooks, pdf_questions)。xlsx はノートとして、pdf はまとめて1セットとして読む。"""
     if getattr(b, "qs", None) is not None:      # スプレッドシート監視から来た問題（すでに問題の形）
@@ -183,7 +214,7 @@ def load_batch(b: Batch, cache_dir: Path):
             b.report.append(f"{p.name}: 読めませんでした（{e}）")
     if pdfs:
         try:
-            res = parse_pdf_set(pdfs, b.subject)
+            res = _parse_cached(pdfs, b.subject, cache_dir)
             pdf_qs = res.questions
             if pdf_qs:   # 問題として読めたPDF（問題冊子・別冊・正答表）は、文字にしたのでサイト側の元ファイルは不要
                 b.purge = [i for i, pp in enumerate(b.paths_all or b.paths) if pp in set(res.used)]

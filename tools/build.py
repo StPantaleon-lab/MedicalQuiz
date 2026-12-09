@@ -135,6 +135,47 @@ def main():
         print(f"  ⏱ {name}: {now - _lap[0]:.1f} 秒")
         _lap[0] = now
 
+    # 科目ごとの段階の内訳（最後に重い順に出す）
+    spent: dict = defaultdict(float)
+
+    class step:
+        def __init__(self, subj, name):
+            self.k = (subj, name)
+
+        def __enter__(self):
+            self.t = time.time()
+
+        def __exit__(self, *a):
+            spent[self.k] += time.time() - self.t
+
+    # 関連ページ・選択肢ごとの参考スライドの結果の控え（問題の文とスライドが前回と同じなら計算しない）
+    import pickle
+    memo_path = Path(args.cache) / "match_memo.pkl"
+    try:
+        memo_old = pickle.loads(memo_path.read_bytes())
+    except Exception:  # noqa: BLE001
+        memo_old = {}
+    memo_new: dict = {}
+
+    def memo(key, fn):
+        if key in memo_old:
+            v = memo_old[key]
+        elif key in memo_new:
+            v = memo_new[key]
+        else:
+            v = fn()
+        memo_new[key] = v
+        return v
+
+    def send_once(name, payload, fn):
+        h = sha(payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, sort_keys=True), n=16)
+        if sent_old.get(name) == h:
+            sent_new[name] = h
+            return False
+        fn()                      # 送れなかったときは控えを残さない（次回また送る）
+        sent_new[name] = h
+        return True
+
     password = os.environ.get("QUIZ_PASSWORD", "")
     if len(password) < 8:
         sys.exit("QUIZ_PASSWORD（8文字以上）を .env に設定してください。")
@@ -142,6 +183,16 @@ def main():
     fix_soft = os.environ.get("AI_FIX_SOFT", "1") != "0"
 
     remote = Remote(os.environ.get("WORKER_URL", ""), os.environ.get("WORKER_ADMIN_TOKEN", ""))
+    # Worker に送るもののうち、前回と同じ中身は送らない（.cache/sent.json に中身の控えを残す）
+    sent_path = Path(args.cache) / "sent.json"
+    try:
+        sent_old = json.loads(sent_path.read_text()) if not os.environ.get("RESEND_ALL") else {}
+    except Exception:  # noqa: BLE001
+        sent_old = {}
+    if sent_old.get("_url") != (remote.url or ""):
+        sent_old = {}
+    sent_new = {"_url": remote.url or ""}
+
     exp = remote.export() if not args.no_remote else {}
     overrides = {o["qid"]: o for o in exp.get("overrides", [])}
     reports = exp.get("reports", [])
@@ -322,6 +373,7 @@ def main():
 
     nonlocal_skipped = [0]
     print(f"{'科目':<14}{'過去問':>6}{'ｵﾘｼﾞﾅﾙ':>7}{'記述':>5}{'見取図':>6}{'検査':>5}{'AI講義':>6} | {'ルール':>5}{'AI補修':>6}{'除外':>5}{'追加':>5}{'統合':>5}")
+    pdf_have = None
     for subject in subjects:
         path = notes.get(subject)
         mg = Merger(subject)
@@ -329,7 +381,9 @@ def main():
         n_drop = 0
         nb = None
         if path:
+            _t = time.time()
             nb = load_notebook(path)
+            spent[(subject, "ノートの読み込み")] += time.time() - _t
             # 列が見つからないシート → AIで列対応を推定して読み直す
             if nb.sheet_problems:
                 col_map = {}
@@ -347,15 +401,18 @@ def main():
             mats = QG.sheet_materials(subject, path, "ノート") + QG.file_materials(subject, slide_pre[subject][1])
             materials_all += qg.material_list(mats)
             try:
-                qg.run(subject, mats, [q for q in qs if q.kind in ("disease", "exam")])
+                with step(subject, "オリジナル問題（資料の確認・生成）"):
+                    qg.run(subject, mats, [q for q in qs if q.kind in ("disease", "exam")])
             except Exception as e:  # noqa: BLE001
                 report_lines.append(f"[{subject}] オリジナル問題の自動生成に失敗: {e}")
             qs = qs + qg.load(subject)
             if lecture_n > 0:
                 for lec in nb.lectures:
                     qs.extend(ai.gen_lecture(subject, lec, lecture_n))
-            qs = qs + slide_quiz(subject, nb, "")
-            kept, dropped = refine(qs, subject, "")
+            with step(subject, "講義スライド内の問題（図の切り出し）"):
+                qs = qs + slide_quiz(subject, nb, "")
+            with step(subject, "ノートの問題の整理・AI補修"):
+                kept, dropped = refine(qs, subject, "")
             n_drop += len(dropped)
             for q in kept:
                 mg.add(q, owner, "notes", 0)
@@ -377,19 +434,23 @@ def main():
         if not path:
             nb_dropped = []
         for bt in [b for b in live if b.subject == subject]:
-            nbs, pqs = CB.load_batch(bt, cache_dir)
+            with step(subject, "追加データの読み込み（PDF など）"):
+                nbs, pqs = CB.load_batch(bt, cache_dir)
             qs = [q for x in nbs for q in x.questions] + pqs + [q for x in nbs for q in slide_quiz(subject, x, f"（追加: {bt.user}）")]
             for q in qs:
                 if bt.user != owner:
                     q.seed = ""          # xlsx の演習記録はノートの持ち主の分だけ使う
-            kept, dropped = refine(qs, subject, f"（追加: {bt.user}）")
+            with step(subject, "追加データの問題の整理・AI補修"):
+                kept, dropped = refine(qs, subject, f"（追加: {bt.user}）")
             n_drop += len(dropped)
             d0 = getattr(mg, "dups", 0)
+            _t = time.time()
             for q in kept:
                 r = mg.add(q, bt.user, bt.id, bt.at)
                 bt.n_q += 1
                 bt.n_new += r == "new"
                 bt.n_merged += r == "merged"
+            spent[(subject, "統合（重複の判定）")] += time.time() - _t
             # 答えが無いなどで使えない PDF の問題でも、画像は対応する既存の問題に付ける（図だけ補う目的の追加）
             n_img = 0
             got, miss = [], []
@@ -454,12 +515,16 @@ def main():
         if sfiles:
             viewable = [f for f in sfiles if f.pdf]
             slides_only = [f for f in viewable if not (f.rel.startswith("追加データ") or f.path.suffix.lower() in SL.DOCS)]
+            _t = time.time()
             tf = SL.index_pages(slides_only)
+            spent[(subject, "スライドの索引")] += time.time() - _t
             # 表示用 PDF を Worker に置く（内容が同じものは送らない）
             uploaded = set()
             if remote.enabled and not args.no_remote and viewable:
                 try:
-                    have = remote.list_pdfs()
+                    if pdf_have is None:
+                        pdf_have = remote.list_pdfs()      # Worker に置いてある PDF の一覧は最初の1回だけ取る
+                    have = pdf_have
                     for f in viewable:
                         if f.size > SL.KV_MAX:
                             report_lines.append(f"[{subject}] スライド {f.rel} は {f.size // 1048576}MB で大きすぎるため表示できません（{SL.KV_MAX // 1048576}MB まで。.env の SLIDE_MAX_MB で変えられます）")
@@ -467,6 +532,7 @@ def main():
                         if f.id not in have:
                             print(f"  スライドを送信: {f.rel}（{f.size // 1024}KB{'・分割して送信' if f.size > 24 * 1048576 else ''}）")
                             remote.put_pdf(f.id, f.pdf.read_bytes())
+                            have.add(f.id)
                         uploaded.add(f.id)
                 except Exception as e:  # noqa: BLE001
                     report_lines.append(f"[{subject}] スライドを Worker に送れませんでした: {e}")
@@ -475,12 +541,20 @@ def main():
                            **({"ref": 1} if f.rel.startswith("追加データ") or f.path.suffix.lower() in SL.DOCS else {})} for f in shown]
             _ids = {id(g) for g in slides_only}
             sl_shown = [f for f in shown if id(f) in _ids]   # 代表の関連ページは講義スライドから（参考資料は選択肢ごと・メモで使う）
+            _t = time.time()
+            msig = sha(subject, json.dumps([[f.id, f.lec or ""] for f in sl_shown]), json.dumps([f.id for f in shown]), n=16)
+            pos_in_shown = {id(g): i for i, g in enumerate(shown)}
             for q in kept:
-                m = SL.match_question(q.public(), sl_shown, tf)
-                if m:   # 番号は表示ファイル一覧（shown）の中の位置にそろえる
-                    m = [[next(i for i, g in enumerate(shown) if g is sl_shown[fi]), p_, s_] for fi, p_, s_ in m]
+                d_ = q.public()
+
+                def calc(d_=d_):
+                    m = SL.match_question(d_, sl_shown, tf)
+                    # 番号は表示ファイル一覧（shown）の中の位置にそろえる
+                    return [[pos_in_shown[id(sl_shown[fi])], p_, s_] for fi, p_, s_ in m]
+                m = memo(("m", msig, sha(SL.question_text(d_), d_.get("unit") or "", n=20)), calc)
                 if m:
                     slide_match[q.id] = m
+            spent[(subject, "問題ごとの関連スライドページ")] += time.time() - _t
             for f in sfiles:
                 report_lines.append(f"[{subject}] スライド {f.rel} → {f.lec or '講義不明'}"
                                     f"{'（' + f.how + '）' if f.how else ''}{'' if f.pdf else '［文字のみ・表示なし］'}")
@@ -490,7 +564,8 @@ def main():
             if ctx_slides:
                 ctx += f"\n\n# 講義資料（スライド等の元ファイルから抽出）\n{ctx_slides}"
             try:
-                remote.push_context(subject, ctx)
+                with step(subject, "AI質問用の文脈の送信"):
+                    send_once(f"ctx/{subject}", ctx, lambda: remote.push_context(subject, ctx))
                 ctx_info[subject] = (len(ctx_note), len(ctx_slides))
             except Exception as e:  # noqa: BLE001
                 report_lines.append(f"[{subject}] AI質問用の文脈を送れませんでした: {e}")
@@ -519,6 +594,7 @@ def main():
         unit_list = [{"id": u, "title": nb_units.get(u, ""), "count": units[u]} for u in sorted(units, key=unit_sort_key)]
         pub = []
         n_os = 0
+        _t = time.time()
         for q in kept:
             d = q.public()
             if q.id in slide_match:
@@ -526,9 +602,9 @@ def main():
             # 選択肢ごとの参考スライド（全科目から一番近いページ。サイトで変更可）
             os_ = {}
             for oid, txt in SL.option_texts(d).items():
-                hit = gidx.search(txt, subject)
+                hit = memo(("o", gidx.sig, subject, sha(txt, n=20)), lambda txt=txt: (gidx.search(txt, subject) or [None])[0])
                 if hit:
-                    os_[oid] = hit[0][:2]
+                    os_[oid] = hit[:2]
             if os_:
                 d["os"] = os_
                 n_os += 1
@@ -536,8 +612,10 @@ def main():
             if bt_:
                 d["bt"] = bt_ + (["notes"] if "notes" in getattr(q, "_bt", []) else [])
             pub.append(d)
+        spent[(subject, "選択肢ごとの参考スライド")] += time.time() - _t
         if n_os:
             print(f"  選択肢ごとの参考スライドを自動で割り当て: {n_os} 問")
+        _t = time.time()
         bundle = {"subject": subject, "units": unit_list, "questions": pub, "slides": slide_meta}
         fname = f"s_{sha(subject, n=12)}.json"
         (out / fname).write_text(json.dumps(seal(key, bundle)), "utf-8")
@@ -548,6 +626,7 @@ def main():
             pd = cache_dir / "plain"
             pd.mkdir(parents=True, exist_ok=True)
             (pd / f"{subject}.json").write_text(json.dumps(bundle, ensure_ascii=False, indent=1), "utf-8")
+        spent[(subject, "暗号化・書き出し")] += time.time() - _t
 
     # 古いファイルを掃除
     for p in out.glob("s_*.json"):
@@ -558,7 +637,7 @@ def main():
         print(line)
     if remote.enabled and not args.no_remote:
         try:
-            remote.put_cfg_json("materials", materials_all)
+            send_once("cfg/materials", materials_all, lambda: remote.put_cfg_json("materials", materials_all))
             remote.put_cfg_json("qgen_built", int(time.time() * 1000))
         except Exception as e:  # noqa: BLE001
             print(f"※ 資料の一覧を送れませんでした: {e}")
@@ -566,7 +645,7 @@ def main():
     if remote.enabled and not args.no_remote:
         try:
             for subj, rows in gidx.texts_by_subject().items():
-                remote.put_cfg_json(f"stext/{subj}", rows)
+                send_once(f"stext/{subj}", rows, lambda subj=subj, rows=rows: remote.put_cfg_json(f"stext/{subj}", rows))
             remote.put_cfg_json("slide_problems", [{"subject": s, "file": f, "why": why}
                                                    for s, (fo, _) in slide_pre.items() for f, why in SL.PROBLEMS_BY.get(str(fo), [])])
         except Exception as e:  # noqa: BLE001
@@ -601,6 +680,10 @@ def main():
             except Exception as e:  # noqa: BLE001
                 print(f"※ スプレッドシート監視の結果を Worker に書き戻せませんでした: {e}")
         try:
+            sent_path.write_text(json.dumps(sent_new))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
             remote.push_access(password, owner if owner != "ノート" else "")
         except Exception as e:  # noqa: BLE001
             print(f"※ Worker にパスワード情報を送れませんでした: {e}")
@@ -628,6 +711,16 @@ def main():
         report_lines.append(f"[報告] {r.get('subject', '')} {r.get('label') or r.get('qid')}（{r.get('by', '')}）: {r.get('comment', '')} → {state}")
 
     lap("科目ごとの問題作成・スライド対応付け・暗号化・書き出し")
+    by_name: dict = defaultdict(float)
+    for (sj, nm), v in spent.items():
+        by_name[nm] += v
+    print("    内訳（全科目の合計）: " + "、".join(f"{nm} {v:.1f}秒" for nm, v in sorted(by_name.items(), key=lambda x: -x[1]) if v >= 0.5))
+    top = sorted(spent.items(), key=lambda x: -x[1])[:6]
+    print("    重い順: " + "、".join(f"{sj}／{nm} {v:.1f}秒" for (sj, nm), v in top if v >= 0.5))
+    try:
+        memo_path.write_bytes(pickle.dumps(memo_new))
+    except Exception:  # noqa: BLE001
+        pass
     print(f"  ⏱ ビルド合計: {time.time() - _t0:.1f} 秒")
     rp = cache_dir / "build_report.txt"
     rp.parent.mkdir(parents=True, exist_ok=True)
