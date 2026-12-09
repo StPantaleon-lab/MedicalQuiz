@@ -782,6 +782,13 @@ async function admin(req, env, url) {
   const tok = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
   if (!env.ADMIN_TOKEN || tok !== env.ADMIN_TOKEN) throw fail(401, "admin token が違います");
   const p = url.pathname.slice(6), M = req.method;
+  if (p === "/pdfs" && M === "POST") { // 一覧をまとめて更新（書き込み1回）
+    const b = await req.json(), ids = new Set(JSON.parse((await env.KV.get("cfg:pdfs")) || "[]"));
+    for (const x of b.add || []) ids.add(x);
+    for (const x of b.del || []) ids.delete(x);
+    await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
+    return json({ ok: true, n: ids.size });
+  }
   if (p === "/pdfs" && M === "GET") {
     return json({ ids: JSON.parse((await env.KV.get("cfg:pdfs")) || "[]") });
   }
@@ -795,6 +802,7 @@ async function admin(req, env, url) {
       if (k < parts - 1) return json({ ok: true });
       await env.KV.put("pdfn:" + id, JSON.stringify({ n: parts, size: Number(url.searchParams.get("size")) || 0 }));
     } else await env.KV.put("pdf:" + id, await req.arrayBuffer());
+    if (url.searchParams.get("nolist")) return json({ ok: true }); // 一覧はあとでまとめて更新（KV の書き込み回数の節約）
     const ids = new Set(JSON.parse((await env.KV.get("cfg:pdfs")) || "[]")); ids.add(id);
     await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
     return json({ ok: true });
@@ -805,6 +813,7 @@ async function admin(req, env, url) {
     const meta = JSON.parse((await env.KV.get("pdfn:" + id)) || "null");
     if (meta) { for (let k = 0; k < meta.n; k++) await env.KV.delete(`pdf:${id}:${k}`); await env.KV.delete("pdfn:" + id); }
     await env.KV.delete("pdf:" + id);
+    if (url.searchParams.get("nolist")) return json({ ok: true });
     const ids = new Set(JSON.parse((await env.KV.get("cfg:pdfs")) || "[]")); ids.delete(id);
     await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
     return json({ ok: true });

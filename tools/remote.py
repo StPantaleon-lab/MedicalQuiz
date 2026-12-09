@@ -27,6 +27,10 @@ def access_token(password: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), ACCESS_SALT, ACCESS_ITER).hex()
 
 
+class KVQuota(Exception):
+    """Cloudflare の KV の1日の上限（無料プランは書き込み 1,000 回）に達した"""
+
+
 class Remote:
     def __init__(self, url: str, admin_token: str):
         self.url = (url or "").rstrip("/")
@@ -40,9 +44,22 @@ class Remote:
         req = urllib.request.Request(self.url + path, data=data, method=method, headers={
             "Authorization": f"Bearer {self.token}", "Content-Type": ctype,
             "User-Agent": "med-quiz-publish/1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            txt = r.read().decode("utf-8")
-            return json.loads(txt) if txt else {}
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                txt = r.read().decode("utf-8")
+                return json.loads(txt) if txt else {}
+        except urllib.error.HTTPError as e:
+            try:
+                msg = json.loads(e.read().decode("utf-8")).get("error", "")
+            except Exception:  # noqa: BLE001
+                msg = ""
+            if msg:
+                e.msg = f"{e.reason}: {msg}"     # Worker のエラー文（KV の上限など）を見えるように
+                if re.search(r"limit exceeded|too many requests|quota", msg, re.I):
+                    raise KVQuota(msg) from e
+            if e.code == 429:
+                raise KVQuota(str(e)) from e
+            raise
 
     def export(self) -> dict:
         if not self.enabled:
@@ -131,20 +148,27 @@ class Remote:
             return set()
         return set(self._req("GET", "/admin/pdfs").get("ids", []))
 
-    def put_pdf(self, pid: str, data: bytes):
+    def pdf_parts(self, size: int) -> int:
+        return 1 if size <= 24 * 1024 * 1024 else (size + 20 * 1024 * 1024 - 1) // (20 * 1024 * 1024)
+
+    def pdfs_update(self, add=(), dele=()):
+        if self.enabled and (add or dele):
+            self._req("POST", "/admin/pdfs", {"add": list(add), "del": list(dele)})
+
+    def put_pdf(self, pid: str, data: bytes, nolist: bool = False):
         """24MB を超えるもの（KV の1値の上限）は 20MB ずつに分けて送る。Worker が表示のときにつなげて返す。"""
         CH = 20 * 1024 * 1024
         if len(data) <= 24 * 1024 * 1024:
-            self._req("PUT", "/admin/pdf/" + pid, data, ctype="application/pdf", timeout=600)
+            self._req("PUT", "/admin/pdf/" + pid + ("?nolist=1" if nolist else ""), data, ctype="application/pdf", timeout=600)
             return
         n = (len(data) + CH - 1) // CH
         for k in range(n):
-            self._req("PUT", f"/admin/pdf/{pid}?parts={n}&part={k}&size={len(data)}", data[k * CH:(k + 1) * CH],
+            self._req("PUT", f"/admin/pdf/{pid}?parts={n}&part={k}&size={len(data)}" + ("&nolist=1" if nolist else ""), data[k * CH:(k + 1) * CH],
                       ctype="application/pdf", timeout=600)
 
-    def del_pdf(self, pid: str):
+    def del_pdf(self, pid: str, nolist: bool = False):
         if self.enabled:
-            self._req("DELETE", "/admin/pdf/" + pid)
+            self._req("DELETE", "/admin/pdf/" + pid + ("?nolist=1" if nolist else ""))
 
     def r2_info(self) -> dict:
         """{"enabled": bool, "max": バイト, "items": [{"id","size"}]}（R2 が無い・古い Worker なら enabled=False）"""

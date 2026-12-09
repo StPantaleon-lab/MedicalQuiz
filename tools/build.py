@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import base64
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -22,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from notebook import SHEETS, load_notebook, is_fatal, subject_from_filename, sha  # noqa: E402
 from ai_fix import AI  # noqa: E402
 from notebook import Option, raw_hash, validate  # noqa: E402
-from remote import Remote, notebook_text, norm_for_match, write_supplements  # noqa: E402
+from remote import KVQuota, Remote, notebook_text, norm_for_match, write_supplements  # noqa: E402
 import slides as SL  # noqa: E402
 import resources as RS  # noqa: E402
 import contrib as CB  # noqa: E402
@@ -235,6 +236,17 @@ def main():
     files_written = set()
 
     owner = os.environ.get("NOTE_OWNER", "") or "ノート"
+    # パスワード情報は最初に送る（後半で KV の上限に達しても、ログインできなくならないように）。中身が同じなら送らない
+    acc_sig = hashlib.sha256(f"{password}\0{owner}".encode()).hexdigest()[:16]
+    if remote.enabled and not args.no_remote:
+        if sent_old.get("_access") == acc_sig:
+            sent_new["_access"] = acc_sig
+        else:
+            try:
+                remote.push_access(password, owner if owner != "ノート" else "")
+                sent_new["_access"] = acc_sig
+            except Exception as e:  # noqa: BLE001
+                print(f"※ Worker にパスワード情報を送れませんでした: {e}")
     batches = [] if args.no_remote else CB.fetch(remote, root_dir() / "contrib")
     n_sl = CB.route_slides(batches, slides_root, find_slide_folder)
     if n_sl:
@@ -480,6 +492,59 @@ def main():
                 pass
         r2_used = sum(r2_have.values())
         have = pdf_list()
+        # KV の書き込みは無料プランだと1日 1,000 回まで。1回の publish で使う回数に上限を設け、残りは次回に回す
+        pend_p = cache_dir / "pdfs_pending.json"
+        try:
+            pend = json.loads(pend_p.read_text("utf-8"))
+        except (OSError, ValueError):
+            pend = {"add": [], "del": []}
+        if pend["add"] or pend["del"]:      # 前回、一覧の更新だけ失敗していた分
+            try:
+                remote.pdfs_update(pend["add"], pend["del"])
+                pend = {"add": [], "del": []}
+            except Exception:  # noqa: BLE001
+                pass
+        have |= set(pend["add"])
+        have -= set(pend["del"])
+        gate = {"left": int(os.environ.get("RESOURCE_KV_WRITES", "300")), "fails": 0, "stop": "", "deferred": 0}
+        added, removed = [], []
+
+        class _Later(Exception):
+            pass
+
+        def kv_put(pid, data, label=""):
+            n = remote.pdf_parts(len(data))
+            if gate["stop"] or n > gate["left"]:
+                gate["stop"] = gate["stop"] or "budget"
+                raise _Later()
+            if label:
+                print(label)
+            try:
+                remote.put_pdf(pid, data, nolist=True)
+            except KVQuota:
+                gate["stop"] = "quota"
+                raise _Later()
+            except Exception:
+                gate["fails"] += 1
+                if gate["fails"] >= 3:
+                    gate["stop"] = "fails"
+                raise
+            gate["left"] -= n
+            gate["fails"] = 0
+            have.add(pid)
+            added.append(pid)
+
+        def kv_del(pid):
+            if gate["stop"] == "quota":
+                return
+            try:
+                remote.del_pdf(pid, nolist=True)
+                have.discard(pid)
+                removed.append(pid)
+            except KVQuota:
+                gate["stop"] = "quota"
+            except Exception:  # noqa: BLE001
+                pass
         for f_, pg in remote.pin_pages():
             need_pages[f_].add(pg)
         ex_p = cache_dir / "excerpts.json"
@@ -487,11 +552,13 @@ def main():
             ex_old = json.loads(ex_p.read_text("utf-8"))
         except (OSError, ValueError):
             ex_old = {}
-        ex_new, r2_keep, n_st = {}, set(), defaultdict(int)
+        ex_new, ex_rng, r2_keep, n_st = {}, {}, set(), defaultdict(int)
         kv_bytes = 0
         warned = set()
         # R2 に置いてあるものを先に（上限の計算で、置き済みのものが押し出されないように）
-        for fid, (f, gk, subject) in sorted(planned.items(), key=lambda kv: (kv[0] not in r2_have, kv[1][0].pdf.stat().st_size)):
+        # 順番: R2 に置き済み → 科目が決まっている資料 → 科目が決まっていない資料（それぞれ小さい順）
+        for fid, (f, gk, subject) in sorted(planned.items(), key=lambda kv: (kv[0] not in r2_have, kv[1][2] in ("", "資料"),
+                                                                             kv[1][0].pdf.stat().st_size)):
             g = gmap.get(gk)
             mode = g.store if g else "auto"
             sz = f.pdf.stat().st_size
@@ -504,7 +571,7 @@ def main():
                 st = "kv" if sz <= SL.KV_MAX else "pages"
             elif mode == "pages":
                 st = "pages"
-            elif mode == "auto" and sz <= kv_auto:
+            elif mode == "auto" and sz <= kv_auto and (fid in have or kv_whole + sz <= kv_budget):
                 st = "kv"
             elif r2_on and r2_used + sz <= r2_max:
                 st, r2_used = "r2", r2_used + sz
@@ -525,9 +592,7 @@ def main():
                 try:
                     if st == "kv":
                         if fid not in have:
-                            print(f"  資料を送信: {f.rel}（{sz // 1024}KB{'・分割して送信' if sz > 24 * MB else ''}）")
-                            remote.put_pdf(fid, f.pdf.read_bytes())
-                            have.add(fid)
+                            kv_put(fid, f.pdf.read_bytes(), f"  資料を送信: {f.rel}（{sz // 1024}KB{'・分割して送信' if sz > 24 * MB else ''}）")
                         kv_bytes += sz
                     elif st == "r2":
                         if fid not in r2_have:
@@ -535,8 +600,7 @@ def main():
                             remote.put_r2(fid, f.pdf)
                         r2_keep.add(fid)
                         if fid in have:        # KV に置いていた分は消す（KV の 1GB を空ける）
-                            remote.del_pdf(fid)
-                            have.discard(fid)
+                            kv_del(fid)
                     elif st == "pages":
                         n = len(f.pages)
                         pages = {1, 2}
@@ -546,17 +610,25 @@ def main():
                         rng = RS.page_ranges(pages)
                         vid = sha(fid, json.dumps(rng), n=24)
                         if vid not in have:
-                            out = RS.make_excerpt(f.pdf, pages, cache_dir / "excerpt" / f"{vid}.pdf")
-                            print(f"  資料の抜粋を送信: {f.rel}（{len(pages)}/{n} ページ・{out.stat().st_size // 1024}KB）")
-                            remote.put_pdf(vid, out.read_bytes())
-                            have.add(vid)
-                            out.unlink(missing_ok=True)
+                            if gate["stop"] and ex_old.get(fid) in have:   # 今回は送れない → 前回の抜粋のまま
+                                vid = ex_old[fid]
+                                rng = json.loads((cache_dir / "excerpts_rng.json").read_text("utf-8")).get(fid, rng) \
+                                    if (cache_dir / "excerpts_rng.json").exists() else rng
+                            else:
+                                out = RS.make_excerpt(f.pdf, pages, cache_dir / "excerpt" / f"{vid}.pdf")
+                                try:
+                                    kv_put(vid, out.read_bytes(), f"  資料の抜粋を送信: {f.rel}（{len(pages)}/{n} ページ・{out.stat().st_size // 1024}KB）")
+                                finally:
+                                    out.unlink(missing_ok=True)
+                        ex_rng[fid] = rng
                         kv_bytes += sz * len(pages) // max(n, 1)
                         ex_new[fid] = vid
                         v.update({"v": vid, "x": rng})
                     if fid in have and st in ("pages", "link"):   # 全体を置いていたものは消す
-                        remote.del_pdf(fid)
-                        have.discard(fid)
+                        kv_del(fid)
+                except _Later:
+                    gate["deferred"] += 1
+                    v = None
                 except Exception as e:  # noqa: BLE001
                     report_lines.append(f"[{subject or '資料'}] {f.rel} を置けませんでした（{st}）: {e}"
                                         + ("→ 必要なページだけ置きます" if st == "r2" and _try == 1 else ""))
@@ -572,12 +644,32 @@ def main():
             uploaded_all.add(fid)
             n_st[st] += 1
         for fid, vid in ex_old.items():          # 古い抜粋を消す
-            if ex_new.get(fid) != vid and vid in have:
-                try:
-                    remote.del_pdf(vid)
-                except Exception:  # noqa: BLE001
-                    pass
+            if fid in ex_new and ex_new[fid] != vid and vid in have:
+                kv_del(vid)
+            elif fid not in ex_new and fid not in planned and vid in have:
+                kv_del(vid)
+            elif fid not in ex_new:
+                ex_new[fid] = vid                  # 今回送れなかった分は、前回の抜粋を覚えておく
         ex_p.write_text(json.dumps(ex_new), "utf-8")
+        try:
+            old_rng = json.loads((cache_dir / "excerpts_rng.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            old_rng = {}
+        (cache_dir / "excerpts_rng.json").write_text(json.dumps({**old_rng, **ex_rng}), "utf-8")
+        pend = {"add": sorted(set(pend["add"]) | set(added)), "del": sorted(set(pend["del"]) | set(removed))}
+        try:
+            remote.pdfs_update(pend["add"], pend["del"])
+            pend = {"add": [], "del": []}
+        except Exception as e:  # noqa: BLE001
+            print(f"  ※ 資料の一覧を更新できませんでした（次回の publish でやり直します）: {e}")
+        pend_p.write_text(json.dumps(pend), "utf-8")
+        if gate["stop"]:
+            why = {"quota": "Cloudflare の KV の1日の書き込み上限（無料プランは 1,000 回。日本時間の朝9時に戻ります）に達したため",
+                   "budget": f"1回の publish で送る上限（RESOURCE_KV_WRITES={os.environ.get('RESOURCE_KV_WRITES', '300')} 回）に達したため",
+                   "fails": "送信の失敗が続いたため"}[gate["stop"]]
+            msg = f"  ※ {why}、資料 {gate['deferred']} 個は今回送らず、次回の publish で送ります（それまではサイトに出ません）"
+            print(msg)
+            report_lines.append(msg.strip())
         for rid in set(r2_have) - r2_keep:   # R2 から別の置き方に変えたもの
             try:
                 remote.del_r2(rid)
@@ -944,10 +1036,6 @@ def main():
             sent_path.write_text(json.dumps(sent_new))
         except Exception:  # noqa: BLE001
             pass
-        try:
-            remote.push_access(password, owner if owner != "ノート" else "")
-        except Exception as e:  # noqa: BLE001
-            print(f"※ Worker にパスワード情報を送れませんでした: {e}")
     n_open = memos.open_count()
     if memos.written or n_open:
         print(f"AI補修メモ: 新規 {memos.written} 件／未対応 {n_open} 件（{memos.root}）→ ./publish.sh --memos で Claude に渡す zip を作れます")

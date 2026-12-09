@@ -150,8 +150,18 @@ async function boot() {
   catch { app().innerHTML = `<div class="card">問題データ（data/meta.json）が見つかりません。publish.sh でビルドしてください。</div>`; return; }
   const pw = localStorage.getItem(LS.pw) || sessionStorage.getItem(LS.pw);
   const user = localStorage.getItem(LS.user);
-  if (pw && user && (await unlock(pw, user, false))) return;
+  try {
+    if (pw && user && (await unlock(pw, user, false))) return;
+  } catch (e) { return bootError(e); }
   renderLock();
+}
+function bootError(e) { // 「読み込み中…」のまま止まらないように、原因を出す
+  console.error(e);
+  app().innerHTML = `<div class="card"><h3>読み込みに失敗しました</h3><p class="small">${esc(String(e?.message || e))}</p>
+    <p class="small muted">サーバー（Worker）側の一時的な不調のことがあります。少し待ってから再読み込みしてください。</p>
+    <p><button id="be-retry">再読み込み</button> <button class="ghost" id="be-out">ログインし直す</button></p></div>`;
+  $("#be-retry").onclick = () => location.reload();
+  $("#be-out").onclick = () => { localStorage.removeItem(LS.pw); sessionStorage.removeItem(LS.pw); location.reload(); };
 }
 
 async function unlock(pw, user, remember) {
@@ -228,7 +238,8 @@ function renderLock() {
   $("#f").onsubmit = async (e) => {
     e.preventDefault();
     $("#msg").textContent = "確認中…";
-    if (!(await unlock($("#pw").value, $("#user").value, $("#rem").checked))) $("#msg").textContent = "パスワードが違います。";
+    try { if (!(await unlock($("#pw").value, $("#user").value, $("#rem").checked))) $("#msg").textContent = "パスワードが違います。"; }
+    catch (err) { bootError(err); }
   };
 }
 
