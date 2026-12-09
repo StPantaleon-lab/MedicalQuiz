@@ -411,6 +411,8 @@ def collect(cfg: dict, cache: Path, owner: str):
         _built.append((key, file_hash(p)))
         by_subject: dict[str, list] = {}
         for q in qs:
+            if kind == "kokushi":          # 国試の分野は CBT と別に対応付ける（「国試/大分野/小分野」）
+                q.field_key = "国試/" + (q.field_key or "（分野なし）")
             found[q.field_key or "（分野なし）"] = found.get(q.field_key or "（分野なし）", 0) + 1
             q.subject = resolve(q.field_key, cfg, kind)      # 入れ先の分野（空だとサイトで回答後の表示が止まる）
             by_subject.setdefault(q.subject, []).append(q)

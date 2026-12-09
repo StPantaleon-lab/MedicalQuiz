@@ -274,3 +274,23 @@ table.qgt { width: 100%; margin-top: 4px; } table.qgt td, table.qgt th { padding
 .figprev { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .figitem { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12px; }
 .figitem img { max-width: 140px; max-height: 110px; object-fit: contain; border: 1px solid var(--line, #ddd); border-radius: 4px; }
+
+/* 分野の対応付け：CBT／国試 */
+.wkind { border: 1px solid var(--line, #ddd); border-radius: 8px; padding: 4px 8px; margin: 6px 0; }
+.wkind > .wsubs { padding-left: 8px; }
+
+/* 資料の割当 */
+.rtree { max-height: 60vh; overflow: auto; margin-top: 6px; border-top: 1px solid var(--line, #ddd); }
+.rtree .erow { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; padding-top: 3px; padding-bottom: 3px; }
+.rtree .erow > .grow { min-width: 0; overflow-wrap: anywhere; }
+.rtree .erow > button.wtog { flex: 0 1 auto; text-align: left; white-space: normal; }
+.rtree .erow select { flex: 0 0 auto; width: 13em; max-width: 45%; }
+.rrow .tag, .rdir .tag { margin-left: 4px; }
+.tag.warn, span.warn { color: #b45309; }
+
+/* 資料の抜粋: アプリに取り込んでいないページ */
+.sp-pg.miss { background: var(--card, #f6f6f6); display: flex; align-items: center; justify-content: center; outline: 1px dashed var(--line, #ccc); }
+.sp-miss { text-align: center; padding: 16px; max-width: 90%; }
+.sp-miss p { margin: 6px 0; }
+.sp-miss .btn { display: inline-block; padding: 6px 12px; border-radius: 8px; background: var(--accent, #2563eb); color: #fff; text-decoration: none; }
+#sp-msg .sp-miss { margin: 24px auto; }

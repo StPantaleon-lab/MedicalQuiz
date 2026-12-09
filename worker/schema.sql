@@ -131,3 +131,13 @@ CREATE TABLE IF NOT EXISTS memo_posts (       -- メモ（投稿形式。1問に
   updated  INTEGER
 );
 CREATE INDEX IF NOT EXISTS memo_posts_q ON memo_posts (qid);
+
+CREATE TABLE IF NOT EXISTS res_pins (         -- 資料群（スライド参照以外）ごとの「この問題の関連ページ」（全員で共有）
+  qid TEXT NOT NULL,
+  g TEXT NOT NULL,                             -- 資料群の key
+  file TEXT NOT NULL,
+  page INTEGER NOT NULL,
+  by TEXT,
+  at INTEGER,
+  PRIMARY KEY (qid, g)
+);

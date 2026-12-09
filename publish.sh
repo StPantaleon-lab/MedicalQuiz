@@ -172,7 +172,32 @@ init_worker() {
   c_ok "Worker をデプロイしました: $url"
 }
 
-worker_hash() { cat worker/src/*.js worker/schema.sql 2>/dev/null | sha1sum | cut -c1-12; }
+worker_hash() { cat worker/src/*.js worker/schema.sql worker/wrangler.toml 2>/dev/null | sha1sum | cut -c1-12; }
+
+ensure_r2() {  # .env に R2_BUCKET があれば、R2 のバケットを作って Worker につなぐ（大きな資料の置き場。合計 R2_MAX_GB まで）
+  [[ -n "${R2_BUCKET:-}" && -f worker/wrangler.toml ]] || return 0
+  local max="${R2_MAX_GB:-8}"
+  if ! grep -q 'binding = "R2"' worker/wrangler.toml; then
+    echo "R2 のバケット「$R2_BUCKET」を用意します…"
+    local out; out="$(cd worker && "${WRANGLER[@]}" r2 bucket create "$R2_BUCKET" 2>&1)" || {
+      grep -qi "already exists\|already own" <<<"$out" || {
+        c_warn "R2 のバケットを作れませんでした。Cloudflare のダッシュボードで R2 を有効にしてから、もう一度 ./publish.sh を実行してください（それまでは R2 を使わずに続けます）
+$out"; return 0; }
+    }
+    printf '\n[[r2_buckets]]\nbinding = "R2"\nbucket_name = "%s"\n' "$R2_BUCKET" >> worker/wrangler.toml
+    rm -f .cache/worker.sha      # 設定を変えたので再デプロイ
+  fi
+  # 上限（GB）は Worker の変数にも入れる（Worker 側でも超える送信を断る）
+  if ! grep -q "^R2_MAX_GB = \"$max\"" worker/wrangler.toml; then
+    python3 - "$max" <<'PY2'
+import re, sys, pathlib
+p = pathlib.Path("worker/wrangler.toml"); s = p.read_text(); v = f'R2_MAX_GB = "{sys.argv[1]}"'
+s = re.sub(r"(?m)^R2_MAX_GB = .*$", v, s) if re.search(r"(?m)^R2_MAX_GB = ", s) else s.replace("[vars]\n", "[vars]\n" + v + "\n", 1)
+p.write_text(s)
+PY2
+    rm -f .cache/worker.sha
+  fi
+}
 
 maybe_redeploy_worker() {  # Worker のコードが変わっていたら自動で再デプロイ
   [[ -f worker/wrangler.toml && -n "${WORKER_URL:-}" ]] || return 0
@@ -318,8 +343,16 @@ PY
   echo "取り込み待ちの追加データ ${n} 件／変更のあった監視スプレッドシート・設定 ${w} 件"
   IMPORTED+=("追加データ${n}件")
 fi
+ensure_r2
 maybe_redeploy_worker
-T0=$SECONDS; sync_slides; echo "⏱ 講義資料の同期 $((SECONDS-T0)) 秒"
+T0=$SECONDS; sync_slides
+# スライド参照（SLIDES_ROOT: Drive の一番上のフォルダ）とほかの資料群（RESOURCES: 家のサーバーなど）。
+# 届かないときは前回取り込んだ分をそのまま使うので、publish は止めない
+if [[ -n "${SLIDES_ROOT:-}${RESOURCES:-}" ]]; then
+  ensure_venv
+  PYTHONUNBUFFERED=1 .venv/bin/python tools/resources.py sync ${REFRESH_SLIDES:+--refresh} ${REFETCH_PATS:+--refetch "$REFETCH_PATS"} || c_warn "資料群の取得でエラーがありました（前回の分で続けます）"
+fi
+echo "⏱ 講義資料の同期 $((SECONDS-T0)) 秒"
 BUILD_ARGS=()
 [[ $NOAI -eq 1 ]] && BUILD_ARGS+=(--no-ai)
 echo "ビルド中…"

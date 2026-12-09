@@ -217,8 +217,9 @@ async function api(req, env, url) {
         const t = String(v || "").trim().slice(0, 60);
         if (t && !/[\/\\\u0000-\u001f]/.test(t)) map[String(k).slice(0, 120)] = t;
       }
-      const dflt = String(body.dflt || "").trim().slice(0, 60);
-      await env.KV.put("cfg:watch", JSON.stringify({ sheets, map, dflt: dflt && !/[\/\\\u0000-\u001f]/.test(dflt) ? dflt : "CBT", at: now() }));
+      const ok = (x) => x && !/[\/\\\u0000-\u001f]/.test(x);
+      const dflt = String(body.dflt || "").trim().slice(0, 60), dk = String(body.dflt_kokushi || "").trim().slice(0, 60);
+      await env.KV.put("cfg:watch", JSON.stringify({ sheets, map, dflt: ok(dflt) ? dflt : "CBT", dflt_kokushi: ok(dk) ? dk : "国試", at: now() }));
       return json({ ok: true });
     }
   }
@@ -353,6 +354,10 @@ async function api(req, env, url) {
     const id = p.slice(7);
     if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
     const H = { "content-type": "application/pdf", "cache-control": "private, max-age=2592000, immutable" };
+    if (env.R2) { // 大きな資料は R2 に置いてある（あれば優先）
+      const o = await env.R2.get("pdf/" + id);
+      if (o) return new Response(o.body, { headers: { ...H, "content-length": String(o.size) } });
+    }
     const body = await env.KV.get("pdf:" + id, { type: "stream" });
     if (body) return new Response(body, { headers: H });
     // 24MB を超える PDF は 20MB ずつに分けて置いてある → 順につないで返す（一度に持つのは1つ分だけ）
@@ -368,6 +373,40 @@ async function api(req, env, url) {
       },
     });
     return new Response(stream, { headers: { ...H, ...(meta.size ? { "content-length": String(meta.size) } : {}) } });
+  }
+  // ------------------------------------------------ 資料群（スライド参照・家のサーバーの資料など）の一覧と、科目の割当（publish なしで反映）
+  if (p === "/resfiles" && M === "GET") {
+    return json({ cat: JSON.parse((await env.KV.get("cfg:resfiles")) || "null"), assign: JSON.parse((await env.KV.get("cfg:resassign")) || "{}"),
+      owner: (await env.KV.get("cfg:owner")) || "" });
+  }
+  if (p === "/resassign" && M === "PUT") { // {key: "資料群:パス" または "資料群:フォルダ/", subject: 科目名 | "-"（使わない） | ""（自動に戻す）}
+    const owner = (await env.KV.get("cfg:owner")) || "";
+    if (owner && user !== owner) throw fail(403, "資料の割当はノートの持ち主だけが変更できます");
+    const items = Array.isArray(body.items) ? body.items : [{ key: body.key, subject: body.subject }];
+    const a = JSON.parse((await env.KV.get("cfg:resassign")) || "{}");
+    for (const it of items.slice(0, 500)) {
+      const k = String(it.key || "").slice(0, 400), v = String(it.subject ?? "").slice(0, 60);
+      if (!/^[\w]+:/.test(k)) throw fail(400, "不正な指定です");
+      if (v) a[k] = v; else delete a[k];
+    }
+    await env.KV.put("cfg:resassign", JSON.stringify(a));
+    return json({ ok: true, assign: a });
+  }
+  // 資料群ごとの「この問題の関連ページ」（スライド参照は /slidepin）
+  if (p === "/respins" && M === "GET") {
+    await extraMigrate(env);
+    const { results } = await env.DB.prepare("SELECT qid, g, file, page, by, at FROM res_pins").all();
+    return json({ pins: results });
+  }
+  if (p === "/respin" && M === "POST") {
+    await extraMigrate(env);
+    const qid = String(body.qid || ""), g = String(body.g || "").slice(0, 20);
+    if (!qid || !/^\w+$/.test(g)) throw fail(400, "qid / 資料群がありません");
+    if (!body.file) await env.DB.prepare("DELETE FROM res_pins WHERE qid = ? AND g = ?").bind(qid, g).run();
+    else await env.DB.prepare(
+      "INSERT INTO res_pins (qid, g, file, page, by, at) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(qid, g) DO UPDATE SET file=?3, page=?4, by=?5, at=?6",
+    ).bind(qid, g, String(body.file).slice(0, 40), Math.max(1, Number(body.page) || 1), user, now()).run();
+    return json({ ok: true });
   }
   if (p === "/slidepins" && M === "GET") {
     const { results } = await env.DB.prepare("SELECT qid, file, page, by, at FROM slide_pins").all();
@@ -540,6 +579,7 @@ async function extraMigrate(env) { // 古いDBにも memos / opt_pins を作る�
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS opt_pins (qid TEXT NOT NULL, opt TEXT NOT NULL, file TEXT NOT NULL, page INTEGER NOT NULL, by TEXT, at INTEGER, PRIMARY KEY (qid, opt))").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS memo_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, qid TEXT NOT NULL, subject TEXT, title TEXT, body TEXT, refs TEXT, shared INTEGER NOT NULL DEFAULT 1, archived INTEGER NOT NULL DEFAULT 0, at INTEGER, updated INTEGER)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS memo_posts_q ON memo_posts (qid)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS res_pins (qid TEXT NOT NULL, g TEXT NOT NULL, file TEXT NOT NULL, page INTEGER NOT NULL, by TEXT, at INTEGER, PRIMARY KEY (qid, g))").run();
   if (!(await env.KV.get("cfg:memo_migrated"))) { // 旧メモ（1問1件・自分だけ）を投稿形式へ。自分だけのまま移す
     await env.DB.prepare("INSERT INTO memo_posts (user, qid, subject, title, body, refs, shared, archived, at, updated) SELECT user, qid, subject, '', body, refs, 0, 0, at, at FROM memos").run();
     await env.KV.put("cfg:memo_migrated", "1");
@@ -725,6 +765,18 @@ async function ask(env, body) {
   return new Response(r.body.pipeThrough(ts), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
 }
 
+// ====================================================================== R2
+function r2Max(env) { return Math.round((Number(env.R2_MAX_GB) || 8) * 2 ** 30); }
+async function r2List(env) {
+  const out = []; let cursor;
+  do {
+    const r = await env.R2.list({ prefix: "pdf/", cursor, limit: 1000 });
+    for (const o of r.objects) out.push({ id: o.key.slice(4), size: o.size });
+    cursor = r.truncated ? r.cursor : undefined;
+  } while (cursor);
+  return out;
+}
+
 // ====================================================================== 管理（publish.sh から）
 async function admin(req, env, url) {
   const tok = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
@@ -746,6 +798,54 @@ async function admin(req, env, url) {
     const ids = new Set(JSON.parse((await env.KV.get("cfg:pdfs")) || "[]")); ids.add(id);
     await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
     return json({ ok: true });
+  }
+  if (p.startsWith("/pdf/") && M === "DELETE") { // 使わなくなった抜粋 PDF・R2 に移した PDF を KV から消す（容量の節約）
+    const id = p.slice(5);
+    if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
+    const meta = JSON.parse((await env.KV.get("pdfn:" + id)) || "null");
+    if (meta) { for (let k = 0; k < meta.n; k++) await env.KV.delete(`pdf:${id}:${k}`); await env.KV.delete("pdfn:" + id); }
+    await env.KV.delete("pdf:" + id);
+    const ids = new Set(JSON.parse((await env.KV.get("cfg:pdfs")) || "[]")); ids.delete(id);
+    await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
+    return json({ ok: true });
+  }
+  // ------------------------------------------------ R2（大きな資料の置き場。無料枠を超えないよう、合計サイズに上限を設ける）
+  if (p === "/r2" && M === "GET") {
+    if (!env.R2) return json({ enabled: false });
+    return json({ enabled: true, max: r2Max(env), items: await r2List(env) });
+  }
+  if (p.startsWith("/r2/")) {
+    if (!env.R2) throw fail(503, "R2 が設定されていません（.env の R2_BUCKET → ./publish.sh）");
+    const id = p.slice(4);
+    if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
+    const key = "pdf/" + id, q = url.searchParams;
+    if (M === "DELETE") { await env.R2.delete(key); return json({ ok: true }); }
+    if (M === "POST" && q.get("start") !== null) { // 分割アップロードの開始（ここで上限を確かめる）
+      const size = Number(q.get("size")) || 0, items = await r2List(env);
+      const used = items.filter((x) => x.id !== id).reduce((a, x) => a + x.size, 0);
+      if (used + size > r2Max(env)) throw fail(507, `R2 の上限（${(r2Max(env) / 2 ** 30).toFixed(2)}GB）を超えるので置きません（使用中 ${(used / 2 ** 30).toFixed(2)}GB）`);
+      const up = await env.R2.createMultipartUpload(key, { httpMetadata: { contentType: "application/pdf" } });
+      return json({ upload: up.uploadId });
+    }
+    if (M === "PUT" && q.get("upload")) {
+      const up = env.R2.resumeMultipartUpload(key, q.get("upload"));
+      const part = await up.uploadPart(Number(q.get("part")), req.body);
+      return json({ part: part.partNumber, etag: part.etag });
+    }
+    if (M === "POST" && q.get("complete")) {
+      const up = env.R2.resumeMultipartUpload(key, q.get("complete"));
+      const { parts = [] } = await req.json();
+      await up.complete(parts.map((x) => ({ partNumber: x.part, etag: x.etag })));
+      return json({ ok: true });
+    }
+    if (M === "POST" && q.get("abort")) { await env.R2.resumeMultipartUpload(key, q.get("abort")).abort().catch(() => {}); return json({ ok: true }); }
+  }
+  if (p === "/pinpages" && M === "GET") { // 📌 されたページ（抜粋 PDF に必ず入れる）
+    const out = [];
+    for (const t of ["slide_pins", "res_pins", "opt_pins"]) {
+      try { const { results } = await env.DB.prepare(`SELECT file, page FROM ${t}`).all(); out.push(...results.map((r) => [r.file, r.page])); } catch (e) {}
+    }
+    return json({ pins: out });
   }
   if (p === "/imgs" && M === "GET") {
     return json({ ids: JSON.parse((await env.KV.get("cfg:imgs")) || "[]") });

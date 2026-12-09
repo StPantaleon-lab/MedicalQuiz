@@ -142,6 +142,56 @@ class Remote:
             self._req("PUT", f"/admin/pdf/{pid}?parts={n}&part={k}&size={len(data)}", data[k * CH:(k + 1) * CH],
                       ctype="application/pdf", timeout=600)
 
+    def del_pdf(self, pid: str):
+        if self.enabled:
+            self._req("DELETE", "/admin/pdf/" + pid)
+
+    def r2_info(self) -> dict:
+        """{"enabled": bool, "max": バイト, "items": [{"id","size"}]}（R2 が無い・古い Worker なら enabled=False）"""
+        if not self.enabled:
+            return {"enabled": False}
+        try:
+            return self._req("GET", "/admin/r2")
+        except Exception:  # noqa: BLE001
+            return {"enabled": False}
+
+    def put_r2(self, pid: str, path, part_mb: int = 50):
+        """R2 に分割アップロード（Worker の1リクエストは 100MB まで）。上限を超えるときは Worker が断る。"""
+        size = Path(path).stat().st_size
+        up = self._req("POST", f"/admin/r2/{pid}?start&size={size}", b"")["upload"]
+        parts, ch = [], part_mb * 1048576
+        try:
+            with open(path, "rb") as f:
+                n = 1
+                while True:
+                    b = f.read(ch)
+                    if not b:
+                        break
+                    r = self._req("PUT", f"/admin/r2/{pid}?upload={urllib.request.quote(up)}&part={n}", b,
+                                  ctype="application/octet-stream", timeout=900)
+                    parts.append(r)
+                    n += 1
+            self._req("POST", f"/admin/r2/{pid}?complete={urllib.request.quote(up)}", {"parts": parts})
+        except Exception:
+            try:
+                self._req("POST", f"/admin/r2/{pid}?abort={urllib.request.quote(up)}", b"")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+
+    def del_r2(self, pid: str):
+        if self.enabled:
+            self._req("DELETE", "/admin/r2/" + pid)
+
+    def pin_pages(self) -> set:
+        """サイトで 📌 されたページ（ファイル ID, ページ）"""
+        if not self.enabled:
+            return set()
+        try:
+            return {(f, int(pg)) for f, pg in self._req("GET", "/admin/pinpages").get("pins", [])}
+        except Exception:  # noqa: BLE001
+            return set()
+
     def mark_merged(self, ids):
         if self.enabled and ids:
             self._req("POST", "/admin/supplements/merged", {"ids": list(ids)})

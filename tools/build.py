@@ -24,6 +24,7 @@ from ai_fix import AI  # noqa: E402
 from notebook import Option, raw_hash, validate  # noqa: E402
 from remote import Remote, notebook_text, norm_for_match, write_supplements  # noqa: E402
 import slides as SL  # noqa: E402
+import resources as RS  # noqa: E402
 import contrib as CB  # noqa: E402
 import sheetwatch as SW  # noqa: E402
 from merge import Merger  # noqa: E402
@@ -83,6 +84,12 @@ def apply_override(q, ov) -> bool:
     if "修正済" not in q.flags:
         q.flags.append("修正済")
     return True
+
+
+class _Rel:
+    """科目の自動割当に渡す（パスと文字だけ）"""
+    def __init__(self, rel, pages):
+        self.rel, self.pages = rel, pages
 
 
 def find_slide_folder(root: Path, subject: str):
@@ -253,14 +260,70 @@ def main():
     if not subjects:
         sys.exit(f"{args.notes} に xlsx がなく、サイトから追加されたデータもありません。")
     # 講義スライド・参考資料を全科目ぶん先に読む（選択肢ごとの参考スライドは科目をまたいで探すため）
-    slide_pre = {}
+    #   スライド参照: slides/ の下全部（slides/〔科目〕/ の昔の置き方と、SLIDES_ROOT で取った slides/_root/）
+    #   ほかの資料群: RESOURCES（resources/〔名前〕/ や手元のフォルダ）
+    #   科目は「フォルダ名・ファイル名 → 内容 → 同じフォルダの多数派」で自動で決め、サイトでの手動割当を上書きで使う
+    res_assign = {} if args.no_remote else (remote.get_cfg_json("resassign", {}) or {})
+    groups_ = RS.groups()
+    sub_dirs = {}
     for subject in subjects:
         sfolder = find_slide_folder(slides_root, subject)
         if sfolder and sfolder.name != subject:
-            print(f"  講義スライド: slides/{subject}/ がないので slides/{sfolder.name}/ を使います（.env の SLIDES_GDRIVE の科目名を「{subject}」にすると確実です）")
-        sfolder = sfolder or (slides_root / subject)
+            print(f"  講義スライド: slides/{subject}/ がないので slides/{sfolder.name}/ を使います")
+        if sfolder:
+            sub_dirs.setdefault(sfolder.name, subject)
+    cat_files = []          # サイトで科目を付け替えられる資料の一覧（[資料群, ファイル, 自動の科目, 根拠]）
+    fixed_text: dict = defaultdict(str)
+    loose = []              # 科目フォルダの外（_root・科目に当たらないフォルダ）
+    if slides_root.is_dir():
+        for top in sorted(x for x in slides_root.iterdir() if x.is_dir() and not x.name.startswith(".")):
+            fs = SL.load_folder(top, cache_dir / "slides_pdf")
+            for f in fs:
+                f.full = (top.name + "/" + f.rel) if top.name != "_root" else f.rel
+            if top.name in sub_dirs:
+                for f in fs:
+                    cat_files.append([RS.SLIDES, f, sub_dirs[top.name], f"slides/{top.name}/ フォルダ"])
+                    fixed_text[sub_dirs[top.name]] += " " + " ".join(f.pages)[:20000]
+            else:
+                loose += fs
+    if loose:
+        auto = RS.auto_assign([_Rel(f.full, f.pages) for f in loose], subjects, fixed_text)
+        for f in loose:
+            a = auto.get(f.full, ("", ""))
+            cat_files.append([RS.SLIDES, f, a[0], a[1]])
+    for g in groups_[1:]:
+        if not (g.dir and g.dir.is_dir()):
+            if g.url:
+                print(f"  資料群「{g.name}」: まだ取り込んだ資料がありません（{g.dir}）")
+            continue
+        fs = SL.load_folder(g.dir, cache_dir / "slides_pdf")
+        for f in fs:
+            f.full = f.rel
+        auto = RS.auto_assign([_Rel(f.full, f.pages) for f in fs], subjects, fixed_text)
+        for f in fs:
+            a = auto.get(f.full, ("", ""))
+            cat_files.append([g.key, f, a[0], a[1]])
+    for row in cat_files:      # サイトでの手動割当（「-」は使わない）
+        row.append(RS.effective(res_assign, row[0], row[1].full, row[2]))
+    res_pre: dict = defaultdict(lambda: defaultdict(list))   # 資料群 → 科目 → ファイル
+    _dup = set()
+    for gk, f, a, why, eff in cat_files:
+        if eff and eff != "-" and eff in subjects and (gk, eff, f.id or f.full) not in _dup:   # 同じ中身は1回だけ
+            _dup.add((gk, eff, f.id or f.full))
+            res_pre[gk][eff].append(f)
+    slide_pre = {}
+    for subject in subjects:
+        sfolder = find_slide_folder(slides_root, subject) or (slides_root / subject)
         refs = CB.reference_paths([b for b in live if b.subject == subject])
-        slide_pre[subject] = (sfolder, SL.load_folder(sfolder, cache_dir / "slides_pdf", extra=refs))
+        extra = SL.load_folder(slides_root / "\0none", cache_dir / "slides_pdf", extra=refs) if refs else []
+        for f in extra:
+            f.full = f.rel
+        slide_pre[subject] = (sfolder, list(res_pre[RS.SLIDES].get(subject, [])) + extra)
+    n_un = sum(1 for r in cat_files if not r[4])
+    if cat_files:
+        print(f"  資料: {len(cat_files)} 個（" + "・".join(f"{g.name} {sum(1 for r in cat_files if r[0] == g.key)}" for g in groups_
+                                                    if any(r[0] == g.key for r in cat_files))
+              + (f"。科目が決まらない {n_un} 個はサイトの設定画面「資料の割当」で選べます" if n_un else "") + "）")
     lap("追加データ・監視シート・講義資料の読み込み")
     # オリジナル問題の自動生成（設定はサイトの設定画面の奥。分野ごとの数・優先する資料）
     qcfg = {} if args.no_remote else (remote.get_cfg_json("qgen", {}) or {})
@@ -373,7 +436,158 @@ def main():
 
     nonlocal_skipped = [0]
     print(f"{'科目':<14}{'過去問':>6}{'ｵﾘｼﾞﾅﾙ':>7}{'記述':>5}{'見取図':>6}{'検査':>5}{'AI講義':>6} | {'ルール':>5}{'AI補修':>6}{'除外':>5}{'追加':>5}{'統合':>5}")
-    pdf_have = None
+    uploaded_all: set = set()
+    planned: dict = {}                    # 表示する資料（ファイル ID → [ファイル, 資料群]）。置き方は最後にまとめて決める
+    need_pages: dict = defaultdict(set)   # 抜粋 PDF に入れるページ（問題の関連ページ・📌）
+
+    def ensure_uploaded(files, subject="", gk=RS.SLIDES):
+        """表示する資料として登録する → 表示できる ID。実際に送るのは最後（finalize_storage）"""
+        ok = set()
+        if not (remote.enabled and not args.no_remote):
+            return ok
+        for f in files:
+            if f.pdf:
+                planned.setdefault(f.id, [f, gk, subject])
+                ok.add(f.id)
+        return ok
+
+    def note_pages(lst):
+        for fid, pg, *_x in lst or []:
+            if isinstance(fid, str):
+                need_pages[fid].add(int(pg))
+
+    def finalize_storage():
+        """資料ごとに置き方を決めて送る → {ファイル ID: {"st": 置き方, "v": 表示用の ID, "x": 入っているページ, "src": 元ファイル}}
+        kv: 全体を KV ／ r2: 全体を R2（合計 R2_MAX_GB まで）／ pages: 必要なページだけ（ほかは白紙）／ link: 置かない"""
+        views = {}
+        if not (remote.enabled and not args.no_remote) or not planned:
+            return views
+        MB = 1048576
+        kv_auto = int(float(os.environ.get("RESOURCE_KV_MB", "15")) * MB)
+        pad = int(os.environ.get("RESOURCE_PAGE_PAD", "1"))
+        gmap = {g.key: g for g in groups_}
+        info = remote.r2_info()
+        r2_on = bool(info.get("enabled"))
+        r2_have = {x["id"]: x["size"] for x in info.get("items", [])} if r2_on else {}
+        r2_max = int(info.get("max") or 0)
+        for rid in [i for i in r2_have if i not in planned]:   # 使わなくなった R2 の資料は先に消す（上限の空きを作る）
+            try:
+                remote.del_r2(rid)
+                r2_have.pop(rid)
+            except Exception:  # noqa: BLE001
+                pass
+        r2_used = sum(r2_have.values())
+        have = pdf_list()
+        for f_, pg in remote.pin_pages():
+            need_pages[f_].add(pg)
+        ex_p = cache_dir / "excerpts.json"
+        try:
+            ex_old = json.loads(ex_p.read_text("utf-8"))
+        except (OSError, ValueError):
+            ex_old = {}
+        ex_new, r2_keep, n_st = {}, set(), defaultdict(int)
+        kv_bytes = 0
+        warned = set()
+        # R2 に置いてあるものを先に（上限の計算で、置き済みのものが押し出されないように）
+        for fid, (f, gk, subject) in sorted(planned.items(), key=lambda kv: (kv[0] not in r2_have, kv[1][0].pdf.stat().st_size)):
+            g = gmap.get(gk)
+            mode = g.store if g else "auto"
+            sz = f.pdf.stat().st_size
+            src = RS.src_url(g, f.full) if g and gk != RS.SLIDES or (g and g.open_tmpl) else ""
+            if mode in ("auto", "r2") and fid in r2_have:
+                st = "r2"
+            elif mode == "link":
+                st = "link" if src else "pages"
+            elif mode == "kv":
+                st = "kv" if sz <= SL.KV_MAX else "pages"
+            elif mode == "pages":
+                st = "pages"
+            elif mode == "auto" and sz <= kv_auto:
+                st = "kv"
+            elif r2_on and r2_used + sz <= r2_max:
+                st, r2_used = "r2", r2_used + sz
+            else:
+                if mode == "r2" or (r2_on and gk not in warned):
+                    warned.add(gk)
+                    report_lines.append(f"[{subject or '資料'}] {f.rel}: " + ("R2 が設定されていないので" if not r2_on else
+                                        f"R2 の上限（{r2_max / 1073741824:.2f}GB）を超えるので") + "、必要なページだけ置きます")
+                st = "kv" if gk == RS.SLIDES and sz <= SL.KV_MAX else "pages"
+            for _try in (1, 2):
+                v = {"st": st, **({"src": src} if src else {})}
+                try:
+                    if st == "kv":
+                        if fid not in have:
+                            print(f"  資料を送信: {f.rel}（{sz // 1024}KB{'・分割して送信' if sz > 24 * MB else ''}）")
+                            remote.put_pdf(fid, f.pdf.read_bytes())
+                            have.add(fid)
+                        kv_bytes += sz
+                    elif st == "r2":
+                        if fid not in r2_have:
+                            print(f"  資料を R2 に送信: {f.rel}（{sz / MB:.1f}MB）")
+                            remote.put_r2(fid, f.pdf)
+                        r2_keep.add(fid)
+                        if fid in have:        # KV に置いていた分は消す（KV の 1GB を空ける）
+                            remote.del_pdf(fid)
+                            have.discard(fid)
+                    elif st == "pages":
+                        n = len(f.pages)
+                        pages = {1, 2}
+                        for pg in need_pages.get(fid, ()):
+                            pages.update(range(pg - pad, pg + pad + 1))
+                        pages = {x for x in pages if 1 <= x <= n}
+                        rng = RS.page_ranges(pages)
+                        vid = sha(fid, json.dumps(rng), n=24)
+                        if vid not in have:
+                            out = RS.make_excerpt(f.pdf, pages, cache_dir / "excerpt" / f"{vid}.pdf")
+                            print(f"  資料の抜粋を送信: {f.rel}（{len(pages)}/{n} ページ・{out.stat().st_size // 1024}KB）")
+                            remote.put_pdf(vid, out.read_bytes())
+                            have.add(vid)
+                            out.unlink(missing_ok=True)
+                        kv_bytes += sz * len(pages) // max(n, 1)
+                        ex_new[fid] = vid
+                        v.update({"v": vid, "x": rng})
+                    if fid in have and st in ("pages", "link"):   # 全体を置いていたものは消す
+                        remote.del_pdf(fid)
+                        have.discard(fid)
+                except Exception as e:  # noqa: BLE001
+                    report_lines.append(f"[{subject or '資料'}] {f.rel} を置けませんでした（{st}）: {e}"
+                                        + ("→ 必要なページだけ置きます" if st == "r2" and _try == 1 else ""))
+                    if st == "r2" and _try == 1:
+                        r2_used -= sz
+                        st = "pages"
+                        continue
+                    v = None
+                break
+            if v is None:
+                continue
+            views[fid] = v
+            uploaded_all.add(fid)
+            n_st[st] += 1
+        for fid, vid in ex_old.items():          # 古い抜粋を消す
+            if ex_new.get(fid) != vid and vid in have:
+                try:
+                    remote.del_pdf(vid)
+                except Exception:  # noqa: BLE001
+                    pass
+        ex_p.write_text(json.dumps(ex_new), "utf-8")
+        for rid in set(r2_have) - r2_keep:   # R2 から別の置き方に変えたもの
+            try:
+                remote.del_r2(rid)
+            except Exception:  # noqa: BLE001
+                pass
+        names = {"kv": "Worker", "r2": "R2", "pages": "抜粋", "link": "リンクのみ"}
+        print("  資料の置き場所: " + "・".join(f"{names[k]} {v_}" for k, v_ in n_st.items() if v_)
+              + (f"（R2 {r2_used / 1073741824:.2f}/{r2_max / 1073741824:.2f}GB）" if r2_on else "")
+              + (f"（KV の資料 約{kv_bytes / 1073741824:.2f}GB。無料プランは KV 全体で 1GB まで）" if kv_bytes > 0.7 * 1073741824 else ""))
+        return views
+
+    _pdfs: list = []
+
+    def pdf_list():
+        if not _pdfs:
+            _pdfs.append(remote.list_pdfs())      # Worker に置いてある PDF の一覧は最初の1回だけ取る
+        return _pdfs[0]
+
     for subject in subjects:
         path = notes.get(subject)
         mg = Merger(subject)
@@ -519,42 +733,47 @@ def main():
             tf = SL.index_pages(slides_only)
             spent[(subject, "スライドの索引")] += time.time() - _t
             # 表示用 PDF を Worker に置く（内容が同じものは送らない）
-            uploaded = set()
-            if remote.enabled and not args.no_remote and viewable:
-                try:
-                    if pdf_have is None:
-                        pdf_have = remote.list_pdfs()      # Worker に置いてある PDF の一覧は最初の1回だけ取る
-                    have = pdf_have
-                    for f in viewable:
-                        if f.size > SL.KV_MAX:
-                            report_lines.append(f"[{subject}] スライド {f.rel} は {f.size // 1048576}MB で大きすぎるため表示できません（{SL.KV_MAX // 1048576}MB まで。.env の SLIDE_MAX_MB で変えられます）")
-                            continue
-                        if f.id not in have:
-                            print(f"  スライドを送信: {f.rel}（{f.size // 1024}KB{'・分割して送信' if f.size > 24 * 1048576 else ''}）")
-                            remote.put_pdf(f.id, f.pdf.read_bytes())
-                            have.add(f.id)
-                        uploaded.add(f.id)
-                except Exception as e:  # noqa: BLE001
-                    report_lines.append(f"[{subject}] スライドを Worker に送れませんでした: {e}")
+            uploaded = ensure_uploaded(viewable, subject)
             shown = [f for f in viewable if f.id in uploaded or args.no_remote]
             slide_meta = [{"id": f.id, "name": f.rel, "lec": f.lec, "pages": len(f.pages),
                            **({"ref": 1} if f.rel.startswith("追加データ") or f.path.suffix.lower() in SL.DOCS else {})} for f in shown]
             _ids = {id(g) for g in slides_only}
             sl_shown = [f for f in shown if id(f) in _ids]   # 代表の関連ページは講義スライドから（参考資料は選択肢ごと・メモで使う）
             _t = time.time()
-            msig = sha(subject, json.dumps([[f.id, f.lec or ""] for f in sl_shown]), json.dumps([f.id for f in shown]), n=16)
-            pos_in_shown = {id(g): i for i, g in enumerate(shown)}
+            msig = sha(subject, json.dumps([[f.id, f.lec or ""] for f in sl_shown]), n=16)
             for q in kept:
                 d_ = q.public()
 
                 def calc(d_=d_):
-                    m = SL.match_question(d_, sl_shown, tf)
-                    # 番号は表示ファイル一覧（shown）の中の位置にそろえる
-                    return [[pos_in_shown[id(sl_shown[fi])], p_, s_] for fi, p_, s_ in m]
-                m = memo(("m", msig, sha(SL.question_text(d_), d_.get("unit") or "", n=20)), calc)
+                    # ファイルは ID で持つ（サイトで科目を付け替えても、どのファイルのどのページかは変わらない）
+                    return [[sl_shown[fi].id, p_, s_] for fi, p_, s_ in SL.match_question(d_, sl_shown, tf)]
+                m = memo(("m2", msig, sha(SL.question_text(d_), d_.get("unit") or "", n=20)), calc)
                 if m:
                     slide_match[q.id] = m
+                    note_pages(m)
             spent[(subject, "問題ごとの関連スライドページ")] += time.time() - _t
+        # ほかの資料群（家のサーバーなど）：この科目に割り当たった資料の中から、問題ごとの関連ページ
+        res_match: dict = defaultdict(dict)
+        for g in groups_[1:]:
+            gfs = [f for f in res_pre[g.key].get(subject, []) if f.pdf]
+            if not gfs:
+                continue
+            _t = time.time()
+            up = ensure_uploaded(gfs, subject, g.key)
+            gfs = [f for f in gfs if f.id in up or args.no_remote]
+            if gfs:
+                gtf = SL.index_pages(gfs)
+                gsig = sha(g.key, json.dumps([f.id for f in gfs]), n=16)
+                for q in kept:
+                    d_ = q.public()
+
+                    def calc(d_=d_):
+                        return [[gfs[fi].id, p_, s_] for fi, p_, s_ in SL.match_question(dict(d_, unit=""), gfs, gtf)]
+                    m = memo(("r", gsig, sha(SL.question_text(d_), n=20)), calc)
+                    if m:
+                        res_match[q.id][g.key] = m
+                        note_pages(m)
+            spent[(subject, f"資料群「{g.name}」の関連ページ")] += time.time() - _t
             for f in sfiles:
                 report_lines.append(f"[{subject}] スライド {f.rel} → {f.lec or '講義不明'}"
                                     f"{'（' + f.how + '）' if f.how else ''}{'' if f.pdf else '［文字のみ・表示なし］'}")
@@ -599,6 +818,8 @@ def main():
             d = q.public()
             if q.id in slide_match:
                 d["sl"] = slide_match[q.id]
+            if res_match.get(q.id):
+                d["rs"] = res_match[q.id]
             # 選択肢ごとの参考スライド（全科目から一番近いページ。サイトで変更可）
             os_ = {}
             for oid, txt in SL.option_texts(d).items():
@@ -641,10 +862,40 @@ def main():
             remote.put_cfg_json("qgen_built", int(time.time() * 1000))
         except Exception as e:  # noqa: BLE001
             print(f"※ 資料の一覧を送れませんでした: {e}")
+    # 資料の一覧（サイトで科目を付け替える・資料群ボタンで開く）。科目の決まらない資料も表示できるよう置いておく
+    catalog = {"groups": [{"key": g.key, "name": g.name} for g in groups_], "files": []}
+    for r in cat_files:
+        if r[4] != "-" and r[1].pdf and r[1].id not in planned:
+            ensure_uploaded([r[1]], "資料", r[0])
+    with step("資料", "資料の置き場所（KV・R2・抜粋）"):
+        views = finalize_storage()
+    seen_ids = set()
+    for gk, f, a, why, eff in cat_files:
+        if not f.pdf or (gk, f.id) in seen_ids or not (f.id in uploaded_all or args.no_remote):
+            continue
+        seen_ids.add((gk, f.id))
+        catalog["files"].append({"id": f.id, "g": gk, "path": f.full, "name": f.rel, "pages": len(f.pages), "auto": a, "why": why,
+                                 "lec": f.lec if eff == a else "", **({"ref": 1} if f.path.suffix.lower() in SL.DOCS else {}),
+                                 **views.get(f.id, {})})
+    print(f"  資料の一覧: {len(catalog['files'])} 個")
+    # 文字検索用（スライド参照以外の資料群・科目の決まらない資料も探せるように）
+    extra_rows: dict = defaultdict(list)
+    in_gidx = {d[1] for d in gidx.docs}
+    for gk, f, a, why, eff in cat_files:
+        if (gk, f.id) in seen_ids and f.id not in in_gidx:
+            bucket = eff if eff and eff != "-" and eff in subjects else "（未割当）"
+            extra_rows[bucket] += [{"f": f.id, "p": i + 1, "t": re.sub(r"\s+", " ", t)[:4000]} for i, t in enumerate(f.pages) if t.strip()]
+            in_gidx.add(f.id)
+    if args.plain:
+        (Path(args.cache) / "plain" / "_resfiles.json").write_text(json.dumps(catalog, ensure_ascii=False, indent=1), "utf-8")
     # スライド内の文字検索（サイトで全科目を検索）用の文字と、読めなかった資料の一覧を Worker に置く
     if remote.enabled and not args.no_remote:
         try:
-            for subj, rows in gidx.texts_by_subject().items():
+            send_once("cfg/resfiles", catalog, lambda: remote.put_cfg_json("resfiles", catalog))
+            rows_by = gidx.texts_by_subject()
+            for k, v in extra_rows.items():
+                rows_by.setdefault(k, []).extend(v)
+            for subj, rows in rows_by.items():
                 send_once(f"stext/{subj}", rows, lambda subj=subj, rows=rows: remote.put_cfg_json(f"stext/{subj}", rows))
             remote.put_cfg_json("slide_problems", [{"subject": s, "file": f, "why": why}
                                                    for s, (fo, _) in slide_pre.items() for f, why in SL.PROBLEMS_BY.get(str(fo), [])])
