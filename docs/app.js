@@ -1516,9 +1516,11 @@ function resCands(q, g) { // 資料群（スライド参照以外）の、この
   for (const [fid, p] of q.rs?.[g] || []) add(fid, p, "");
   return out;
 }
+const groupHasFiles = (g) => Object.values(S.resBy?.[g] || {}).some((l) => l.length);
 function resButtons(q) { // 問題の画面の「教科書」などのボタン（その科目に資料があるか、関連ページがあるとき）
   if (!S.online) return "";
-  return resGroups().filter((g) => g.key !== "slides" && (slideFiles(q.subject, g.key).length || resCands(q, g.key).length))
+  // その科目に割り当てた資料がなくても、資料群に資料があればボタンは出す（押すと、割り当てられている科目の資料を開く）
+  return resGroups().filter((g) => g.key !== "slides" && (slideFiles(q.subject, g.key).length || resCands(q, g.key).length || groupHasFiles(g.key)))
     .map((g) => `<button data-rg="${esc(g.key)}" title="資料群「${esc(g.name)}」から、この問題に関係するところを開く">📚 ${esc(g.name)}</button>`).join("");
 }
 function bindResButtons(q) {
@@ -1691,6 +1693,10 @@ function openSlides0(subject, q, keepPage, fid, page) {
   SV.subject = subject; SV.q = q; SV.files = slideFiles(subject, SV.g); SV.cands = SV.g === "slides" ? slideCands(subject, q) : resCands(q, SV.g);
   if (!SV.files.length && SV.g !== "slides" && SV.cands.length) { // 関連ページは別の科目の資料にある
     const f = fileInfo(SV.cands[0].fid); if (f && f.subject !== subject) return openSlides0(f.subject, q, false, SV.cands[0].fid, SV.cands[0].page);
+  }
+  if (!SV.files.length && SV.g !== "slides" && groupHasFiles(SV.g)) { // この科目には割り当てていない → 資料群の中身を見せて、設定で割り当てられるようにする
+    const by = S.resBy[SV.g], alt = Object.keys(by).find((n) => n !== subject && n !== UNASSIGNED && by[n].length) || (by[UNASSIGNED]?.length ? UNASSIGNED : "");
+    if (alt && alt !== subject) { toast(`この科目に割り当てた「${groupName(SV.g)}」の資料はまだありません（設定 → 資料の割当 で科目を決められます）`); return openSlides0(alt, q, false, null, 1); }
   }
   if (!SV.files.length) { toast(SV.g === "slides" ? "この科目の講義スライドはありません" : `この科目の「${groupName(SV.g)}」の資料はありません`); return; }
   SV.open = true; el.hidden = false; applyLayout();
