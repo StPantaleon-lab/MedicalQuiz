@@ -12,12 +12,12 @@
    "ok": true
   }
  ],
- "status": "pending",
+ "status": "failed",
  "n_q": 0,
  "n_new": 0,
  "n_merged": 0,
- "msg": null,
+ "msg": "",
  "at": 1796790520125,
- "built": null,
+ "built": 1796791096643,
  "changed": 1796790520944
 }
