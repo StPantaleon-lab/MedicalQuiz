@@ -5,7 +5,7 @@
 //  - AI補足の保存
 // 認証: サイトのパスワードから作ったトークン（X-Access）。管理用は Bearer ADMIN_TOKEN。
 
-const MAX_FILE = 120 * 1048576, CHUNK = 20 * 1048576; // データ追加の1ファイルの上限（20MBずつに分けて送る）
+const MAX_FILE = 300 * 1048576, CHUNK = 20 * 1048576; // データ追加の1ファイルの上限（20MBずつに分けて送る）
 const blobKeys = (id, n, f) => (f && f.parts > 1 ? [...Array(f.parts).keys()].map((k) => `contrib:${id}:${n}:${k}`) : [`contrib:${id}:${n}`]);
 const JSON_H = { "content-type": "application/json; charset=utf-8" };
 const now = () => Date.now();
@@ -47,7 +47,7 @@ const json = (o, status = 200) => new Response(JSON.stringify(o), { status, head
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
 async function sha256hex(s) {
-  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  const b = await crypto.subtle.digest("SHA-256", typeof s === "string" ? new TextEncoder().encode(s) : s);
   return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
 
@@ -65,7 +65,7 @@ async function api(req, env, url) {
   const user = await auth(req, env);
   const p = url.pathname.slice(4); // "/api" を除く
   const M = req.method;
-  const rawUpload = M === "PUT" && (/^\/contrib\/[0-9a-f]{12}\/\d+(?:\/\d+)?$/.test(p) || p === "/memofile"); // ファイル本体のアップロード（JSONではない）
+  const rawUpload = (M === "PUT" && (/^\/contrib\/[0-9a-f]{12}\/\d+(?:\/\d+)?$/.test(p) || p === "/memofile")) || (M === "POST" && p === "/qimg"); // ファイル本体のアップロード（JSONではない）
   const body = (M === "POST" || M === "PUT") && !rawUpload ? await req.json().catch(() => ({})) : {};
 
   // ------------------------------------------------ PIN（ユーザー名の本人確認）
@@ -143,13 +143,29 @@ async function api(req, env, url) {
   if (p === "/report" && M === "POST") {
     await bump(env, user, "report", 100);
     const q = body.question || {};
+    const mode = body.mode === "content" ? "content" : "format", target = FORMATS[body.target] ? body.target : "auto";
+    const comment = reportTag(mode, target) + String(body.comment || "").slice(0, 1000);
     await env.DB.prepare("INSERT INTO reports (qid, subject, label, comment, raw_hash, by, at) VALUES (?,?,?,?,?,?,?)")
-      .bind(body.qid, body.subject || "", q.label || "", body.comment || "", body.raw_hash || "", user, now()).run();
+      .bind(body.qid, body.subject || "", q.label || "", comment, body.raw_hash || "", user, now()).run();
     if (!body.ai) return json({ ok: true });
-    const fixed = await aiFix(env, q, body.raw || {}, body.comment || "");
+    const fixed = await aiFix(env, q, body.raw || {}, comment);
     if (!fixed.ok) return json({ ok: true, fixed: null, reason: fixed.reason });
+    fixed.data.images = Array.isArray(q.images) ? q.images : undefined; // 追加した図は残す
     await putOverride(env, body.qid, fixed.data, "ai", body.raw_hash, user);
-    return json({ ok: true, fixed: fixed.data });
+    return json({ ok: true, fixed: fixed.data, note: fixed.data._note || "" });
+  }
+  // 問題に図を足す（画像を置いて ID を返す。問題への反映は /override で images を送る）
+  if (p === "/qimg" && M === "POST") {
+    await bump(env, user, "qimg", 60);
+    const type = (req.headers.get("content-type") || "").split(";")[0];
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(type)) throw fail(400, "png / jpeg / webp / gif の画像を送ってください");
+    const buf = await req.arrayBuffer();
+    if (buf.byteLength > 8 * 1048576) throw fail(413, "画像は 8MB までです");
+    const id = (await sha256hex(buf)).slice(0, 20);
+    await env.KV.put("img:" + id, buf, { metadata: { type } });
+    const ids = new Set(JSON.parse((await env.KV.get("cfg:imgs")) || "[]")); ids.add(id);
+    await env.KV.put("cfg:imgs", JSON.stringify([...ids]));
+    return json({ ok: true, id });
   }
   if (p === "/reports" && M === "GET") {
     const { results } = await env.DB.prepare("SELECT * FROM reports ORDER BY at DESC LIMIT 300").all();
@@ -245,7 +261,7 @@ async function api(req, env, url) {
       if (c.user !== user || c.status !== "uploading") throw fail(403, "このデータには追加できません");
       if (!files[n]) throw fail(400, "ファイル番号が不正です");
       // 大きなファイルは 20MB ずつ分けて送られてくる（KV の1値は 25MiB まで）。?parts=K の最後の分が届いたら完了
-      const k = m[3] === undefined ? 0 : Number(m[3]), parts = Math.max(1, Math.min(8, Number(url.searchParams.get("parts")) || 1));
+      const k = m[3] === undefined ? 0 : Number(m[3]), parts = Math.max(1, Math.min(16, Number(url.searchParams.get("parts")) || 1));
       const buf = await req.arrayBuffer();
       if (buf.byteLength > CHUNK) throw fail(413, "1回に送れるのは 20MB までです");
       await env.KV.put(parts > 1 ? `contrib:${c.id}:${n}:${k}` : `contrib:${c.id}:${n}`, buf);
@@ -336,9 +352,22 @@ async function api(req, env, url) {
   if (p.startsWith("/slide/") && M === "GET") {
     const id = p.slice(7);
     if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
+    const H = { "content-type": "application/pdf", "cache-control": "private, max-age=2592000, immutable" };
     const body = await env.KV.get("pdf:" + id, { type: "stream" });
-    if (!body) throw fail(404, "スライドが見つかりません（publish し直してください）");
-    return new Response(body, { headers: { "content-type": "application/pdf", "cache-control": "private, max-age=2592000, immutable" } });
+    if (body) return new Response(body, { headers: H });
+    // 24MB を超える PDF は 20MB ずつに分けて置いてある → 順につないで返す（一度に持つのは1つ分だけ）
+    const meta = JSON.parse((await env.KV.get("pdfn:" + id)) || "null");
+    if (!meta) throw fail(404, "スライドが見つかりません（publish し直してください）");
+    let k = 0;
+    const stream = new ReadableStream({
+      async pull(ctl) {
+        if (k >= meta.n) { ctl.close(); return; }
+        const b = await env.KV.get(`pdf:${id}:${k++}`, { type: "arrayBuffer" });
+        if (!b) { ctl.error(new Error("スライドの一部が見つかりません")); return; }
+        ctl.enqueue(new Uint8Array(b));
+      },
+    });
+    return new Response(stream, { headers: { ...H, ...(meta.size ? { "content-length": String(meta.size) } : {}) } });
   }
   if (p === "/slidepins" && M === "GET") {
     const { results } = await env.DB.prepare("SELECT qid, file, page, by, at FROM slide_pins").all();
@@ -540,8 +569,19 @@ async function putOverride(env, qid, data, kind, rawHash, user) {
   ).bind(qid, JSON.stringify(data), kind, rawHash || "", user, now()).run();
 }
 
+function checkImages(d) {
+  if (d.images === undefined) return null;
+  if (!Array.isArray(d.images) || d.images.length > 30) return "図の指定が不正です";
+  for (const i of d.images) if (!i || !/^[0-9a-f]{8,40}$/.test(String(i.id))) return "図の ID が不正です";
+  d.images = d.images.map((i) => ({ id: String(i.id), w: Number(i.w) || 0, h: Number(i.h) || 0, cap: String(i.cap || "").slice(0, 200) }));
+  return null;
+}
+
 function checkQuestion(d) {
   if (!d || typeof d !== "object") return "データがありません";
+  const ie = checkImages(d);
+  if (ie) return ie;
+  if (Object.keys(d).every((k) => k === "images" || k.startsWith("_"))) return d.images ? null : "データがありません"; // 図だけの修正
   if (!d.stem || String(d.stem).length < 2) return "問題文が空です";
   if (d.kind === "written") return null;
   const opts = d.options || [];
@@ -580,18 +620,52 @@ const FIX_SYSTEM = `あなたは医学試験問題データの整形係です。
 - pattern には、元のセルの何が崩れていて、どういう決まりなら機械的（正規表現や分割規則）に直せるかを短く書く。rule_possible は、同じ崩れ方が他の問題にも出そうで、規則で直せそうなら true。
 出力は {"ok":true,"kind":"past","stem":"","options":[{"id":"a","text":"","expl":""}],"answer":["a"],"explanation":"","hint":"","pattern":{"what":"","rule":"","rule_possible":true}} または {"ok":false,"reason":""} のJSONのみ。`;
 
+// 報告の種類と、作り直す形式（コメントの先頭に［…］で残す。publish 時に未修正の報告を直すときにも読む）
+const FORMATS = {
+  auto: ["自動", "元のセルと利用者のコメントから、本来の出題形式を判断する。"],
+  ox: ["○×", "○×（正誤）問題として作り直す。1つの文の正誤なら options は [{\"id\":\"○\",\"text\":\"正しい\"},{\"id\":\"×\",\"text\":\"誤り\"}]、answer は [\"○\"] か [\"×\"]。複数の文それぞれの正誤を問う問題なら、各文を選択肢 a,b,c… にして stem を「正しいものをすべて選べ。」とし、answer に正しい文の id をすべて入れる。"],
+  single: ["1つ選ぶ", "正解が1つの選択問題として作り直す（answer は1つ）。"],
+  multi: ["複数選ぶ", "正解が複数の選択問題として作り直す（stem に「2つ選べ」「すべて選べ」など数が分かる言い方を残す）。"],
+  written: ["記述", "選択肢のない記述問題（kind=\"written\"、options=[]、explanation の先頭に「【解答】…」）として作り直す。"],
+};
+const reportTag = (mode, target) => (mode === "content" ? "［内容の訂正］" : `［形式→${FORMATS[target][0]}］`);
+function parseTag(comment) {
+  const m = String(comment || "").match(/^［(内容の訂正|形式→([^］]+))］/);
+  if (!m) { // 以前の報告（種類の印が無い）はコメントの言葉から推し量る
+    const t = String(comment || "");
+    const fmt = /形式|記述扱い|○×|〇×|選択肢が(省略|ない|無い|崩れ|混ざ)|記述問題/.test(t);
+    const target = /○×|〇×|正誤/.test(t) ? "ox" : /^\s*記述問題\s*$|記述問題に|記述にすべき/.test(t) ? "written" : "auto";
+    return { mode: !fmt && /正解|正答|誤り|間違|正しくは|ではなく/.test(t) ? "content" : "format", target, text: t };
+  }
+  const target = Object.keys(FORMATS).find((k) => FORMATS[k][0] === m[2]) || "auto";
+  return { mode: m[1] === "内容の訂正" ? "content" : "format", target, text: String(comment).slice(m[0].length) };
+}
+
+const CORRECT_SYSTEM = `あなたは医学試験問題の校閲者です。利用者が、問題文・選択肢・正解・解説の誤りを指摘しています。
+規則:
+- 指摘を医学的に検証する。指摘が正しい（または問題として成り立たない誤記がある）ときだけ、その箇所を訂正した版を作る。指摘と関係のない所は変えない。
+- 指摘が誤り・根拠が不十分・判断できないときは ok=false とし、reason に「なぜ元のままでよいか／何が分からないか」を日本語で簡潔に書く（利用者に表示する）。
+- 正解を変えたときは、各選択肢の expl もそれに合わせて直す。
+- explanation の末尾に「【訂正】何をどう直したか（利用者の指摘による）」を1〜2文で付ける。note にも同じ内容を短く書く。
+- answer は options の id の配列。○×問題の options は [{"id":"○","text":"正しい"},{"id":"×","text":"誤り"}]。
+出力は {"ok":true,"kind":"past","stem":"","options":[{"id":"a","text":"","expl":""}],"answer":["a"],"explanation":"","hint":"","note":""} または {"ok":false,"reason":""} のJSONのみ。`;
+
 async function aiFix(env, q, raw, comment) {
-  const user = JSON.stringify({ 利用者のコメント: comment, 現在の表示: {
+  const tag = parseTag(comment);
+  const sys = tag.mode === "content" ? CORRECT_SYSTEM : FIX_SYSTEM + "\n- 作り直す形式: " + FORMATS[tag.target][1];
+  const user = JSON.stringify({ 利用者のコメント: tag.text, 現在の表示: {
     stem: q.stem, options: q.options, answer: q.answer, explanation: q.explanation, kind: q.kind }, 元のセル: raw });
-  const r = await deepseek(env, [{ role: "system", content: FIX_SYSTEM }, { role: "user", content: user }], { json: true, max_tokens: 4000 });
+  const r = await deepseek(env, [{ role: "system", content: sys }, { role: "user", content: user }], { json: true, max_tokens: 4000 });
   let d;
   try { d = JSON.parse((await r.json()).choices[0].message.content); } catch { return { ok: false, reason: "AIの応答を読めませんでした" }; }
   if (!d.ok) return { ok: false, reason: d.reason || "AIが修正できませんでした" };
+  const kind = d.kind === "written" || tag.target === "written" ? "written" : (q.kind === "written" ? "past" : q.kind || "past");
   const data = {
-    kind: d.kind === "written" ? "written" : (q.kind === "written" ? "past" : q.kind || "past"),
-    stem: String(d.stem || ""), options: (d.options || []).map((o) => ({ id: String(o.id), text: String(o.text || ""), expl: String(o.expl || "") })),
+    kind,
+    stem: String(d.stem || ""), options: kind === "written" ? [] : (d.options || []).map((o) => ({ id: String(o.id), text: String(o.text || ""), expl: String(o.expl || "") })),
     answer: (d.answer || []).map(String), explanation: String(d.explanation || ""), hint: String(d.hint || q.hint || ""),
     _pattern: d.pattern && typeof d.pattern === "object" ? d.pattern : null, _comment: String(comment || "").slice(0, 500),
+    _note: String(d.note || "").slice(0, 300),
   };
   const err = checkQuestion(data);
   return err ? { ok: false, reason: "AIの修正版が不完全でした（" + err + "）" } : { ok: true, data };
@@ -662,7 +736,13 @@ async function admin(req, env, url) {
   if (p.startsWith("/pdf/") && M === "PUT") {
     const id = p.slice(5);
     if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
-    await env.KV.put("pdf:" + id, await req.arrayBuffer());
+    const parts = Number(url.searchParams.get("parts")) || 1, k = Number(url.searchParams.get("part")) || 0;
+    if (parts > 1) { // 大きな PDF は分けて届く。最後の分が届いたら一覧に載せる
+      const buf = await req.arrayBuffer();
+      await env.KV.put(`pdf:${id}:${k}`, buf);
+      if (k < parts - 1) return json({ ok: true });
+      await env.KV.put("pdfn:" + id, JSON.stringify({ n: parts, size: Number(url.searchParams.get("size")) || 0 }));
+    } else await env.KV.put("pdf:" + id, await req.arrayBuffer());
     const ids = new Set(JSON.parse((await env.KV.get("cfg:pdfs")) || "[]")); ids.add(id);
     await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
     return json({ ok: true });
@@ -767,6 +847,16 @@ async function admin(req, env, url) {
     const { ids = [] } = await req.json();
     for (const id of ids) await env.DB.prepare("UPDATE supplements SET merged = 1 WHERE id = ?").bind(Number(id)).run();
     return json({ ok: true });
+  }
+  // publish 時：修正版の無い報告を AI で直す（「報告だけ」で送られたもの）
+  if (p === "/reports/fix" && M === "POST") {
+    const b = await req.json();
+    const r = await env.DB.prepare("SELECT * FROM reports WHERE id = ?").bind(Number(b.id)).first();
+    if (!r) throw fail(404, "報告が見つかりません");
+    const fixed = await aiFix(env, b.question || {}, b.raw || {}, r.comment || "");
+    if (!fixed.ok) return json({ ok: false, reason: fixed.reason });
+    await putOverride(env, r.qid, fixed.data, "ai", b.raw_hash || r.raw_hash, r.by || "publish");
+    return json({ ok: true, data: fixed.data });
   }
   if (p === "/reports/close" && M === "POST") {
     const { ids = [] } = await req.json();

@@ -265,3 +265,12 @@ table.qgt { width: 100%; margin-top: 4px; } table.qgt td, table.qgt th { padding
 
 /* pdf.js が文字の計測用に body へ入れる隠しキャンバス（既定 300×150）。CSS が無いと黒い帯として見えるので隠す */
 .hiddenCanvasElement { position: absolute !important; top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important; display: none !important; }
+
+/* 不備の報告・修正 */
+.rtabs { gap: 6px; flex-wrap: wrap; margin: 6px 0 10px; }
+.pastezone { border: 2px dashed var(--line, #ccc); border-radius: 8px; padding: 18px; text-align: center; color: var(--muted, #777); cursor: text; }
+.pastezone:focus { outline: 2px solid var(--accent, #3b82f6); }
+.linklike { text-decoration: underline; cursor: pointer; }
+.figprev { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.figitem { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12px; }
+.figitem img { max-width: 140px; max-height: 110px; object-fit: contain; border: 1px solid var(--line, #ddd); border-radius: 4px; }

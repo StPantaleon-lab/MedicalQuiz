@@ -132,7 +132,15 @@ class Remote:
         return set(self._req("GET", "/admin/pdfs").get("ids", []))
 
     def put_pdf(self, pid: str, data: bytes):
-        self._req("PUT", "/admin/pdf/" + pid, data, ctype="application/pdf", timeout=600)
+        """24MB を超えるもの（KV の1値の上限）は 20MB ずつに分けて送る。Worker が表示のときにつなげて返す。"""
+        CH = 20 * 1024 * 1024
+        if len(data) <= 24 * 1024 * 1024:
+            self._req("PUT", "/admin/pdf/" + pid, data, ctype="application/pdf", timeout=600)
+            return
+        n = (len(data) + CH - 1) // CH
+        for k in range(n):
+            self._req("PUT", f"/admin/pdf/{pid}?parts={n}&part={k}&size={len(data)}", data[k * CH:(k + 1) * CH],
+                      ctype="application/pdf", timeout=600)
 
     def mark_merged(self, ids):
         if self.enabled and ids:

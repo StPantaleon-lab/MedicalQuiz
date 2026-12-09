@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -31,7 +32,7 @@ def _prob(folder, rel, why):
     PROBLEMS.append((rel, why))
     PROBLEMS_BY.setdefault(str(folder), []).append((rel, why))   # (ファイル, 理由) 読めなかった資料。サイトの設定画面に出して「取り直す」を押せるようにする
 TEXT_ONLY = {".txt", ".md"}
-KV_MAX = 24 * 1024 * 1024  # Workers KV の1値の上限（25MiB）より少し小さく
+KV_MAX = int(float(os.environ.get("SLIDE_MAX_MB", "300") or 300) * 1024 * 1024)  # 表示用に Worker に置く PDF の上限（24MB 超は 20MB ずつに分けて置く）
 
 
 @dataclass

@@ -64,7 +64,7 @@ class PdfSet:
 
 
 # ---------------------------------------------------------------------------
-def page_lines(doc) -> list[Line]:
+def page_lines(doc, top: float = 0.06, bottom: float = 0.93) -> list[Line]:
     """ページごとに、同じ高さの文字をつないだ行。上下の余白（ページ番号・柱）は除く。"""
     out = []
     for pn, page in enumerate(doc):
@@ -76,7 +76,7 @@ def page_lines(doc) -> list[Line]:
                 if not t.strip():
                     continue
                 x0, y0, x1, y1 = l["bbox"]
-                if y0 < H * 0.06 or y1 > H * 0.93:
+                if y0 < H * top or y1 > H * bottom:
                     continue
                 for r in rows:
                     if abs(r[0] - y0) < 3:
@@ -108,6 +108,8 @@ def classify(doc) -> str:
         return "answers"
     if len(re.findall(r"No\.\s*\d+[\s\S]{0,14}?問題\s*\d+", _n(text))) >= 2:
         return "figures"
+    if is_booklet(doc):
+        return "questions"          # 定期試験の「17. 〜どれか。① …」
     if len(re.findall(r"(?m)^\s*[ａ-ｅ]　", text)) >= 10 or len(re.findall(r"(?m)^\s*[（(]?[a-e][\s.．)）]", _n(text))) >= 10:
         return "questions"
     return ""
@@ -427,6 +429,236 @@ def scan_crops(doc, raws: list[RawQ]) -> dict[int, list[bytes]]:
 
 
 # ---------------------------------------------------------------------------
+# 定期試験の問題冊子（「17. 〜どれか。」「① …」の形。症例 A・B… の見出しと写真が混ざる）
+BQ_RE = re.compile(r"^\s*(?:問\s*)?(\d{1,3})\s*[.．](?!\d)\s*(\S.*)$")
+CASE_RE = re.compile(r"^\s*[A-ZＡ-Ｚ]\s*$")
+NONUM_RE = re.compile(r"^\s*[（(]?\s*番号\s*(?:な|無)し")          # 「番号なし 〜を記載しなさい」の記述欄
+REF_RE = re.compile(r"上記|下記|下図|この|本症例|本例|症例|患者|写真|図|像|画像|所見|生検|標本|組織|検査|診断|本疾患|同症例")
+CIRC_SPLIT = re.compile(r"([①-⑳])")
+
+
+def is_booklet(doc) -> bool:
+    """「17. 〜」で始まり ①〜 の選択肢が続く問題が2問以上ある（または正誤形式）。"""
+    if is_ox(doc):
+        return True
+    n = 0
+    for ln in page_lines(doc):
+        if BQ_RE.match(_n(ln.text)) and not n % 1:
+            n += 0.5
+        elif re.match(r"^\s*①", ln.text) and n % 1:
+            n += 0.5
+    return n >= 2
+
+
+@dataclass
+class BQ:
+    num: int
+    page: int
+    y: float
+    body: list = field(default_factory=list)
+    group: int = -1
+    imgs: list = field(default_factory=list)
+    opt_x: float = -1          # 選択肢①の行の左端（選択肢が始まったら、それより左の行は設問の外）
+    last: tuple = (0, 0.0)
+
+
+def _img_regions(page):
+    """ページに貼られた写真・図を、近いもの同士で1つの領域にまとめる（並べた写真・番号ラベルも含めて切り出す）。"""
+    fitz = _fitz()
+    pr = page.rect
+    rects = []
+    blocks = page.get_text("dict")["blocks"]
+    for b in blocks:              # 画像ブロックの枠は「見えている範囲」（get_image_rects は切り抜き前の大きさ）
+        if b.get("type") != 1:
+            continue
+        r = fitz.Rect(b["bbox"]) & pr
+        if r.is_empty or r.width < 25 or r.height < 25 or r.width * r.height > 0.6 * pr.width * pr.height:
+            continue
+        rects.append(r)
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(rects)):
+            for j in range(i + 1, len(rects)):
+                a, b = rects[i], rects[j]
+                if not (fitz.Rect(a.x0 - 20, a.y0 - 12, a.x1 + 20, a.y1 + 12) & b).is_empty:
+                    rects[i] = a | b
+                    del rects[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    out = []
+    labels = []
+    for b in blocks:
+        for l in b.get("lines", []):
+            t = _n("".join(s["text"] for s in l["spans"])).strip()
+            if t and len(t.replace(" ", "")) <= 12 and re.fullmatch(r"[\dA-Za-z\s()（）.,、:：左右上下\-→←↑↓]+", t):
+                labels.append(fitz.Rect(l["bbox"]))
+    for r in rects:
+        u = fitz.Rect(r)
+        for lb in labels:   # 写真の番号（1 2 3 4）・左右の注記
+            if not (fitz.Rect(r.x0 - 4, r.y0 - 14, r.x1 + 4, r.y1 + 16) & lb).is_empty:
+                u |= lb
+        out.append(fitz.Rect(u.x0 - 4, u.y0 - 4, u.x1 + 4, u.y1 + 4) & pr)
+    return sorted(out, key=lambda r: (r.y0, r.x0))
+
+
+PAGE_HEAD_RE = re.compile(r"^\s*[＜<].{4,}[＞>]|氏\s*名|^\s*No\s*[.．]?\s*\d*\s*$|マークしてください|解答用紙|受験番号")
+
+
+def parse_booklet(doc):
+    """→ (問題のリスト[BQ], 症例文 {group: 文}, 画像 {group: [png]})"""
+    lines = page_lines(doc, top=0.035, bottom=0.975)   # 症例の見出し「G」がページの上端近くにあることがある
+    regions = {pn: _img_regions(doc[pn]) for pn in range(len(doc))}
+    events = [(l.page, l.y, 0, l) for l in lines] + [(pn, r.y0, 1, r) for pn, rs in regions.items() for r in rs]
+    events.sort(key=lambda e: (e[0], e[1], e[2]))
+    qs: list[BQ] = []
+    groups: dict[int, list] = {}
+    gfig: dict[int, list] = {}
+    gid = -1
+    in_case = False          # 症例文を読んでいる途中（まだ設問が出ていない）
+    skip = False             # 「番号なし」の記述欄
+    cur: BQ | None = None
+    last = 0
+    for pn, y, typ, obj in events:
+        if typ == 1:          # 画像
+            png = doc[pn].get_pixmap(dpi=150, clip=obj).tobytes("png")
+            if gid >= 0 and (in_case or (cur is not None and cur.group == gid)):
+                # 症例文の後の図 → その症例の全問／設問の後の図 → その設問と、同じ症例の以降の設問
+                k = 0 if in_case else sum(1 for x in qs if x.group == gid) - 1
+                gfig.setdefault(gid, []).append((k, png))
+            elif cur is not None:
+                cur.imgs.append(png)
+            else:
+                gfig.setdefault(-2, []).append((0, png))  # 最初の問題より前 → 次の問題へ
+            continue
+        t = obj.text.strip()               # ①②… を残すため NFKC はかけない（判定には tn を使う）
+        tn = _n(t)
+        if not t or re.fullmatch(r"[-‐ー\d\s/／]+", tn) or PAGE_HEAD_RE.search(tn):
+            continue
+        if CASE_RE.match(tn):
+            gid += 1
+            groups[gid] = []
+            in_case, skip, cur = True, False, None
+            continue
+        m = BQ_RE.match(tn)
+        if m and (not last or last < int(m.group(1)) <= last + 40) and obj.x < doc[pn].rect.width * 0.3:
+            num = int(m.group(1))
+            m2 = BQ_RE.match(t)
+            text = m2.group(2) if m2 else m.group(2)
+            keep = gid >= 0
+            if keep and not in_case and not (cur is not None and cur.group == gid):
+                keep = False        # 症例から一度外れた後の問題
+            elif keep and not in_case and not REF_RE.search(text) and not OX_RE.search(text):
+                keep = False        # 症例の後に続く単独問題（「〜について正しいのはどれか」）は症例から切り離す
+            cur = BQ(num, pn, y, [text], gid if keep else -1, last=(pn, y))
+            if -2 in gfig:
+                cur.imgs += [x for _, x in gfig.pop(-2)]
+            qs.append(cur)
+            last, in_case, skip = num, False, False
+            continue
+        if NONUM_RE.match(tn):
+            skip = True
+            continue
+        if in_case and gid >= 0:
+            groups[gid].append(t)
+            continue
+        if cur is None or skip:
+            continue
+        if OX_RE.fullmatch(t.strip()) or (OX_RE.search(t) and len(OX_RE.sub("", t).strip()) < 3):
+            cur.body.append(t)
+            continue
+        if OX_RE.search(" ".join(cur.body)) and not re.match(r"^\s*[①-⑳]", t):
+            # 正誤の小問のあとに文 → 見出しの無い次の症例
+            gid += 1
+            groups[gid] = [t]
+            in_case, cur = True, None
+            continue
+        if re.match(r"^\s*[①-⑳]", t):
+            if cur.opt_x < 0:
+                cur.opt_x = obj.x
+        elif cur.opt_x >= 0:
+            near = cur.last[0] == pn and y - cur.last[1] < 22
+            if not (near and obj.x > cur.opt_x + 6):
+                continue            # 選択肢の後の文（説明・次の症例の文など）は設問に入れない
+        cur.body.append(t)
+        cur.last = (pn, y)
+    heads = {g: _join(v) for g, v in groups.items()}
+    return qs, heads, gfig
+
+
+def _split_opts(text: str):
+    """「問題文 ① a ② b …」→ (問題文, [(①の番号, 文)])。①から順に並んでいる分だけ選択肢にする。"""
+    parts = CIRC_SPLIT.split(text)
+    stem = parts[0]
+    opts = []
+    for i in range(1, len(parts) - 1, 2):
+        mark, body = parts[i], parts[i + 1]
+        if mark in CIRC and CIRC.index(mark) == len(opts):
+            opts.append(body.strip(" 　\n.．"))
+        elif opts:
+            opts[-1] += mark + body
+        else:
+            stem += mark + body
+    return stem.strip(), opts
+
+
+def _booklet_questions(res, p, doc, subject, exam, book, answers):
+    ans = answers.get(book) or answers.get("") or {}
+    group = f"第{exam}回{book}" if exam.isdigit() and len(exam) <= 3 else exam
+    tag = {"kokushi": "国試", "cbt": "CBT"}.get(res.kind, "")
+    qs, heads, gfig = parse_booklet(doc)
+    n_ox = nfig = 0
+    pos: dict[int, int] = {}
+    for b in qs:
+        k = pos[b.group] = pos.get(b.group, -1) + 1
+        body = _join(b.body)
+        is_ox_q = bool(OX_RE.search(body))
+        head = heads.get(b.group, "") if b.group >= 0 else ""
+        head = "\n".join(x for x in head.split("\n") if not OX_HEAD_RE.search(x)).strip() if is_ox_q else head
+        src = f"{group} 問{b.num}"
+        if is_ox_q:
+            own = OX_RE.sub("", body).strip(" 　")
+            stem, opts = own, []
+            options = [Option("○", "正しい"), Option("×", "誤り")]
+            n_ox += 1
+        else:
+            stem, opts = _split_opts(body)
+            options = [Option(chr(ord("a") + i), t) for i, t in enumerate(opts)]
+            own = stem
+        full = (head + "\n" if head else "") + stem
+        q = Question(id=f"{subject}|K|{sha(group, str(b.num), own[:60])}", subject=subject, kind=res.kind,
+                     unit="未分類", source=src, label=f"{tag} {src}".strip(), stem=full, options=options,
+                     raw={"問題文": full, "選択肢": [[o.id, o.text] for o in options]})
+        if is_ox_q:
+            q.flags = ["○×"]
+        a = _n(str(ans.get(b.num, ""))).strip()
+        if is_ox_q:
+            q.answer = ["○"] if a in ("1", "①", "○", "〇", "正") else (["×"] if a in ("2", "②", "×", "誤") else [])
+        elif a:
+            if a.isdigit():
+                q.answer = [chr(ord("a") + int(c) - 1) for c in a if c != "0"]
+            else:
+                q.answer = [c for c in a.lower() if c in "abcdefgh"]
+        imgs = ([x for i, x in gfig.get(b.group, []) if i <= k] if b.group >= 0 else []) + b.imgs
+        q._imgs = [(x, "") for x in imgs]
+        q._from_pdf = True
+        q._ox_head = head
+        q._ox_text = own                 # 既存の問題に画像だけ付けるときの照合用（症例文を除いた設問の文）
+        nfig += len(imgs)
+        if imgs or REF_RE.search(own) and re.search(r"写真|図|像|画像", full):
+            q.flags.append("画像")
+        if not q.answer:
+            q.issues.append("no_answer")
+        q.issues = sorted(set(q.issues) | set(validate(q)))
+        res.questions.append(q)
+    n_img_q = sum(1 for q in res.questions if q.source.startswith(group) and getattr(q, "_imgs", None))
+    res.report.append(f"{p.name}: {group} {len(qs)} 問（うち正誤 {n_ox}、正答あり {sum(1 for q in res.questions if q.answer and q.source.startswith(group))}、"
+                      f"図のある問題 {n_img_q}）")
+
+
+# ---------------------------------------------------------------------------
 def _ox_questions(res, p, doc, lines, subject, exam, book, answers):
     ans = answers.get(book) or answers.get("") or {}
     group = f"第{exam}回{book}" if exam.isdigit() and len(exam) <= 3 else exam
@@ -502,8 +734,8 @@ def parse_pdf_set(paths: list[Path], subject: str, cat_hint: str = "") -> PdfSet
     for p, doc in books:
         exam, book = exam_id(doc, p.stem)
         lines = page_lines(doc)
-        if is_ox(doc):
-            _ox_questions(res, p, doc, lines, subject, exam, book, answers)
+        if is_booklet(doc):
+            _booklet_questions(res, p, doc, subject, exam, book, answers)
             continue
         raws = parse_questions(lines)
         inl = inline_images(doc, raws)

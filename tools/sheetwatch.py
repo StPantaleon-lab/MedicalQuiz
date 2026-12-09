@@ -25,13 +25,36 @@ from notebook import Option, Question
 
 UA = {"User-Agent": "Mozilla/5.0 med-quiz-sheetwatch/1.0"}
 HEAD = {"stem": "問題文", "options": "選択肢", "expl": "解答解説", "num": "問題番号", "field": "分野", "fig": "図", "url": "URL"}
-_built: list[tuple[Path, str]] = []   # この回に読んだシート（ビルドが終わったら「取り込み済み」に印を付ける）
+_built: list[tuple[str, str]] = []   # この回に読んだシート（ビルドが終わったら「取り込み済み」に印を付ける）
 
 
 # ---------------------------------------------------------------- 取得
 def sheet_id(url: str) -> str:
     m = re.search(r"/spreadsheets/d/([-\w]{20,})", url) or re.search(r"[?&]id=([-\w]{20,})", url)
     return m.group(1) if m else hashlib.sha1(url.encode()).hexdigest()[:20]
+
+
+def sheet_gid(url: str) -> str:
+    """URL の gid（ブックの中のどのシートか）。無ければ ""（ブック全体を読む）。"""
+    m = re.search(r"[#?&]gid=(\d+)", url)
+    return m.group(1) if m else ""
+
+
+def entry_key(s: dict) -> str:
+    """監視先1件の識別子。同じブックの別シート（gid だけ違うリンク）を別のものとして扱う。"""
+    g = sheet_gid(s["url"])
+    return sheet_id(s["url"]) + (f"_g{g}" if g else "")
+
+
+KOKUSHI_RE = re.compile(r"kokushi|国試|国家試験", re.I)
+
+
+def entry_kind(s: dict, title: str = "") -> str:
+    """監視先の種別。名前かシート名に「kokushi」「国試」「国家試験」があれば国試過去問、ほかは CBT 過去問。"""
+    return "kokushi" if KOKUSHI_RE.search((s.get("name") or "") + " " + (title or "")) else "cbt"
+
+
+_fetched: dict[str, tuple] = {}
 
 
 def fetch_sheet(url: str, cache: Path) -> tuple[Path | None, str]:
@@ -41,6 +64,13 @@ def fetch_sheet(url: str, cache: Path) -> tuple[Path | None, str]:
     dest = cache / f"{sid}.xlsx"
     if Path(url).is_file():
         return Path(url), ""
+    if sid in _fetched:                     # 同じブックの別シートを監視しているときは1回だけ取る
+        return _fetched[sid]
+    _fetched[sid] = _fetch(sid, dest)
+    return _fetched[sid]
+
+
+def _fetch(sid: str, dest: Path) -> tuple[Path | None, str]:
     try:
         req = urllib.request.Request(f"https://docs.google.com/spreadsheets/d/{sid}/export?format=xlsx", headers=UA)
         with urllib.request.urlopen(req, timeout=120) as r:
@@ -53,12 +83,72 @@ def fetch_sheet(url: str, cache: Path) -> tuple[Path | None, str]:
         return (dest if dest.exists() else None), f"取得できませんでした: {e}"
 
 
+def _csv_rows(sid: str, gid: str, n: int = 4) -> list[list[str]]:
+    import csv
+    import io
+    req = urllib.request.Request(f"https://docs.google.com/spreadsheets/d/{sid}/export?format=csv&gid={gid}", headers=UA)
+    with urllib.request.urlopen(req, timeout=120) as r:
+        txt = r.read().decode("utf-8", "replace")
+    rows = []
+    for row in csv.reader(io.StringIO(txt)):
+        if any(c.strip() for c in row):
+            rows.append([c.strip() for c in row])
+        if len(rows) >= n:
+            break
+    return rows
+
+
+def _norm(v) -> str:
+    return re.sub(r"\s+", "", str(v if v is not None else ""))
+
+
+def gid_title(url: str, xlsx: Path, cache: Path) -> str:
+    """gid → ブックの中のシート名。xlsx の書き出しには gid が入らないので、そのシートだけ CSV で取り、
+    先頭の数行が一致するシートを探す（結果は控えておき、次からは取らない）。見つからなければ ""。"""
+    gid = sheet_gid(url)
+    if not gid:
+        return ""
+    import openpyxl
+    sid = sheet_id(url)
+    memo = cache / f"{sid}.gids.json"
+    known = json.loads(memo.read_text()) if memo.exists() else {}
+    wb = openpyxl.load_workbook(xlsx, read_only=True)
+    titles = wb.sheetnames
+    if known.get(gid) in titles:
+        wb.close()
+        return known[gid]
+    if gid == "0" and len(titles) == 1:
+        title = titles[0]
+    else:
+        try:
+            want = [[_norm(c) for c in r] for r in _csv_rows(sid, gid)]
+        except Exception:  # noqa: BLE001
+            wb.close()
+            return ""
+        title = ""
+        for ws in wb.worksheets:
+            got = []
+            for row in ws.iter_rows(values_only=True):
+                if any(_norm(c) for c in row):
+                    got.append([_norm(c) for c in row])
+                if len(got) >= len(want):
+                    break
+            if want and all([c for c in a if c] == [c for c in b if c] for a, b in zip(want, got)):
+                title = ws.title
+                break
+    wb.close()
+    if title:
+        known[gid] = title
+        memo.write_text(json.dumps(known, ensure_ascii=False))
+    return title
+
+
 def file_hash(p: Path) -> str:
     return hashlib.sha1(p.read_bytes()).hexdigest()
 
 
-def _built_mark(cache: Path, sid: str) -> Path:
-    return cache / f"{sid}.built"
+def _built_mark(cache: Path, key: str) -> Path:
+    return cache / f"{key}.built"
 
 
 def check_changed(cfg: dict, cache: Path) -> int:
@@ -72,7 +162,7 @@ def check_changed(cfg: dict, cache: Path) -> int:
         p, err = fetch_sheet(s["url"], cache)
         if p is None or err:
             continue
-        m = _built_mark(cache, sheet_id(s["url"]))
+        m = _built_mark(cache, entry_key(s))
         if not m.exists() or m.read_text().strip() != file_hash(p):
             n += 1
     return n
@@ -82,8 +172,8 @@ def mark_built(cache: Path, cfg: dict | None = None):
     cache.mkdir(parents=True, exist_ok=True)
     if cfg is not None:
         (cache / "cfg.at").write_text(str(cfg.get("at", 0)))
-    for p, h in _built:
-        _built_mark(cache, p.stem).write_text(h)
+    for key, h in _built:
+        _built_mark(cache, key).write_text(h)
     _built.clear()
 
 
@@ -165,17 +255,21 @@ def _download(url: str, cache: Path) -> bytes | None:
         return None
 
 
-def read_sheet(path: Path, cache: Path):
-    """→ (questions, 統計 dict)。シート名は問わず、見出しに「問題文」「選択肢」がある表を読む。"""
+def read_sheet(path: Path, cache: Path, only: str = "", kind: str = "cbt", exclude=()):
+    """→ (questions, 統計 dict)。見出しに「問題文」「選択肢」がある表を読む。
+    only: このシートだけ読む（gid で決めたシート名）。exclude: 読まないシート（同じブックの別の監視先が読むシート）。"""
     import openpyxl
     wb = openpyxl.load_workbook(path)
     rows: dict[str, dict] = {}
-    st = {"rows": 0, "no_answer": 0, "skipped": 0, "fig_fail": []}
+    st = {"rows": 0, "no_answer": 0, "skipped": 0, "fig_fail": [], "sheets": []}
     for ws in wb:
+        if (only and ws.title != only) or (not only and ws.title in exclude):
+            continue
         head = {str(c.value).strip(): c.column for c in ws[1] if c.value}
         if HEAD["stem"] not in head or HEAD["options"] not in head:
             continue
         col = {k: head.get(v) for k, v in HEAD.items()}
+        st["sheets"].append(ws.title)
         for r in range(2, ws.max_row + 1):
             g = lambda k: (ws.cell(r, col[k]).value if col[k] else None)  # noqa: E731
             stem = str(g("stem") or "").strip()
@@ -208,9 +302,10 @@ def read_sheet(path: Path, cache: Path):
             o.expl = per.get(o.id, "")
         parts = [x.strip() for x in c["field"].split("\n") if x.strip()]
         major, minor = (parts[0], parts[1]) if len(parts) > 1 else ((parts[0], "") if parts else ("", ""))
-        grp = f"CBT {minor or major}".strip()
-        q = Question(id=f"CBT-{key}", subject="", kind="cbt", unit=minor or major or "CBT", topic=major,
-                     source=f"CBT 問題番号 {key}", label=f"CBT {key}", stem=c["stem"], options=opts, answer=ans,
+        tag, pre = ("国試", "KOK") if kind == "kokushi" else ("CBT", "CBT")
+        grp = f"{tag} {minor or major}".strip()
+        q = Question(id=f"{pre}-{key}", subject="", kind=kind, unit=minor or major or tag, topic=major,
+                     source=f"{tag} 問題番号 {key}", label=f"{tag} {key}", stem=c["stem"], options=opts, answer=ans,
                      explanation=general, note="", keys=[[grp, int(key) if key.isdigit() else 0, ""]])
         q.field_key = "/".join(parts)       # 対応付けに使う（例: 基礎医学/細胞生物学）
         imgs = []
@@ -228,14 +323,17 @@ def read_sheet(path: Path, cache: Path):
 
 
 # ---------------------------------------------------------------- 対応付け
-def resolve(field_key: str, cfg: dict) -> str:
-    """シートの分野 → 入れる分野。細かい順（基礎医学/細胞生物学 → 基礎医学 → 既定）。"""
+def resolve(field_key: str, cfg: dict, kind: str = "cbt") -> str:
+    """シートの分野 → 入れる分野。細かい順（基礎医学/細胞生物学 → 基礎医学 → 既定）。
+    対応付けが無い国試過去問は「国試」に入れる（CBT の既定とは分ける）。"""
     mp = cfg.get("map") or {}
     parts = [x for x in field_key.split("/") if x]
     for i in range(len(parts), 0, -1):
         t = mp.get("/".join(parts[:i]))
         if t:
             return t
+    if kind == "kokushi":
+        return cfg.get("dflt_kokushi") or "国試"
     return cfg.get("dflt") or "CBT"
 
 
@@ -243,34 +341,50 @@ def collect(cfg: dict, cache: Path, owner: str):
     """→ (Batch のリスト, 見つかった分野 {key: 問題数}, シートごとの状態)。"""
     batches, found, status = [], {}, []
     wc = cache / "watch"
-    for s in cfg.get("sheets") or []:
-        sid = sheet_id(s["url"])
-        stt = {"id": sid, "name": s.get("name") or sid[:8], "ok": True, "msg": ""}
+    sheets = cfg.get("sheets") or []
+    # 同じブックの別シートを gid で監視している場合、gid の無い監視先はそれらのシートを読まない
+    titles: dict[int, str] = {}
+    for i, s in enumerate(sheets):
+        if sheet_gid(s["url"]):
+            p, _ = fetch_sheet(s["url"], wc)
+            if p is not None:
+                titles[i] = gid_title(s["url"], p, wc)
+    for i, s in enumerate(sheets):
+        sid, key = sheet_id(s["url"]), entry_key(s)
+        stt = {"id": key, "name": s.get("name") or sid[:8], "ok": True, "msg": ""}
         status.append(stt)
         p, err = fetch_sheet(s["url"], wc)
         if err:
             stt["ok"], stt["msg"] = p is not None, err + ("（前回の控えを使います）" if p else "")
         if p is None:
             continue
+        only = titles.get(i, "")
+        if sheet_gid(s["url"]) and not only:
+            stt["ok"] = False
+            stt["msg"] = (stt["msg"] + " / " if stt["msg"] else "") + f"リンクの gid={sheet_gid(s['url'])} のシートがブックの中に見つかりませんでした"
+            continue
+        excl = {t for j, t in titles.items() if t and j != i and sheet_id(sheets[j]["url"]) == sid}
+        kind = entry_kind(s, only)
         try:
-            qs, info = read_sheet(p, wc)
+            qs, info = read_sheet(p, wc, only=only, kind=kind, exclude=excl)
         except Exception as e:  # noqa: BLE001
             stt["ok"], stt["msg"] = False, f"読めませんでした: {e}"
             continue
-        _built.append((p, file_hash(p)))
+        _built.append((key, file_hash(p)))
         by_subject: dict[str, list] = {}
         for q in qs:
             found[q.field_key or "（分野なし）"] = found.get(q.field_key or "（分野なし）", 0) + 1
-            q.subject = resolve(q.field_key, cfg)      # 入れ先の分野（空だとサイトで回答後の表示が止まる）
+            q.subject = resolve(q.field_key, cfg, kind)      # 入れ先の分野（空だとサイトで回答後の表示が止まる）
             by_subject.setdefault(q.subject, []).append(q)
-        notes = [f"{info['rows']} 問を読み取り"]
+        notes = [f"{'国試過去問' if kind == 'kokushi' else 'CBT過去問'} {info['rows']} 問を読み取り"
+                 + (f"（シート「{'」「'.join(info['sheets'])}」）" if info["sheets"] else "（問題文・選択肢の見出しがあるシートがありません）")]
         if info["no_answer"]:
             notes.append(f"解答解説がまだ無い {info['no_answer']} 問は見送り")
         if info["fig_fail"]:
             notes.append(f"図を取得できなかった {len(info['fig_fail'])} 問（{info['fig_fail'][0]} ほか）")
         stt["msg"] = (stt["msg"] + " / " if stt["msg"] else "") + "・".join(notes)
         for subj, items in by_subject.items():
-            bt = Batch(id=f"w{sid[:10]}-{hashlib.sha1(subj.encode()).hexdigest()[:6]}", user=s.get("by") or owner,
+            bt = Batch(id=f"w{key[:10]}{key[len(sid):]}-{hashlib.sha1(subj.encode()).hexdigest()[:6]}", user=s.get("by") or owner,
                        subject=subj, status="active", at=1, files=[], paths=[p])
             bt.qs = items
             bt.watch = True

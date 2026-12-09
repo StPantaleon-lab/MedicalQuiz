@@ -312,11 +312,13 @@ async function pullOverrides() {
 function applyOverride(o) {
   const q = S.byId[o.qid];
   if (!q || (o.raw_hash && q.rh && o.raw_hash !== q.rh)) return;
+  (S.ovs ||= {})[o.qid] = o.data;
   Object.assign(q, o.data);
+  if (q.images?.length && !(q.flags || []).includes("画像")) q.flags = [...(q.flags || []), "画像"];
   const isTf = (q.options || []).length === 2 && q.options.every((x) => ["○", "×"].includes(x.id));
   q.flags = [...new Set([...(q.flags || []).filter((f) => f !== "修正済" && (isTf || f !== "○×")), "修正済"])];
 }
-function revertLocal(qid) { if (S.orig[qid]) Object.assign(S.byId[qid], JSON.parse(JSON.stringify(S.orig[qid]))); }
+function revertLocal(qid) { if (S.ovs) delete S.ovs[qid]; if (S.orig[qid]) Object.assign(S.byId[qid], JSON.parse(JSON.stringify(S.orig[qid]))); }
 async function pullPins() { S.pins = {}; for (const x of (await call("GET", "/api/slidepins")).pins || []) S.pins[x.qid] = x; }
 async function pullOptPins() { S.optpins = {}; for (const x of (await call("GET", "/api/optpins")).pins || []) S.optpins[x.qid + "|" + x.opt] = x; }
 async function pullQa() { S.qa = (await call("GET", "/api/qa")).qa || []; }
@@ -526,7 +528,7 @@ function renderAdd(subject) {
     <label class="field">入れる分野</label>
     <select id="cs">${names.map((n) => `<option ${n === subject ? "selected" : ""}>${esc(n)}</option>`).join("")}<option value="__new">＋ 新しい分野…</option></select>
     <input id="csn" placeholder="新しい分野の名前（例: 病理学）" hidden style="margin-top:6px">
-    <label class="field">ファイル（xlsx / pdf / docx / pptx / csv。1つ 120MB まで・複数可）</label>
+    <label class="field">ファイル（xlsx / pdf / docx / pptx / csv。1つ 300MB まで・複数可）</label>
     <input type="file" id="cf" multiple accept=".xlsx,.xlsm,.csv,.pdf,.docx,.pptx">
     <p class="small muted">問題として読めたPDFは、取り込み後にサイト側の保存から消えます（容量節約。publish したPCの contrib/ には残ります）。それ以外の資料は参考資料としてスライド欄・メモの参照に出ます。</p>
     <label class="field">メモ（任意）</label><input id="cn" placeholder="例: 2025年度 後期の過去問">
@@ -542,9 +544,9 @@ function renderAdd(subject) {
     const st = $("#cst");
     if (!subj) return toast("分野を選んでください");
     if (!files.length) return toast("ファイルを選んでください");
-    const MAXF = 120 * 1048576, CH = 20 * 1048576;
+    const MAXF = 300 * 1048576, CH = 20 * 1048576;
     const big = files.find((f) => f.size > MAXF);
-    if (big) return toast(`${big.name} は 120MB を超えています`);
+    if (big) return toast(`${big.name} は 300MB を超えています`);
     $("#cup").disabled = true;
     let id = null;
     try {
@@ -878,7 +880,7 @@ function renderQuestion() {
   }
   app().innerHTML = `
     <div class="row" style="margin-bottom:10px">${dots()}<span class="grow"></span>
-      <button class="ghost small" id="report">形式の不備を報告</button></div>
+      <button class="ghost small" id="report">不備を報告・修正</button></div>
     <div class="card">
       <div class="qhead">${tags(q)}</div>
       <div class="stem pre">${esc(q.stem)}</div>${imgsHtml(q)}
@@ -980,41 +982,122 @@ function dialog(html) {
   d.addEventListener("close", () => d.remove());
   return d;
 }
+const FMT_OPTS = [["auto", "AIに判断させる"], ["ox", "○×（正誤）問題"], ["single", "選択肢から1つ選ぶ"], ["multi", "選択肢から複数選ぶ"], ["written", "記述問題"]];
 function openReport(q, rerender) {
   if (!S.online) {
     toast("同期サーバーに接続していないため、報告できません");
     return;
   }
   const fixed = (q.flags || []).includes("修正済");
-  const d = dialog(`<h3>形式の不備を報告</h3>
+  const d = dialog(`<h3>この問題の不備を直す</h3>
     <p class="small muted">${esc(q.label)}</p>
-    <label class="field">どこがおかしいか（任意。書くとAIが直しやすくなります）</label>
-    <textarea id="cm" rows="3" placeholder="例：最後の選択肢に次の問題文が混ざっている／正解がずれている"></textarea>
-    <div class="row" style="margin-top:10px">
-      <button class="primary" id="ai">AIでその場で直す</button>
-      <button id="only">報告だけ（次回の publish で直す）</button>
-      <button id="manual">手で直す</button>
-      ${fixed ? `<button id="revert">修正前に戻す</button>` : ""}
-      <span class="grow"></span><button id="close">閉じる</button></div>
+    <div class="rtabs row">
+      <button class="small primary" data-rt="fmt">形式を作り直す</button>
+      <button class="small" data-rt="cnt">問題・選択肢・正解の誤り</button>
+      <button class="small" data-rt="fig">図を追加</button>
+      <button class="small" data-rt="man">手で直す</button></div>
+    <section data-rs="fmt">
+      <p class="small muted">「○×問題なのに記述になっている」「選択肢が崩れている」など。元のセルの内容から、指定した形式で作り直します。</p>
+      <label class="field">本来の形式</label>
+      <select id="tg">${FMT_OPTS.map(([k, l]) => `<option value="${k}" ${k === "auto" ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <label class="field">どこがおかしいか（任意。書くとAIが直しやすくなります）</label>
+      <textarea id="cm" rows="3" placeholder="例：○×問題なのに記述扱い／最後の選択肢に次の問題文が混ざっている"></textarea>
+      <div class="row" style="margin-top:10px"><button class="primary" id="ai">AIで作り直す</button>
+        <button id="only">報告だけ（次回の publish でAIが直す）</button></div></section>
+    <section data-rs="cnt" hidden>
+      <p class="small muted">問題文・選択肢・正解・解説の誤りを書いてください。AIが医学的に確かめ、正しい指摘なら訂正して解説に【訂正】として残します（指摘が当たらないと判断したら理由を返します）。</p>
+      <textarea id="cm2" rows="4" placeholder="例：正解は c ではなく d。月経の『開始』とともに減弱・消失するので…"></textarea>
+      <div class="row" style="margin-top:10px"><button class="primary" id="ai2">AIで確かめて訂正</button>
+        <button id="only2">報告だけ（次回の publish でAIが確かめる）</button></div></section>
+    <section data-rs="fig" hidden>
+      <p class="small muted">画像ファイルを選ぶか、この枠をクリックしてから貼り付け（Ctrl+V / ⌘V）。スクリーンショットや PDF のページを切り取った画像でかまいません。全員に反映されます。</p>
+      <div id="pz" class="pastezone" tabindex="0">ここをクリックして貼り付け／<label class="linklike">ファイルを選ぶ<input type="file" id="ff" accept="image/*" multiple hidden></label></div>
+      <div id="pv" class="figprev"></div>
+      <label class="field">説明（任意。例：図1 肝生検 HE 染色）</label><input id="fc">
+      ${q.images?.length ? `<p class="small" style="margin-top:8px">今の図（チェックを外すと取り除きます）</p><div class="figprev">${q.images.map((i, k) =>
+        `<label class="figitem"><img data-img="${esc(i.id)}" alt=""><span><input type="checkbox" data-keep="${k}" checked> 残す</span></label>`).join("")}</div>` : ""}
+      <div class="row" style="margin-top:10px"><button class="primary" id="figsave">保存（全員に反映）</button></div></section>
+    <div class="row" style="margin-top:12px">${fixed ? `<button id="revert">修正前に戻す</button>` : ""}<span class="grow"></span><button id="close">閉じる</button></div>
     <p class="small" id="st"></p>`);
   const st = $("#st", d);
-  const send = async (ai) => {
-    st.textContent = ai ? "AIが直しています…（10〜30秒）" : "送信中…";
-    d.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  const busy = (on) => d.querySelectorAll("button, textarea, select, input").forEach((b) => (b.disabled = on));
+  d.querySelectorAll("[data-rt]").forEach((b) => (b.onclick = () => {
+    if (b.dataset.rt === "man") { d.close(); openManual(q, rerender); return; }
+    d.querySelectorAll("[data-rt]").forEach((x) => x.classList.toggle("primary", x === b));
+    d.querySelectorAll("[data-rs]").forEach((x) => (x.hidden = x.dataset.rs !== b.dataset.rt));
+    st.textContent = "";
+  }));
+  bindImgs(d);
+  const send = async (ai, mode) => {
+    const comment = (mode === "content" ? $("#cm2", d) : $("#cm", d)).value.trim();
+    if (mode === "content" && !comment) { st.textContent = "どこがどう誤っているかを書いてください"; return; }
+    st.textContent = ai ? "AIが直しています…（10〜40秒）" : "送信中…";
+    busy(true);
     try {
-      const r = await call("POST", "/api/report", { qid: q.id, subject: q.subject, raw_hash: q.rh, raw: q.raw, comment: $("#cm", d).value, question: q, ai });
-      if (ai && r.fixed) { applyOverride({ qid: q.id, data: r.fixed, raw_hash: q.rh }); toast("直しました（全員に反映されます）"); d.close(); rerender(); return; }
-      st.textContent = ai ? `AIでは直せませんでした（${r.reason || ""}）。報告は記録したので、次回の publish で確認します。「手で直す」も使えます。` : "報告しました。次回の publish で確認します。";
+      const r = await call("POST", "/api/report", { qid: q.id, subject: q.subject, raw_hash: q.rh, raw: q.raw, comment, question: q, ai, mode, target: $("#tg", d).value });
+      if (ai && r.fixed) {
+        applyOverride({ qid: q.id, data: r.fixed, raw_hash: q.rh });
+        toast(r.note ? "訂正しました：" + r.note : "直しました（全員に反映されます）"); d.close(); rerender(); return;
+      }
+      st.textContent = ai ? `AIでは直せませんでした：${r.reason || ""}　報告は記録したので、次回の publish でも確認します。「手で直す」も使えます。`
+        : "報告しました。次回の publish のときに AI が直します（直せなかったものはビルドの報告に残ります）。";
     } catch (e) { st.textContent = "失敗: " + e.message; }
-    d.querySelectorAll("button").forEach((b) => (b.disabled = false));
+    busy(false);
   };
-  $("#ai", d).onclick = () => send(true);
-  $("#only", d).onclick = () => send(false);
-  $("#manual", d).onclick = () => { d.close(); openManual(q, rerender); };
+  $("#ai", d).onclick = () => send(true, "format");
+  $("#only", d).onclick = () => send(false, "format");
+  $("#ai2", d).onclick = () => send(true, "content");
+  $("#only2", d).onclick = () => send(false, "content");
+  // 図の追加
+  const pend = [];
+  const addFiles = async (files) => {
+    for (const f of files) {
+      if (!/^image\//.test(f.type)) continue;
+      const blob = await shrinkImage(f);
+      pend.push(blob);
+      const u = URL.createObjectURL(blob);
+      $("#pv", d).insertAdjacentHTML("beforeend", `<span class="figitem"><img src="${u}" alt=""></span>`);
+    }
+  };
+  $("#ff", d).onchange = (e) => addFiles([...e.target.files]);
+  $("#pz", d).onpaste = (e) => { e.preventDefault(); addFiles([...(e.clipboardData?.files || [])]); };
+  $("#pz", d).ondragover = (e) => e.preventDefault();
+  $("#pz", d).ondrop = (e) => { e.preventDefault(); addFiles([...(e.dataTransfer?.files || [])]); };
+  $("#figsave", d).onclick = async () => {
+    const keep = (q.images || []).filter((_, k) => { const c = d.querySelector(`[data-keep="${k}"]`); return !c || c.checked; });
+    if (!pend.length && keep.length === (q.images || []).length) { st.textContent = "追加する画像を選ぶか、貼り付けてください"; return; }
+    busy(true);
+    try {
+      const added = [];
+      for (let i = 0; i < pend.length; i++) {
+        st.textContent = `画像を送信中 ${i + 1}/${pend.length}…`;
+        const r = await fetch(S.api + "/api/qimg", { method: "POST", body: pend[i],
+          headers: { "content-type": pend[i].type, "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "" } });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || r.status);
+        const bm = await createImageBitmap(pend[i]).catch(() => null);
+        added.push({ id: j.id, w: bm?.width || 0, h: bm?.height || 0, cap: $("#fc", d).value.trim() });
+      }
+      const data = { ...(S.ovs?.[q.id] || {}), images: [...keep, ...added] };
+      await call("POST", "/api/override", { qid: q.id, data, raw_hash: q.rh });
+      applyOverride({ qid: q.id, data, raw_hash: q.rh }); d.close(); rerender(); toast("図を保存しました（全員に反映されます）");
+    } catch (e) { st.textContent = "保存できません: " + e.message; busy(false); }
+  };
   $("#close", d).onclick = () => d.close();
   $("#revert", d) && ($("#revert", d).onclick = async () => {
+    if (!confirm("この問題のサイト上の修正（追加した図も含む）をすべて取り消しますか？")) return;
     await call("DELETE", "/api/override?qid=" + encodeURIComponent(q.id)); revertLocal(q.id); d.close(); rerender(); toast("元に戻しました");
   });
+}
+// 大きな画像は長辺 2000px の JPEG に縮める（PNG のスクリーンショットで 1.5MB 以下ならそのまま）
+async function shrinkImage(f) {
+  if (f.size <= 1.5 * 1048576 && /png|jpeg|webp|gif/.test(f.type)) return f;
+  const bm = await createImageBitmap(f);
+  const r = Math.min(1, 2000 / Math.max(bm.width, bm.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bm.width * r); c.height = Math.round(bm.height * r);
+  const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(bm, 0, 0, c.width, c.height);
+  return await new Promise((res) => c.toBlob(res, "image/jpeg", 0.85));
 }
 function openManual(q, rerender) {
   const d = dialog(`<h3>手で直す</h3>
@@ -1036,6 +1119,7 @@ function openManual(q, rerender) {
       kind: options.length ? (q.kind === "written" ? "past" : q.kind) : "written",
       stem: $("#stem", d).value.trim(), options, explanation: $("#ex", d).value,
       answer: options.length ? $("#ans", d).value.split(/[,、\s]+/).filter(Boolean) : [], hint: q.hint,
+      ...(q.images?.length ? { images: q.images } : {}),
     };
     try {
       await call("POST", "/api/override", { qid: q.id, data, raw_hash: q.rh });

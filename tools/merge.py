@@ -57,6 +57,20 @@ def exam_keys(source: str) -> list[list]:
     return out
 
 
+_RANGE_RE = re.compile(r"((?:20)?\d{2,3}[^問/／、,;；\n【】\[\]]{0,16}?)\s*問\s*(\d{1,3})\s*[〜~～\-－‐]\s*(?:問\s*)?(\d{1,3})")
+
+
+def _range_keys(q) -> list[list]:
+    """出典の「2022本試(病理)問56〜58」→ 問57・問58 の鍵も（図を付ける照合用。統合には使わない）。"""
+    out = []
+    for m in _RANGE_RE.finditer(unicodedata.normalize("NFKC", (q.source or "") + " " + (q.label or ""))):
+        a, b = int(m.group(2)), int(m.group(3))
+        if a < b <= a + 10:
+            g = _norm_group(m.group(1))
+            out += [[g, n, ""] for n in range(a + 1, b + 1)]
+    return out
+
+
 def key_label(k) -> str:
     return f"{k[0]} 問{k[1]}" + (f"({k[2]})" if k[2] else "")
 
@@ -135,7 +149,7 @@ class Merger:
         def term(g):
             return "前" if "前" in g else ("後" if "後" in g else "")
 
-        A = []
+        A, by_range = [], set()
         for k in q.keys or exam_keys(q.source):
             yy = re.match(r"\d{2}", str(k[0]))
             if not yy:
@@ -143,10 +157,13 @@ class Merger:
             for b in self.qs:
                 if batch and batch in b._batches:
                     continue
-                for bk in b.keys:
+                rk = _range_keys(b)
+                for bk in b.keys + rk:
                     if str(bk[0])[:2] == yy.group(0) and bk[1] == k[1] and (not term(bk[0]) or not term(k[0]) or term(bk[0]) == term(k[0])):
                         if b not in A:
                             A.append(b)
+                        if bk in rk:
+                            by_range.add(id(b))
         B = []
         if len(text) >= 8:
             for b in self.qs:
@@ -160,8 +177,13 @@ class Merger:
             return both[0]
         if len(B) == 1:
             return B[0]
-        if len(A) == 1 and difflib.SequenceMatcher(None, text, ntext(A[0].stem)).ratio() >= 0.5:
-            return A[0]
+        if len(A) == 1:
+            bs = ntext(A[0].stem)
+            grams = {text[i:i + 4] for i in range(len(text) - 3)}
+            shared = sum(1 for g in grams if g in bs)
+            # 同じ年度・問番号の既存の問題が1つだけ：文が似ている／4文字の並びが3つ以上共通／出典が「問56〜58」のように範囲で含む
+            if id(A[0]) in by_range or shared >= 3 or difflib.SequenceMatcher(None, text, bs).ratio() >= 0.5:
+                return A[0]
         return None
 
     def attach_images(self, q: Question, images: list, batch: str = ""):
@@ -174,7 +196,8 @@ class Merger:
         if "画像" not in base.flags:
             base.flags.append("画像")
         head = getattr(q, "_ox_head", "")
-        if head and ntext(head) not in ntext(base.stem):
+        nh, nb = ntext(head), ntext(base.stem)
+        if head and nh not in nb and not any(nh[i:i + 12] in nb for i in range(0, max(1, len(nh) - 12), 6)):
             base.stem = head + "\n" + base.stem      # 画像の説明（症例文）が無い問題には症例文を足す
         return base
 

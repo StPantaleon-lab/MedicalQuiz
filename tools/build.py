@@ -72,7 +72,11 @@ def apply_override(q, ov) -> bool:
     q.answer = [str(a) for a in d.get("answer", q.answer)]
     q.explanation = d.get("explanation", q.explanation)
     q.hint = d.get("hint", q.hint)
+    if "images" in d:                    # サイトで足した・外した図（publish 時の画像の後で差し替える）
+        q._ov_images = [i for i in d["images"] if isinstance(i, dict) and i.get("id")]
     q.issues = validate(q)
+    if "stem" not in d:                  # 図だけの修正（形式はそのまま。AI補修も通常どおり）
+        return True
     q.fixed_by = "site"
     if not (len(q.options) == 2 and {o.id for o in q.options} == {"○", "×"}):
         q.flags = [f for f in q.flags if f != "○×"]
@@ -159,11 +163,17 @@ def main():
     key = derive(password, salt)
 
     report_lines = []
+    open_by_qid: dict = {}
+    for r in reports:
+        if r.get("status") != "closed":
+            open_by_qid.setdefault(r.get("qid"), []).append(r)
+    rep_budget = [int(os.environ.get("REPORT_FIX_MAX", "40") or 40)]   # 1回の publish で AI に直させる報告の上限
+    report_fixed, report_failed = [], {}
     ctx_info = {}
     applied_all = set()
     index = {"subjects": [], "built": time.strftime("%Y-%m-%d %H:%M"), "api": remote.url or None,
              "owner": os.environ.get("NOTE_OWNER", "") or None,
-             "show_kinds": [k.strip() for k in os.environ.get("SHOW_KINDS", "").split(",") if k.strip()]}
+             "show_kinds": [k.strip().lower() for k in os.environ.get("SHOW_KINDS", "").split(",") if k.strip()]}
     files_written = set()
 
     owner = os.environ.get("NOTE_OWNER", "") or "ノート"
@@ -228,8 +238,36 @@ def main():
             report_lines.append(f"[{subject}] 講義スライド内の問題 {len(out)} 問{where}（スライドから図を付けた {n_img} 問）")
         return out
 
+    def fix_reported(qs):
+        """「報告だけ」で送られた（修正版の無い）報告を、Worker の AI で直して修正版にする。直せなかった理由は控えて、同じ報告では呼び直さない。"""
+        for q in qs:
+            for r in open_by_qid.get(q.id, []):
+                if q.id in overrides or rep_budget[0] <= 0:
+                    break
+                ck = "rep:" + sha(str(r.get("id")), r.get("comment", ""), n=16)
+                if ck in ai.cache:
+                    continue
+                rep_budget[0] -= 1
+                payload = {"qid": q.id, "label": q.label, "stem": q.stem, "kind": q.kind, "hint": q.hint,
+                           "options": [{"id": o.id, "text": o.text, "expl": o.expl} for o in q.options],
+                           "answer": q.answer, "explanation": q.explanation}
+                try:
+                    res = remote._req("POST", "/admin/reports/fix", {"id": r["id"], "question": payload, "raw": q.raw,
+                                                                    "raw_hash": raw_hash(q.raw)}, timeout=120)
+                except Exception as e:  # noqa: BLE001
+                    report_lines.append(f"[報告] {q.label}: AIでの修正を呼べませんでした（{e}）")
+                    continue
+                if res.get("ok"):
+                    overrides[q.id] = {"qid": q.id, "data": res["data"], "kind": "ai", "raw_hash": raw_hash(q.raw)}
+                    report_fixed.append(f"{q.label}（{r.get('comment', '')[:40]}）")
+                else:
+                    ai.cache[ck] = {"reason": res.get("reason", "")}
+                    report_failed[r["id"]] = res.get("reason", "")
+
     def refine(qs, subject, where):
         """修正版の適用 → 失敗したものだけAI補修 → 出題できないものを除く"""
+        if remote.enabled and not args.no_remote and open_by_qid:
+            fix_reported(qs)
         applied = []
         for q in qs:
             if q.id in overrides:
@@ -268,7 +306,7 @@ def main():
             seen.add(q.id)
             uniq.append(q)
         for q in dropped:
-            if getattr(q, "_from_pdf", False) and getattr(q, "_imgs", None) and set(q.issues) <= {"no_answer"}:
+            if getattr(q, "_from_pdf", False) and getattr(q, "_imgs", None) and "no_answer" in q.issues:
                 continue        # 画像だけ既存の問題に付ける候補（付けられなかったときに後で報告）
             report_lines.append(f"[{subject}] 除外{where} {q.label or q.id}: {', '.join(sorted(q.issues))} | {q.raw.get('問題文・選択肢', q.stem)[:60]!r}")
         for q in uniq:
@@ -276,6 +314,10 @@ def main():
             if soft:
                 report_lines.append(f"[{subject}] 要確認{where} {q.label}: {', '.join(sorted(soft))}")
             q.images = [media.add(*(x if isinstance(x, tuple) else (x, ""))) for x in getattr(q, "_imgs", []) or []]
+            if getattr(q, "_ov_images", None) is not None:
+                q.images = q._ov_images
+                if q.images and "画像" not in q.flags:
+                    q.flags.append("画像")
         return uniq, dropped
 
     nonlocal_skipped = [0]
@@ -347,25 +389,32 @@ def main():
                 bt.n_merged += r == "merged"
             # 答えが無いなどで使えない PDF の問題でも、画像は対応する既存の問題に付ける（図だけ補う目的の追加）
             n_img = 0
+            got, miss = [], []
             for q in dropped:
                 if getattr(q, "_from_pdf", False) and getattr(q, "_imgs", None):
-                    if mg.find_similar(q, bt.id) is not None:
+                    base = mg.find_similar(q, bt.id)
+                    if base is not None:
                         mg.attach_images(q, [media.add(*(x if isinstance(x, tuple) else (x, ""))) for x in q._imgs], bt.id)
                         n_img += 1
-                    elif set(q.issues) <= {"no_answer"}:
-                        report_lines.append(f"[{subject}] 除外（追加: {bt.user}） {q.label}: 正答が無く、画像を付ける既存の問題も見つかりませんでした")
-            if n_img:
+                        got.append(f"問{q.source.rsplit('問', 1)[-1]}→{base.label or base.source}")
+                    elif "no_answer" in q.issues:
+                        miss.append(f"問{q.source.rsplit('問', 1)[-1]}")
+                        report_lines.append(f"[{subject}] 図の付け先なし（追加: {bt.user}） {q.label}: 同じ年度・問番号／同じ文の既存の問題が見つかりませんでした | {getattr(q, '_ox_text', q.stem)[:50]!r}")
+            if got:
+                report_lines.append(f"[{subject}] 図を付けた（追加: {bt.user}） " + "、".join(got))
+            if n_img or miss:
                 bt.n_img = n_img
-                bt.report.append(f"既存の問題に画像を付けた {n_img} 問")
-                n_drop -= n_img
+                bt.report.append(f"既存の問題に図を付けた {n_img} 問" + (f"（付け先が見つからない {len(miss)} 問: {'・'.join(miss[:12])}{' ほか' if len(miss) > 12 else ''}）" if miss else ""))
+                n_drop -= n_img + len(miss)
             n_add += bt.n_new
             n_mer += bt.n_merged
             n_dup = getattr(mg, "dups", 0) - d0
             if n_dup:
                 bt.report.append(f"解説が既存と同じためまとめた {n_dup} 問"
                                  + ("（ほぼ全問が既存と同じ＝同じノートの写しの可能性）" if n_dup >= 0.8 * max(bt.n_q, 1) else ""))
-            if len(dropped) - n_img > 0:
-                bt.report.append(f"読み取れず除外 {len(dropped) - n_img} 問")
+            n_fig_only = len(got) + len(miss)
+            if len(dropped) - n_fig_only > 0:
+                bt.report.append(f"読み取れず除外 {len(dropped) - n_fig_only} 問")
             if pqs and not getattr(bt, "watch", False):
                 ctx_parts.append(f"# 追加データ（{bt.user}・PDFの試験問題）\n" + "\n".join(
                     f"- {q.source}: {q.stem} " + " ".join(f"{o.id}. {o.text}" for o in q.options) + (f" 【正解】{','.join(q.answer)}" if q.answer else "")
@@ -404,10 +453,10 @@ def main():
                     have = remote.list_pdfs()
                     for f in viewable:
                         if f.size > SL.KV_MAX:
-                            report_lines.append(f"[{subject}] スライド {f.rel} は {f.size // 1048576}MB で大きすぎるため表示できません（24MB まで）")
+                            report_lines.append(f"[{subject}] スライド {f.rel} は {f.size // 1048576}MB で大きすぎるため表示できません（{SL.KV_MAX // 1048576}MB まで。.env の SLIDE_MAX_MB で変えられます）")
                             continue
                         if f.id not in have:
-                            print(f"  スライドを送信: {f.rel}（{f.size // 1024}KB）")
+                            print(f"  スライドを送信: {f.rel}（{f.size // 1024}KB{'・分割して送信' if f.size > 24 * 1048576 else ''}）")
                             remote.put_pdf(f.id, f.pdf.read_bytes())
                         uploaded.add(f.id)
                 except Exception as e:  # noqa: BLE001
@@ -559,8 +608,14 @@ def main():
             remote._req("POST", "/admin/reports/close", {"ids": done})
         except Exception:  # noqa: BLE001
             pass
+    if report_fixed:
+        print(f"不備の報告 {len(report_fixed)} 件を AI で直しました")
+        report_lines += [f"[報告] AIで修正: {x}" for x in report_fixed]
     for r in open_reports:
-        state = "修正版あり" if r.get("qid") in overrides else "未修正"
+        if r.get("qid") in applied_all:
+            continue
+        why = report_failed.get(r.get("id")) or (ai.cache.get("rep:" + sha(str(r.get("id")), r.get("comment", ""), n=16)) or {}).get("reason")
+        state = "修正版あり" if r.get("qid") in overrides else (f"未修正（AI: {why}）→ サイトの「不備を報告・修正」→「手で直す」で直せます" if why else "未修正（問題が見つからない／publish で未処理）")
         report_lines.append(f"[報告] {r.get('subject', '')} {r.get('label') or r.get('qid')}（{r.get('by', '')}）: {r.get('comment', '')} → {state}")
 
     lap("科目ごとの問題作成・スライド対応付け・暗号化・書き出し")
