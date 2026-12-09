@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 import os
 import sys
 import urllib.request
@@ -83,12 +84,14 @@ def _fetch(sid: str, dest: Path) -> tuple[Path | None, str]:
         return (dest if dest.exists() else None), f"取得できませんでした: {e}"
 
 
-def _csv_rows(sid: str, gid: str, n: int = 4) -> list[list[str]]:
+def _csv_rows(sid: str, gid: str, n: int = 8) -> list[list[str]]:
     import csv
     import io
     req = urllib.request.Request(f"https://docs.google.com/spreadsheets/d/{sid}/export?format=csv&gid={gid}", headers=UA)
     with urllib.request.urlopen(req, timeout=120) as r:
         txt = r.read().decode("utf-8", "replace")
+    if txt.lstrip().startswith("<"):
+        raise RuntimeError("CSV ではなく HTML が返りました（共有設定を確認してください）")
     rows = []
     for row in csv.reader(io.StringIO(txt)):
         if any(c.strip() for c in row):
@@ -99,48 +102,86 @@ def _csv_rows(sid: str, gid: str, n: int = 4) -> list[list[str]]:
 
 
 def _norm(v) -> str:
-    return re.sub(r"\s+", "", str(v if v is not None else ""))
-
-
-def gid_title(url: str, xlsx: Path, cache: Path) -> str:
-    """gid → ブックの中のシート名。xlsx の書き出しには gid が入らないので、そのシートだけ CSV で取り、
-    先頭の数行が一致するシートを探す（結果は控えておき、次からは取らない）。見つからなければ ""。"""
-    gid = sheet_gid(url)
-    if not gid:
+    s = re.sub(r"\s+", "", str(v if v is not None else ""))
+    if s.startswith("="):            # 数式（HYPERLINK・IMAGE など）は CSV では表示文字になるので比べない
         return ""
+    s = s.replace(",", "")
+    return s[:-2] if re.fullmatch(r"-?\d+\.0", s) else s
+
+
+def _same_title(a: str, b: str) -> bool:
+    def f(x):
+        return re.sub(r"[\s_\-・]+", "", unicodedata.normalize("NFKC", x or "")).lower()
+    return bool(f(a)) and f(a) == f(b)
+
+
+def resolve_titles(sheets: list[dict], cache: Path) -> dict[int, tuple[str, str]]:
+    """同じブックの別シートを gid で監視しているとき、監視先ごとに読むシートを決める → {番号: (シート名, 決め方)}。
+    1) 監視先の名前とシート名が同じ 2) 「kokushi／国試」の名前どうし 3) gid のシートを CSV で取り、中身が一番合うシート。
+    決まらない CBT の監視先は、ほかの監視先が読むシートを除いた残り全部を読む（以前の動き）。"""
     import openpyxl
-    sid = sheet_id(url)
-    memo = cache / f"{sid}.gids.json"
-    known = json.loads(memo.read_text()) if memo.exists() else {}
-    wb = openpyxl.load_workbook(xlsx, read_only=True)
-    titles = wb.sheetnames
-    if known.get(gid) in titles:
-        wb.close()
-        return known[gid]
-    if gid == "0" and len(titles) == 1:
-        title = titles[0]
-    else:
-        try:
-            want = [[_norm(c) for c in r] for r in _csv_rows(sid, gid)]
-        except Exception:  # noqa: BLE001
-            wb.close()
-            return ""
-        title = ""
+    out: dict[int, tuple[str, str]] = {}
+    books: dict[str, list[int]] = {}
+    for i, s in enumerate(sheets):
+        if sheet_gid(s["url"]):
+            books.setdefault(sheet_id(s["url"]), []).append(i)
+    for sid, idx in books.items():
+        p, _ = fetch_sheet(sheets[idx[0]]["url"], cache)
+        if p is None:
+            continue
+        wb = openpyxl.load_workbook(p, read_only=True)
+        titles = list(wb.sheetnames)
+        sample = {}
         for ws in wb.worksheets:
-            got = []
-            for row in ws.iter_rows(values_only=True):
-                if any(_norm(c) for c in row):
-                    got.append([_norm(c) for c in row])
-                if len(got) >= len(want):
+            cells = set()
+            for k, row in enumerate(ws.iter_rows(values_only=True)):
+                if k > 40:
                     break
-            if want and all([c for c in a if c] == [c for c in b if c] for a, b in zip(want, got)):
-                title = ws.title
-                break
-    wb.close()
-    if title:
-        known[gid] = title
-        memo.write_text(json.dumps(known, ensure_ascii=False))
-    return title
+                cells |= {_norm(c) for c in row if _norm(c)}
+            sample[ws.title] = cells
+        wb.close()
+        memo = cache / f"{sid}.gids.json"
+        known = json.loads(memo.read_text()) if memo.exists() else {}
+        taken: set[str] = set()
+        for i in idx:                     # 1) 名前が同じ
+            t = next((t for t in titles if _same_title(t, sheets[i].get("name", ""))), "")
+            if t and t not in taken:
+                out[i] = (t, "名前")
+                taken.add(t)
+        for i in idx:                     # 2) 国試どうし
+            if i in out or entry_kind(sheets[i]) != "kokushi":
+                continue
+            c = [t for t in titles if KOKUSHI_RE.search(t) and t not in taken]
+            if len(c) == 1:
+                out[i] = (c[0], "名前（国試）")
+                taken.add(c[0])
+        for i in idx:                     # 3) gid の中身
+            if i in out:
+                continue
+            g = sheet_gid(sheets[i]["url"])
+            if known.get(g) in titles and known[g] not in taken:
+                out[i] = (known[g], "gid")
+                taken.add(known[g])
+                continue
+            if g == "0" and len(titles) == 1:
+                out[i] = (titles[0], "gid")
+                continue
+            try:
+                rows = _csv_rows(sid, g)
+            except Exception as e:  # noqa: BLE001
+                print(f"  監視シート「{sheets[i].get('name', '')}」: gid={g} のシートを確認できませんでした（{e}）")
+                continue
+            want = {_norm(c) for r in rows[1:] for c in r if _norm(c)} or {_norm(c) for r in rows for c in r if _norm(c)}
+            score = sorted(((len(want & sample[t]) / max(1, len(want)), t) for t in titles if t not in taken), reverse=True)
+            if score and score[0][0] >= 0.3 and (len(score) == 1 or score[0][0] - score[1][0] >= 0.1):
+                out[i] = (score[0][1], "gid")
+                taken.add(score[0][1])
+                known[g] = score[0][1]
+                memo.write_text(json.dumps(known, ensure_ascii=False))
+            else:
+                print(f"  監視シート「{sheets[i].get('name', '')}」: gid={g} のシートを中身で決められませんでした（一致度 "
+                      + "、".join(f"{t} {v:.0%}" for v, t in score[:3]) + "）")
+    return out
 
 
 def file_hash(p: Path) -> str:
@@ -342,13 +383,8 @@ def collect(cfg: dict, cache: Path, owner: str):
     batches, found, status = [], {}, []
     wc = cache / "watch"
     sheets = cfg.get("sheets") or []
-    # 同じブックの別シートを gid で監視している場合、gid の無い監視先はそれらのシートを読まない
-    titles: dict[int, str] = {}
-    for i, s in enumerate(sheets):
-        if sheet_gid(s["url"]):
-            p, _ = fetch_sheet(s["url"], wc)
-            if p is not None:
-                titles[i] = gid_title(s["url"], p, wc)
+    # 同じブックの別シートを gid で監視している場合、監視先ごとに読むシートを決める
+    titles = {i: t for i, (t, _) in resolve_titles(sheets, wc).items()}
     for i, s in enumerate(sheets):
         sid, key = sheet_id(s["url"]), entry_key(s)
         stt = {"id": key, "name": s.get("name") or sid[:8], "ok": True, "msg": ""}
@@ -359,9 +395,11 @@ def collect(cfg: dict, cache: Path, owner: str):
         if p is None:
             continue
         only = titles.get(i, "")
-        if sheet_gid(s["url"]) and not only:
+        if sheet_gid(s["url"]) and not only and entry_kind(s) == "kokushi":
             stt["ok"] = False
-            stt["msg"] = (stt["msg"] + " / " if stt["msg"] else "") + f"リンクの gid={sheet_gid(s['url'])} のシートがブックの中に見つかりませんでした"
+            stt["msg"] = (stt["msg"] + " / " if stt["msg"] else "") + (
+                f"リンクの gid={sheet_gid(s['url'])} がどのシートか決められませんでした。監視先の名前をシート名と同じにしてください")
+            print(f"  監視シート「{stt['name']}」: {stt['msg']}")
             continue
         excl = {t for j, t in titles.items() if t and j != i and sheet_id(sheets[j]["url"]) == sid}
         kind = entry_kind(s, only)
@@ -383,6 +421,7 @@ def collect(cfg: dict, cache: Path, owner: str):
         if info["fig_fail"]:
             notes.append(f"図を取得できなかった {len(info['fig_fail'])} 問（{info['fig_fail'][0]} ほか）")
         stt["msg"] = (stt["msg"] + " / " if stt["msg"] else "") + "・".join(notes)
+        print(f"  監視シート「{stt['name']}」: " + "・".join(notes) + (f"（読んだシート: {only}）" if only else ""))
         for subj, items in by_subject.items():
             bt = Batch(id=f"w{key[:10]}{key[len(sid):]}-{hashlib.sha1(subj.encode()).hexdigest()[:6]}", user=s.get("by") or owner,
                        subject=subj, status="active", at=1, files=[], paths=[p])

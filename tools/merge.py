@@ -60,6 +60,24 @@ def exam_keys(source: str) -> list[list]:
 _RANGE_RE = re.compile(r"((?:20)?\d{2,3}[^問/／、,;；\n【】\[\]]{0,16}?)\s*問\s*(\d{1,3})\s*[〜~～\-－‐]\s*(?:問\s*)?(\d{1,3})")
 
 
+_GRAMS: dict[int, tuple] = {}
+
+
+def _grams_of(b) -> set:
+    """既存の問題の文＋選択肢の 4 文字の並び（照合用に問題ごとに控える）"""
+    t = ntext(b.stem) + ntext("".join(getattr(o, "text", "") or "" for o in b.options))
+    c = _GRAMS.get(id(b))
+    if c is None or c[0] != t:
+        c = _GRAMS[id(b)] = (t, {t[i:i + 4] for i in range(len(t) - 3)})
+    return c[1]
+
+
+def _sim(qtext: str, b) -> float:
+    """こちらの文の 4 文字の並びのうち、既存の問題に含まれる割合"""
+    g = {qtext[i:i + 4] for i in range(len(qtext) - 3)}
+    return len(g & _grams_of(b)) / len(g) if g else 0.0
+
+
 def _range_keys(q) -> list[list]:
     """出典の「2022本試(病理)問56〜58」→ 問57・問58 の鍵も（図を付ける照合用。統合には使わない）。"""
     out = []
@@ -138,11 +156,12 @@ class Merger:
         self._merge(base, q, by, batch, at)
         return "merged"
 
-    def find_similar(self, q: Question, batch: str = ""):
+    def find_similar(self, q: Question, batch: str = "", pool=None):
         """PDF から読んだ問題に対応する既存の問題（出典の書き方が違う・○×の1文だけ一致など）。1つに決まらなければ None。
-        - 年（下2桁）と問番号が同じ（前期/後期が両方に書いてあれば一致も必要。「本試」などは区別しない）
-        - 問題の文（○×なら小問の1文）が既存の問題文に含まれる／既存の問題文がこちらに含まれる"""
-        import difflib
+        1) 年（下2桁）と問番号が同じ候補（「問56〜58」の範囲も含む）の中で、文と選択肢が一番似ているもの
+        2) 問題の文（○×なら小問の1文）が既存の問題文に丸ごと含まれる
+        3) 年・問番号によらず、文と選択肢の 4 文字の並びの大半が一致する問題（別の年度に同じ問題が出ている場合など）"""
+        cands = [b for b in (self.qs if pool is None else pool) if not (batch and batch in getattr(b, "_batches", ()))]
         text = ntext(getattr(q, "_ox_text", "") or q.stem)
         stem = ntext(q.stem)
 
@@ -154,37 +173,42 @@ class Merger:
             yy = re.match(r"\d{2}", str(k[0]))
             if not yy:
                 continue
-            for b in self.qs:
-                if batch and batch in b._batches:
-                    continue
+            for b in cands:
                 rk = _range_keys(b)
-                for bk in b.keys + rk:
+                for bk in (b.keys or exam_keys(b.source)) + rk:
                     if str(bk[0])[:2] == yy.group(0) and bk[1] == k[1] and (not term(bk[0]) or not term(k[0]) or term(bk[0]) == term(k[0])):
                         if b not in A:
                             A.append(b)
                         if bk in rk:
                             by_range.add(id(b))
-        B = []
+        qtext = text + ntext("".join(o.text for o in q.options))
+        sc = {id(b): _sim(qtext, b) for b in A}
+        if A:
+            A.sort(key=lambda b: -sc[id(b)])
+            best = A[0]
+            second = sc[id(A[1])] if len(A) > 1 else 0.0
+            if len(A) == 1:
+                return best          # 同じ年度・問番号の既存の問題が1つだけ → 文が言い換えてあっても同じ問題とみなす
+            if sc[id(best)] >= 0.2 and sc[id(best)] - second >= 0.08:
+                return best
+            rng = [b for b in A if id(b) in by_range]
+            if len(rng) == 1 and sc[id(rng[0])] >= second - 0.05:
+                return rng[0]
         if len(text) >= 8:
-            for b in self.qs:
-                if batch and batch in b._batches:
-                    continue
-                bs = ntext(b.stem)
-                if text in bs or (len(bs) >= 8 and bs in stem):
-                    B.append(b)
-        both = [b for b in A if b in B]
-        if len(both) == 1:
-            return both[0]
-        if len(B) == 1:
-            return B[0]
-        if len(A) == 1:
-            bs = ntext(A[0].stem)
-            grams = {text[i:i + 4] for i in range(len(text) - 3)}
-            shared = sum(1 for g in grams if g in bs)
-            # 同じ年度・問番号の既存の問題が1つだけ：文が似ている／4文字の並びが3つ以上共通／出典が「問56〜58」のように範囲で含む
-            if id(A[0]) in by_range or shared >= 3 or difflib.SequenceMatcher(None, text, bs).ratio() >= 0.5:
-                return A[0]
+            B = [b for b in cands if text in ntext(b.stem) or (len(ntext(b.stem)) >= 8 and ntext(b.stem) in stem)]
+            if len(B) == 1:
+                return B[0]
+        if len(qtext) >= 12:
+            allsc = sorted(((_sim(qtext, b), i) for i, b in enumerate(cands)), reverse=True)[:2]
+            if allsc and allsc[0][0] >= 0.5 and (len(allsc) == 1 or allsc[0][0] - allsc[1][0] >= 0.15):
+                return cands[allsc[0][1]]
         return None
+
+    def closest(self, q: Question, pool) -> tuple:
+        """付け先が見つからないときの説明用：一番近い問題とその一致度。"""
+        qtext = ntext(getattr(q, "_ox_text", "") or q.stem) + ntext("".join(o.text for o in q.options))
+        best = max(((_sim(qtext, b), b) for b in pool), key=lambda x: x[0], default=(0.0, None))
+        return best[1], best[0]
 
     def attach_images(self, q: Question, images: list, batch: str = ""):
         """答えが無いなどで問題としては使えない PDF の問題から、画像だけを対応する既存の問題に付ける。"""

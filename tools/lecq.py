@@ -18,6 +18,8 @@ TF_LINE = re.compile(rf"^\s*{_NUM}\s*(?P<s>.+?)\s*(?:[→⇒:：]\s*)?(?:【\s*)
 OPT_LINE = re.compile(r"^\s*(?:[(（]?\s*([a-eａ-ｅA-E])\s*[)）.．、:：]|([①-⑤])|([ア-オ])\s*[.．、)）:：])\s*(.+)$")
 ANS_LINE = re.compile(r"(?:正解|正答|答え|解答)\s*[:：は]?\s*([a-eａ-ｅA-E①-⑤ア-オ](?:\s*[,、・と]\s*[a-eａ-ｅA-E①-⑤ア-オ])*)")
 Q_HEAD = re.compile(r"どれか|選べ|選びなさい|正しい(?:もの|の)は|誤って(?:いる)?(?:もの|の)は|適切な(?:もの|の)は")
+# ○×の列挙の前に置かれる主題の行（「膵管・胆管合流異常について」「SLE の治療に関して」）
+PREMISE_LINE = re.compile(r"^\s*[^○〇◯×✕]{2,40}?(?:について|に関して|に関する(?:記述)?|において|の場合|では|に対して)\s*[:：。]?\s*$")
 NOT_Q = re.compile(r"確度|記載なし|【補足|^\s*（.*）\s*$")
 FIG_WORDS = re.compile(r"画像|写真|図|像|所見|心電図|X線|Ｘ線|CT|MRI|エコー|超音波|内視鏡|染色|組織")
 _IDS = "abcde"
@@ -51,6 +53,7 @@ def rule_parse(text: str):
     out, rest = [], []
     i = 0
     title = ""
+    premise = ""        # 「膵管・胆管合流異常について」— 続く○×の文の主題（これが無いと何の話か分からない）
     while i < len(lines):
         ln = lines[i]
         if not ln.strip():
@@ -58,6 +61,11 @@ def rule_parse(text: str):
             continue
         if re.match(r"^\s*【[^】]*(?:テスト|問題|確認|セルフ|国試|演習|クイズ)[^】]*】\s*$", ln):
             title = ln.strip()
+            premise = ""
+            i += 1
+            continue
+        if PREMISE_LINE.match(ln) and not TF_LINE.match(ln) and not Q_HEAD.search(ln):
+            premise = ln.strip(" 　:：。、")
             i += 1
             continue
         # 選択肢つきの問題
@@ -98,12 +106,16 @@ def rule_parse(text: str):
         m = TF_LINE.match(ln)
         if m and len(_n(m.group("s"))) >= 6 and not NOT_Q.search(ln):
             ok = m.group("m") in OK
-            out.append({"stem": m.group("s").strip(" 　→:："), "options": [{"id": "○", "text": "正しい"}, {"id": "×", "text": "誤り"}],
+            st = m.group("s").strip(" 　→:：")
+            if premise and premise not in st:
+                st = f"{premise}、{st}"
+            out.append({"stem": st, "options": [{"id": "○", "text": "正しい"}, {"id": "×", "text": "誤り"}],
                         "answer": ["○" if ok else "×"], "explanation": (m.group("e") or "").strip(" 　)）"), "title": title, "tf": True})
             i += 1
             continue
         if not NOT_Q.search(ln) and re.search(r"どれか|[?？]|[○〇◯×✕]|正解|答え", ln):
             rest.append(ln)
+        premise = ""
         i += 1
     return out, rest
 

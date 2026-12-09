@@ -359,6 +359,7 @@ def main():
             n_drop += len(dropped)
             for q in kept:
                 mg.add(q, owner, "notes", 0)
+            nb_dropped = dropped        # 図の付け先が見つからないときに「ノートにはあるが出題から外れている」と説明するため
             units.update(nb.units)
             lectures += nb.lectures
             ctx_parts.append(f"# 科目「{subject}」の学習ノート\n{notebook_text(path)}")
@@ -373,6 +374,8 @@ def main():
             for q in gq:
                 mg.add(q, owner, "gen", 0)
         n_add = n_mer = 0
+        if not path:
+            nb_dropped = []
         for bt in [b for b in live if b.subject == subject]:
             nbs, pqs = CB.load_batch(bt, cache_dir)
             qs = [q for x in nbs for q in x.questions] + pqs + [q for x in nbs for q in slide_quiz(subject, x, f"（追加: {bt.user}）")]
@@ -399,7 +402,13 @@ def main():
                         got.append(f"問{q.source.rsplit('問', 1)[-1]}→{base.label or base.source}")
                     elif "no_answer" in q.issues:
                         miss.append(f"問{q.source.rsplit('問', 1)[-1]}")
-                        report_lines.append(f"[{subject}] 図の付け先なし（追加: {bt.user}） {q.label}: 同じ年度・問番号／同じ文の既存の問題が見つかりませんでした | {getattr(q, '_ox_text', q.stem)[:50]!r}")
+                        hid = mg.find_similar(q, bt.id, pool=nb_dropped) if nb_dropped else None
+                        if hid is not None:
+                            why = f"ノートの「{hid.label}」に当たりますが、その問題は出題から外れています（{', '.join(hid.issues) or '除外'}）。正答を補えば図も付きます"
+                        else:
+                            near, v = mg.closest(q, mg.qs)
+                            why = "同じ年度・問番号／似た文の既存の問題が見つかりませんでした" + (f"（一番近い: {near.label} 一致度 {v:.0%}）" if near is not None and v >= 0.15 else "")
+                        report_lines.append(f"[{subject}] 図の付け先なし（追加: {bt.user}） {q.label}: {why} | {getattr(q, '_ox_text', q.stem)[:50]!r}")
             if got:
                 report_lines.append(f"[{subject}] 図を付けた（追加: {bt.user}） " + "、".join(got))
             if n_img or miss:

@@ -699,7 +699,7 @@ def _new_past(subject, row, src, idkey, text, ans_text, expl, extra_raw=None, ow
     return q
 
 
-WRITTEN_CUE = re.compile(r"記入し|答えなさい|答えよ|書きなさい|述べ(?:なさい|よ)|説明(?:しなさい|せよ)|記述(?:しなさい|せよ)")
+WRITTEN_CUE = re.compile(r"記入し|答えなさい|答えよ|書きなさい|述べ(?:なさい|よ)|説明(?:しなさい|せよ)|記述(?:しなさい|せよ)|(?:カッコ|括弧|（\s*）|\(\s*\))内?を[^\n。．]{0,12}埋め(?:なさい|よ)")
 CHOOSE_CUE = re.compile(r"選(?:び|べ|ん)|どれか|はどれ")
 
 
@@ -855,13 +855,42 @@ def expand_past(subject, row) -> list:
 
 # 「【○×】文」1文の○×問題（解答は ○ / ×）— 追加データ（友人のノート）の形式
 MARK_TF = re.compile(r"^\s*【\s*[○〇◯]\s*[×✕✗Xx]\s*】\s*")
+# 「【○×4】文」「【正誤1】文」— 番号つきの見出しを外して○×にする（解答が ○ / × だけのとき）。AI補修メモ 2026-12-09 より
+MARK_TF_NUM = re.compile(r"^\s*【\s*(?:[○〇◯]\s*[×✕✗Xx]|正誤|○×問題|正誤問題)\s*[0-9０-９]*\s*[)）]?\s*】\s*")
+# 「【鍼灸・出題範囲2）】文」— 見出しに数字つきの括弧があり、本文が1文で、解答が ○ / × だけのとき
+HEAD_ONLY_TF = re.compile(r"^\s*【[^】\n]{1,30}】\s*")
+
+
+def _bare_tf_answer(ans: str) -> bool:
+    """解答欄が ○ / × （または 正・誤、「正解○」）だけ"""
+    a = det(_BOILER.sub("", ans or "")).strip()
+    a = re.sub(r"^(?:正解|答え?|解答)\s*[：:]?\s*", "", a)
+    return bool(re.fullmatch(r"[○〇◯×✕✗]\s*(?:[（(][^）)]*[）)])?", a))
 
 
 def _mark_tf(q: Question, text: str, ans: str, expl: str) -> None:
-    m = MARK_TF.match(det(text))
+    t = det(text)
+    m = MARK_TF.match(t)
+    if not m and q.kind == "written" and not q.options and _bare_tf_answer(ans):
+        # 選択肢が無く、解答が ○/× だけの1文（「【正誤4】…」「【鍼灸・出題範囲2）】…」）
+        m = MARK_TF_NUM.match(t)
+        keep_head = False
+        if not m:                     # 「【鍼灸・出題範囲2）】」のような分類の見出しは問題文に残す／見出しなしの1文も
+            m = HEAD_ONLY_TF.match(t) or re.match(r"^\s*", t)
+            keep_head = True
+        body = t[m.end():].strip() if m else ""
+        one = len([x for x in body.split("\n") if x.strip()]) == 1
+        if not (m and one and 8 <= len(body) <= 200) or re.search(r"どれか|選べ|選びなさい|[？?]\s*$", body):
+            return
+        if keep_head:
+            m = re.match(r"^\s*", t)
     if not m:
         return
     toks = _tf_tokens(ans or "")
+    if not toks:
+        a = det(_BOILER.sub("", ans or "")).strip()
+        a = re.sub(r"^(?:正解|答え?|解答)\s*[：:]?\s*", "", a)
+        toks = ["ok" if a[:1] in TF_OK else "ng"] if a[:1] in TF_OK + TF_NG else []
     if not toks:
         return
     ok = toks[0] == "ok"
@@ -870,7 +899,8 @@ def _mark_tf(q: Question, text: str, ans: str, expl: str) -> None:
     q.answer = ["○" if ok else "×"]
     q.kind = "past"
     q.flags = [f for f in q.flags if f != "○×"] + ["○×"]
-    e = re.sub(r"^\s*正解\s*[○〇◯×✕✗]\s*\n?", "", (expl or "").strip())
+    e = re.sub(r"^\s*[○〇◯×✕✗]\s*[（(](?:正しい|誤り)[）)]\s*\n?", "", (expl or "").strip())    # 「○（正しい）」の行
+    e = re.sub(r"^\s*(?:正解|【正解】)\s*[○〇◯×✕✗]?[^\n]{0,12}\n?", "", e) if re.match(r"^\s*(?:正解|【正解】)\s*[○〇◯×✕✗]", e) else e
     q.explanation = e
     q.options[0 if ok else 1].expl = e
     q.issues = validate(q)
@@ -1006,7 +1036,13 @@ def _split_numbered(subject, row, base):
                      source=f"{src} 記述", label=f"過去問 {src.split(chr(10))[0][:30]} 記述", note=row.get("note", ""),
                      raw={"問題文・選択肢": text, "解答": row.get("answer", ""), "解説": expl, "対象": "記述"},
                      seed=_seed_from(row.get("drill", "")))
-        q.stem = ((sec + "\n\n" if sec else "") + "記述：" + wm.group(1).strip()).strip() if wm else (sec or "（記述）")
+        ctx = ""
+        if wm and pos:      # 「記述：その根拠」だけでは何の根拠か分からない → 直前の小問（と前置き）を付ける
+            lp = pos[-1]
+            ctx = text[lp[1]:wm.start()].strip()
+            ctx = f"{lp[2]} {ctx}" if ctx else ""
+            ctx = re.sub(r"\s*\n\s*", " ", ctx)
+        q.stem = ((sec + "\n\n" if sec else "") + (ctx + "\n\n" if ctx else "") + "記述：" + wm.group(1).strip()).strip() if wm else (sec or "（記述）")
         q.explanation = f"【解答】{'　'.join(w_parts)}\n\n{expl}".strip()
         q.issues = validate(q)
         out.append(q)
