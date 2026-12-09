@@ -604,6 +604,27 @@ def _split_opts(text: str):
     return stem.strip(), opts
 
 
+_NOTE_SPLIT = re.compile(r"(?:[ \u3000]{2,}|\n)")
+
+
+def _split_note(t: str) -> tuple[str, str]:
+    """選択肢の後ろの手書きの書き込み（「…みられる。  無症状」「…有用である。\n、胆嚢癌」「内視鏡的切除術  仲間外れ」）を分ける。
+    → (選択肢の文, 書き込み)。書き込みらしくなければ ("元の文", "")。AI補修メモ 2026-12-09 より"""
+    t = t.strip()
+    m = _NOTE_SPLIT.search(t)
+    if not m:
+        return t, ""
+    head, tail = t[:m.start()].strip(), t[m.end():].strip()
+    tail_one = re.sub(r"\s+", " ", tail)
+    if len(head) < 2 or not tail or len(tail_one) > 25:
+        return t, ""
+    if m.group(0) == "\n" and not re.match(r"[、，,～~〜]", tail) and not head.endswith("。"):
+        return t, ""        # 折り返した選択肢の続き
+    if m.group(0) != "\n" and not head.endswith("。") and len(tail_one) > 8:
+        return t, ""
+    return head, tail_one.strip(" 、，,～~〜")
+
+
 def _booklet_questions(res, p, doc, subject, exam, book, answers):
     ans = answers.get(book) or answers.get("") or {}
     group = f"第{exam}回{book}" if exam.isdigit() and len(exam) <= 3 else exam
@@ -625,7 +646,10 @@ def _booklet_questions(res, p, doc, subject, exam, book, answers):
             n_ox += 1
         else:
             stem, opts = _split_opts(body)
-            options = [Option(chr(ord("a") + i), t) for i, t in enumerate(opts)]
+            options = []
+            for i, t in enumerate(opts):
+                txt, note = _split_note(t)
+                options.append(Option(chr(ord("a") + i), txt, f"（書き込み）{note}" if note else ""))
             own = stem
         full = (head + "\n" if head else "") + stem
         q = Question(id=f"{subject}|K|{sha(group, str(b.num), own[:60])}", subject=subject, kind=res.kind,

@@ -9,21 +9,23 @@
    "name": "2023 消化器（後期）内科.pdf",
    "size": 333123,
    "parts": 1,
-   "ok": true
+   "ok": true,
+   "purged": true
   },
   {
    "name": "2024 消化器(後期) 解答.pdf",
    "size": 66842189,
    "parts": 4,
-   "ok": true
+   "ok": true,
+   "purged": true
   }
  ],
- "status": "pending",
- "n_q": 0,
+ "status": "active",
+ "n_q": 4,
  "n_new": 0,
- "n_merged": 0,
- "msg": null,
+ "n_merged": 4,
+ "msg": "0_2023_消化器（後期）内科.pdf: 2023後期 20 問（うち正誤 0、正答あり 0、図のある問題 2） / 1_2024_消化器(後期)_解答.pdf: 2024後期 60 問（うち正誤 0、正答あり 0、図のある問題 14） / 既存の問題に図を付けた 16 問 / 読み取れず除外 60 問",
  "at": 1796783658267,
- "built": null,
+ "built": 1796789380730,
  "changed": 1796783684822
 }
