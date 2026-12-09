@@ -121,7 +121,19 @@ def safe_name(s: str) -> str:
 
 
 # ------------------------------------------------------------------ 取得
-NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # 家のサーバーへはプロキシを通さない
+class _KeepMethod(urllib.request.HTTPRedirectHandler):
+    """リダイレクト（http→https・末尾の / など）でも PROPFIND のまま追う。標準のままだと GET に変わり、サーバーが 405 を返す。"""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if code not in (301, 302, 303, 307, 308):
+            return None
+        h = {k: v for k, v in req.header_items() if k.lower() not in ("host",)}
+        new = urllib.request.Request(newurl, data=req.data, headers=h, method=req.get_method())
+        if urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+            new.headers.pop("Authorization", None)         # 別のホストには認証情報を送らない
+        return new
+
+
+NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}), _KeepMethod)   # 家のサーバーへはプロキシを通さない
 
 
 def _req(url: str, method="GET", auth=None, data=None, headers=None, timeout=60):
@@ -157,8 +169,10 @@ PROPFIND = b"""<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resour
 <d:getcontentlength/><d:getlastmodified/></d:prop></d:propfind>"""
 
 
-def propfind(url: str, auth, timeout=30) -> list[dict]:
+def propfind(url: str, auth, timeout=30, final: list | None = None) -> list[dict]:
     with _req(url, "PROPFIND", auth, PROPFIND, {"Depth": "1", "Content-Type": "application/xml"}, timeout) as r:
+        if final is not None:
+            final.append(r.geturl())          # リダイレクトされたときの最終の URL
         root = ET.fromstring(r.read())
     out = []
     for resp in root.findall("d:response", NS):
@@ -175,17 +189,27 @@ def propfind(url: str, auth, timeout=30) -> list[dict]:
 
 def reachable(g: Group, timeout=8) -> tuple[str, tuple | None, str]:
     """→ (使える基点 URL, 認証, エラー文)。届かなければ基点は ""。"""
-    err = ""
+    err, hint_http = "", False
     for base, auth in dav_base(g):
         try:
-            propfind(base, auth, timeout)
+            fin: list = []
+            propfind(base, auth, timeout, fin)
+            if fin and fin[0].rstrip("/") != base.rstrip("/"):
+                base = fin[0].rstrip("/") + "/"
             return base, auth, ""
         except urllib.error.HTTPError as e:
-            err = f"HTTP {e.code}（{'パスワードが違う・共有が切れた' if e.code in (401, 403) else 'リンクが違う' if e.code == 404 else 'サーバーのエラー'}）"
+            why = ("パスワードが違う・共有が切れた" if e.code in (401, 403) else "リンクが違う" if e.code == 404 else
+                   "このアドレスは WebDAV を受け付けていません。Nextcloud の共有リンクか WebDAV のアドレスか、リンクを確認してください" if e.code in (405, 501)
+                   else "サーバーのエラー")
+            err = f"HTTP {e.code}（{why}）[{e.geturl()}]"
+            if e.code in (404, 405, 501):
+                hint_http = True
         except Exception as e:  # noqa: BLE001
             err = str(getattr(e, "reason", e))
     host = urllib.parse.urlsplit(dav_base(g)[0][0]).hostname or ""
     hint = ""
+    if hint_http:       # サーバーには届いている（Tailscale は関係ない）
+        return "", None, err
     if "Name or service not known" in err or "nodename nor servname" in err or "getaddrinfo" in err or "Temporary failure in name resolution" in err:
         hint = "（名前が引けません。Tailscale が切れているか、MagicDNS が効いていません。リンクのホスト名を 100.x.x.x の IP にすると確実です）"
     elif host.startswith("100.") or host.endswith(".ts.net"):
