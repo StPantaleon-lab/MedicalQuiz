@@ -607,6 +607,13 @@ def main():
                             kv_del(fid)
                     elif st == "pages":
                         n = len(f.pages)
+                        if not n:          # 文字が取れなかった PDF（パスワード付き・画像だけなど）はページ数を直接数える
+                            try:
+                                import fitz
+                                with fitz.open(f.pdf) as _d:
+                                    n = len(_d)
+                            except Exception:  # noqa: BLE001
+                                n = 1
                         pages = {1, 2}
                         for pg in need_pages.get(fid, ()):
                             pages.update(range(pg - pad, pg + pad + 1))

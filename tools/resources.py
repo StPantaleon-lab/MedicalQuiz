@@ -453,9 +453,10 @@ def auto_assign(files: list, subjects: list[str], profiles: dict[str, str]) -> d
                 continue
             fv = tf.vec(SL._grams(f.rel + " " + body))
             sc = sorted(((SL._cos(fv, v), s) for s, v in vec.items()), reverse=True)
-            if sc and sc[0][0] >= 0.08 and (len(sc) == 1 or sc[0][0] >= sc[1][0] * 1.25):
+            # はっきり近いときだけ（ノートにない分野の資料を、近いだけの科目に入れない）
+            if sc and sc[0][0] >= float(os.environ.get("RESOURCE_AUTO_MIN", "0.15")) and (len(sc) == 1 or sc[0][0] >= sc[1][0] * 1.5):
                 out[f.rel] = (sc[0][1], f"内容（類似度 {sc[0][0]:.2f}）")
-    # 同じフォルダの多数派（6割以上）に合わせる
+    # 同じフォルダの多数派に合わせる（フォルダの資料の6割以上・2個以上が同じ科目のときだけ。1個だけ当たったフォルダ全体を引っ張らない）
     by_dir: dict = {}
     for f in files:
         d = f.rel.rsplit("/", 1)[0] if "/" in f.rel else ""
@@ -465,7 +466,7 @@ def auto_assign(files: list, subjects: list[str], profiles: dict[str, str]) -> d
         if not got:
             continue
         top = max(set(got), key=got.count)
-        if got.count(top) >= 0.6 * len(got):
+        if got.count(top) >= 2 and got.count(top) >= 0.6 * len(rels):
             for r in rels:
                 if r not in out:
                     out[r] = (top, f"同じフォルダの多数派（{d or '一番上'}）")
@@ -541,6 +542,7 @@ def make_excerpt(pdf: Path, pages: set, out: Path) -> Path:
     src = fitz.open(pdf)
     dst = fitz.open()
     n = len(src)
+    pages = {p for p in pages if 1 <= p <= n} or {1}
     for a, b in page_ranges([p for p in pages if 1 <= p <= n]) + [[n + 1, n + 1]]:
         while len(dst) < a - 1:         # 間のページは同じ大きさの白紙
             r = src[len(dst)].rect
