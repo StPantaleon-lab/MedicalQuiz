@@ -663,9 +663,9 @@ async function deepseek(env, messages, { stream = false, json: asJson = false, m
   if (!order.length) throw fail(503, "AI の API キーが設定されていません（GROQ_API_KEY か DEEPSEEK_API_KEY）");
   for (const name of order) {
     const pv = aiProv(env, name);
-    let msgs = messages;
+    let msgs = typeof messages === "function" ? messages(name) : messages; // 関数なら AI ごとに作る（資料の量を AI の上限に合わせる）
     if (pv.noSystem) { // Shaar は system を無視するので、最初の user に入れる
-      const sys = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n"), rest = messages.filter((m) => m.role !== "system");
+      const sys = msgs.filter((m) => m.role === "system").map((m) => m.content).join("\n\n"), rest = msgs.filter((m) => m.role !== "system");
       msgs = rest.map((m, i) => (i === 0 && sys ? { ...m, content: `【指示】\n${sys}\n\n${m.content}` } : m));
     }
     const gptoss = /gpt-oss/.test(pv.model);
@@ -754,9 +754,26 @@ const ASK_SYSTEM = `あなたは医学部生の試験勉強を手伝うチュー
 - 回答の末尾に、根拠を【ノート】（シート名や問題の出典）と【一般知識】に分けて短く示す。ノートにない内容は【一般知識】とし、確信が持てなければそう書く。
 - 日本語で、簡潔に。箇条書きや表を使ってよい（Markdown）。`;
 
+// ノートが長すぎるときは、質問に関係しそうな部分だけを順番どおりに残す（AI の入力上限・無料枠対策）
+const CTX_LIMIT = { deepseek: 350000, shaar: 60000, groq: 20000 };
+function fitCtx(ctx, query, limit) {
+  if (ctx.length <= limit) return ctx;
+  const chunks = []; let cur = "";
+  for (const para of ctx.split("\n")) { if (cur.length + para.length > 1200 && cur) { chunks.push(cur); cur = ""; } cur += para + "\n"; }
+  if (cur) chunks.push(cur);
+  const grams = new Set(); const q = String(query || "").replace(/\s+/g, "");
+  for (let i = 0; i < q.length - 1; i++) grams.add(q.slice(i, i + 2));
+  const sc = chunks.map((c, i) => { let n = 0; for (const g of grams) if (c.includes(g)) n++; return { i, n: n / Math.sqrt(c.length + 200) }; });
+  sc.sort((a, b) => b.n - a.n);
+  const keep = new Set(); let tot = 0;
+  for (const x of sc) { if (tot + chunks[x.i].length > limit) continue; keep.add(x.i); tot += chunks[x.i].length; }
+  return "（長いため、質問に関係しそうな部分だけを抜粋しています）\n" + chunks.filter((_, i) => keep.has(i)).join("\n");
+}
 async function ask(env, body) {
   const subject = String(body.subject || "");
-  const ctx = (await env.KV.get("ctx:" + subject)) || "";
+  const ctxAll = (await env.KV.get("ctx:" + subject)) || "";
+  const build = (name) => {
+  const ctx = fitCtx(ctxAll, (body.question?.stem || "") + " " + (Array.isArray(body.messages) ? String(body.messages.at(-1)?.content || "") : ""), CTX_LIMIT[name] || 20000);
   const msgs = [{ role: "system", content: ASK_SYSTEM }];
   if (ctx) {
     // ここまでは科目ごとに毎回同じ → DeepSeek のキャッシュが効く
@@ -772,7 +789,9 @@ async function ask(env, body) {
     }
     msgs.push({ role: m.role === "assistant" ? "assistant" : "user", content });
   });
-  const r = await deepseek(env, msgs, { stream: true, max_tokens: 2500 });
+  return msgs;
+  };
+  const r = await deepseek(env, build, { stream: true, max_tokens: 2500 });
   // DeepSeek の SSE を、本文だけのテキストストリームに変換
   const enc = new TextEncoder(), dec = new TextDecoder();
   let buf = "", got = 0, think = 0, finish = "";
