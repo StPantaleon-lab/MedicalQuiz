@@ -53,7 +53,7 @@ async function sha256hex(s) {
 
 async function auth(req, env) {
   const tok = req.headers.get("x-access") || "";
-  const want = await env.KV.get("cfg:access_hash");
+  const want = await kget(env, "cfg:access_hash");
   if (!want || !tok || (await sha256hex(tok)) !== want) throw fail(401, "パスワードが違うか、まだ publish されていません");
   const user = decodeURIComponent(req.headers.get("x-user") || "").trim();
   if (!user || user.length > 32 || /[\u0000-\u001f]/.test(user)) throw fail(400, "ユーザー名が不正です");
@@ -165,8 +165,8 @@ async function api(req, env, url) {
     const inKv = await putBlob(env, "img:" + id, buf, { type });
     if (inKv) { // 一覧への登録に失敗しても画像は使える（次の publish で整う）
       try {
-        const ids = new Set(JSON.parse((await env.KV.get("cfg:imgs")) || "[]")); ids.add(id);
-        await env.KV.put("cfg:imgs", JSON.stringify([...ids]));
+        const ids = new Set(JSON.parse((await kget(env, "cfg:imgs")) || "[]")); ids.add(id);
+        await kput(env, "cfg:imgs", JSON.stringify([...ids]));
       } catch (e) {}
     }
     return json({ ok: true, id, temp: !inKv });
@@ -207,12 +207,12 @@ async function api(req, env, url) {
 
   // ------------------------------------------------ スプレッドシート監視（設定できるのはノートの持ち主だけ）
   if (p === "/watch") {
-    const owner = (await env.KV.get("cfg:owner")) || "";
+    const owner = (await kget(env, "cfg:owner")) || "";
     const can = !!owner && user === owner;
     if (M === "GET") {
       if (!can) return json({ can: false });
-      const cfg = JSON.parse((await env.KV.get("cfg:watch")) || "{}");
-      const rep = JSON.parse((await env.KV.get("cfg:watch_found")) || "{}");
+      const cfg = JSON.parse((await kget(env, "cfg:watch")) || "{}");
+      const rep = JSON.parse((await kget(env, "cfg:watch_found")) || "{}");
       return json({ can: true, cfg, found: rep.found || {}, status: rep.status || [], at: rep.at || 0 });
     }
     if (M === "PUT") {
@@ -227,7 +227,7 @@ async function api(req, env, url) {
       }
       const ok = (x) => x && !/[\/\\\u0000-\u001f]/.test(x);
       const dflt = String(body.dflt || "").trim().slice(0, 60), dk = String(body.dflt_kokushi || "").trim().slice(0, 60);
-      await env.KV.put("cfg:watch", JSON.stringify({ sheets, map, dflt: ok(dflt) ? dflt : "CBT", dflt_kokushi: ok(dk) ? dk : "国試", at: now() }));
+      await kput(env, "cfg:watch", JSON.stringify({ sheets, map, dflt: ok(dflt) ? dflt : "CBT", dflt_kokushi: ok(dk) ? dk : "国試", at: now() }));
       return json({ ok: true });
     }
   }
@@ -235,7 +235,7 @@ async function api(req, env, url) {
   // ------------------------------------------------ データの追加（誰でも。publish 時に取り込まれる）
   if (p.startsWith("/contrib")) {
     await contribMigrate(env);
-    const owner = (await env.KV.get("cfg:owner")) || "";
+    const owner = (await kget(env, "cfg:owner")) || "";
     const row = async (id) => {
       const r = await env.DB.prepare("SELECT * FROM contribs WHERE id = ?").bind(id).first();
       if (!r) throw fail(404, "見つかりません");
@@ -273,7 +273,7 @@ async function api(req, env, url) {
       const k = m[3] === undefined ? 0 : Number(m[3]), parts = Math.max(1, Math.min(16, Number(url.searchParams.get("parts")) || 1));
       const buf = await req.arrayBuffer();
       if (buf.byteLength > CHUNK) throw fail(413, "1回に送れるのは 20MB までです");
-      await env.KV.put(parts > 1 ? `contrib:${c.id}:${n}:${k}` : `contrib:${c.id}:${n}`, buf);
+      await putBlob(env, parts > 1 ? `contrib:${c.id}:${n}:${k}` : `contrib:${c.id}:${n}`, buf);
       files[n].parts = parts;
       files[n].got = (files[n].got || 0) + buf.byteLength;
       if (k === parts - 1) { files[n].ok = true; files[n].size = files[n].got; delete files[n].got; }
@@ -291,7 +291,7 @@ async function api(req, env, url) {
       const a = body.action;
       if (a === "cancel") { // 送信途中・未反映のものを取り消す
         if (!["uploading", "pending", "failed"].includes(c.status)) throw fail(400, "反映済みのものは「取り除く」を使ってください");
-        for (let i = 0; i < files.length; i++) for (const key of blobKeys(c.id, i, files[i])) await env.KV.delete(key);
+        for (let i = 0; i < files.length; i++) for (const key of blobKeys(c.id, i, files[i])) await kdel(env, key);
         await env.DB.prepare("DELETE FROM contribs WHERE id = ?").bind(c.id).run();
       } else if (a === "remove") {
         await env.DB.prepare("UPDATE contribs SET status = 'removed', changed = ? WHERE id = ?").bind(now(), c.id).run();
@@ -316,8 +316,8 @@ async function api(req, env, url) {
     const q = (url.searchParams.get("q") || "").trim().toLowerCase();
     if (q.length < 2) return json({ hits: [] });
     const words = q.split(/\s+/).filter(Boolean).slice(0, 5), hits = [];
-    for (const subj of JSON.parse((await env.KV.get("cfg:stext_list")) || "[]")) {
-      const rows = JSON.parse((await env.KV.get("stext:" + subj)) || "[]");
+    for (const subj of JSON.parse((await kget(env, "cfg:stext_list")) || "[]")) {
+      const rows = JSON.parse((await kget(env, "stext:" + subj)) || "[]");
       for (const r of rows) {
         const t = r.t.toLowerCase();
         if (!words.every((w) => t.includes(w))) continue;
@@ -331,29 +331,29 @@ async function api(req, env, url) {
   }
   // ------------------------------------------------ オリジナル問題の自動生成の設定（見るのは誰でも、変えるのはノートの持ち主だけ）
   if (p === "/qgen" && M === "GET") {
-    return json({ cfg: JSON.parse((await env.KV.get("cfg:qgen")) || "{}"), materials: JSON.parse((await env.KV.get("cfg:materials")) || "[]") });
+    return json({ cfg: JSON.parse((await kget(env, "cfg:qgen")) || "{}"), materials: JSON.parse((await kget(env, "cfg:materials")) || "[]") });
   }
   if (p === "/qgen" && M === "PUT") {
-    const owner = (await env.KV.get("cfg:owner")) || "";
+    const owner = (await kget(env, "cfg:owner")) || "";
     if (!owner || user !== owner) throw fail(403, "ノートの持ち主だけが変更できます");
     const n = {};
     for (const [k, v] of Object.entries(body.n || {})) { const x = Math.max(0, Math.min(50, Number(v) || 0)); if (x) n[String(k).slice(0, 60)] = x; }
     const prio = (Array.isArray(body.prio) ? body.prio : []).map((x) => String(x).slice(0, 40)).slice(0, 500);
-    await env.KV.put("cfg:qgen", JSON.stringify({ n, default: Math.max(0, Math.min(50, Number(body.default) || 0)), prio, at: now() }));
+    await kput(env, "cfg:qgen", JSON.stringify({ n, default: Math.max(0, Math.min(50, Number(body.default) || 0)), prio, at: now() }));
     return json({ ok: true });
   }
   // ------------------------------------------------ 読めなかった資料と「取り直す」指定（ノートの持ち主だけ）
   if (p === "/slideproblems" && M === "GET") {
-    return json({ items: JSON.parse((await env.KV.get("cfg:slide_problems")) || "[]"), refetch: JSON.parse((await env.KV.get("cfg:refetch")) || "[]") });
+    return json({ items: JSON.parse((await kget(env, "cfg:slide_problems")) || "[]"), refetch: JSON.parse((await kget(env, "cfg:refetch")) || "[]") });
   }
   if (p === "/refetch" && M === "PUT") {
-    const owner = (await env.KV.get("cfg:owner")) || "";
+    const owner = (await kget(env, "cfg:owner")) || "";
     if (!owner || user !== owner) throw fail(403, "ノートの持ち主だけが操作できます");
     const pat = String(body.pat || "").trim().slice(0, 200);
-    let l = JSON.parse((await env.KV.get("cfg:refetch")) || "[]");
+    let l = JSON.parse((await kget(env, "cfg:refetch")) || "[]");
     if (body.remove) l = l.filter((x) => x.pat !== pat);
     else if (pat && !l.some((x) => x.pat === pat)) l.push({ pat, by: user, at: now() });
-    await env.KV.put("cfg:refetch", JSON.stringify(l.slice(-50)));
+    await kput(env, "cfg:refetch", JSON.stringify(l.slice(-50)));
     return json({ ok: true, refetch: l });
   }
 
@@ -366,16 +366,18 @@ async function api(req, env, url) {
       const o = await env.R2.get("pdf/" + id);
       if (o) return new Response(o.body, { headers: { ...H, "content-length": String(o.size) } });
     }
-    const body = await env.KV.get("pdf:" + id, { type: "stream" });
+    const tk = await tmpKeySet(env);
+    if (tk.has("pdf:" + id)) { const t = await getTmpBlob(env, "pdf:" + id); if (t) return new Response(t.buf, { headers: H }); }
+    const body = tk.has("pdfn:" + id) ? null : await env.KV.get("pdf:" + id, { type: "stream" });
     if (body) return new Response(body, { headers: H });
     // 24MB を超える PDF は 20MB ずつに分けて置いてある → 順につないで返す（一度に持つのは1つ分だけ）
-    const meta = JSON.parse((await env.KV.get("pdfn:" + id)) || "null");
+    const meta = JSON.parse((await kget(env, "pdfn:" + id)) || "null");
     if (!meta) throw fail(404, "スライドが見つかりません（publish し直してください）");
     let k = 0;
     const stream = new ReadableStream({
       async pull(ctl) {
         if (k >= meta.n) { ctl.close(); return; }
-        const b = await env.KV.get(`pdf:${id}:${k++}`, { type: "arrayBuffer" });
+        const b = await kgetBuf(env, `pdf:${id}:${k++}`);
         if (!b) { ctl.error(new Error("スライドの一部が見つかりません")); return; }
         ctl.enqueue(new Uint8Array(b));
       },
@@ -384,31 +386,31 @@ async function api(req, env, url) {
   }
   // ------------------------------------------------ 資料群（スライド参照・家のサーバーの資料など）の一覧と、科目の割当（publish なしで反映）
   if (p === "/resfiles" && M === "GET") {
-    return json({ cat: JSON.parse((await env.KV.get("cfg:resfiles")) || "null"), assign: JSON.parse((await env.KV.get("cfg:resassign")) || "{}"),
-      owner: (await env.KV.get("cfg:owner")) || "" });
+    return json({ cat: JSON.parse((await kget(env, "cfg:resfiles")) || "null"), assign: JSON.parse((await kget(env, "cfg:resassign")) || "{}"),
+      owner: (await kget(env, "cfg:owner")) || "" });
   }
   if (p === "/aicfg" && M === "GET") {
-    const sel = (await env.KV.get("cfg:ai")) || env.AI_PROVIDER || "groq";
-    return json({ sel, avail: Object.keys(AI_NAMES).filter((n) => aiProv(env, n)), owner: (await env.KV.get("cfg:owner")) || "" });
+    const sel = (await kget(env, "cfg:ai")) || env.AI_PROVIDER || "groq";
+    return json({ sel, avail: Object.keys(AI_NAMES).filter((n) => aiProv(env, n)), owner: (await kget(env, "cfg:owner")) || "" });
   }
   if (p === "/aicfg" && M === "PUT") {
-    const owner = (await env.KV.get("cfg:owner")) || "";
+    const owner = (await kget(env, "cfg:owner")) || "";
     if (owner && user !== owner) throw fail(403, "AI の切り替えはノートの持ち主だけができます");
     if (!AI_NAMES[body.sel]) throw fail(400, "不正な指定です");
-    await env.KV.put("cfg:ai", body.sel);
+    await kput(env, "cfg:ai", body.sel);
     return json({ ok: true });
   }
   if (p === "/resassign" && M === "PUT") { // {key: "資料群:パス" または "資料群:フォルダ/", subject: 科目名 | "-"（使わない） | ""（自動に戻す）}
-    const owner = (await env.KV.get("cfg:owner")) || "";
+    const owner = (await kget(env, "cfg:owner")) || "";
     if (owner && user !== owner) throw fail(403, "資料の割当はノートの持ち主だけが変更できます");
     const items = Array.isArray(body.items) ? body.items : [{ key: body.key, subject: body.subject }];
-    const a = JSON.parse((await env.KV.get("cfg:resassign")) || "{}");
+    const a = JSON.parse((await kget(env, "cfg:resassign")) || "{}");
     for (const it of items.slice(0, 500)) {
       const k = String(it.key || "").slice(0, 400), v = String(it.subject ?? "").slice(0, 60);
       if (!/^[\w]+:/.test(k)) throw fail(400, "不正な指定です");
       if (v) a[k] = v; else delete a[k];
     }
-    await env.KV.put("cfg:resassign", JSON.stringify(a));
+    await kput(env, "cfg:resassign", JSON.stringify(a));
     return json({ ok: true, assign: a });
   }
   // 資料群ごとの「この問題の関連ページ」（スライド参照は /slidepin）
@@ -603,9 +605,9 @@ async function extraMigrate(env) { // 古いDBにも memos / opt_pins を作る�
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS memo_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL, qid TEXT NOT NULL, subject TEXT, title TEXT, body TEXT, refs TEXT, shared INTEGER NOT NULL DEFAULT 1, archived INTEGER NOT NULL DEFAULT 0, at INTEGER, updated INTEGER)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS memo_posts_q ON memo_posts (qid)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS res_pins (qid TEXT NOT NULL, g TEXT NOT NULL, file TEXT NOT NULL, page INTEGER NOT NULL, by TEXT, at INTEGER, PRIMARY KEY (qid, g))").run();
-  if (!(await env.KV.get("cfg:memo_migrated"))) { // 旧メモ（1問1件・自分だけ）を投稿形式へ。自分だけのまま移す
+  if (!(await kget(env, "cfg:memo_migrated"))) { // 旧メモ（1問1件・自分だけ）を投稿形式へ。自分だけのまま移す
     await env.DB.prepare("INSERT INTO memo_posts (user, qid, subject, title, body, refs, shared, archived, at, updated) SELECT user, qid, subject, '', body, refs, 0, 0, at, at FROM memos").run();
-    await env.KV.put("cfg:memo_migrated", "1");
+    await kput(env, "cfg:memo_migrated", "1");
   }
   extraReady = true;
 }
@@ -621,14 +623,40 @@ const TMP_CH = 1000000;
 async function tmpInit(env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS tmp_blobs (key TEXT NOT NULL, part INTEGER NOT NULL, meta TEXT, data BLOB, at INTEGER, PRIMARY KEY (key, part))").run();
 }
+let _tmpKeys = null, _tmpAt = 0;
+async function tmpKeySet(env) { // 一時保存中のキー（10秒だけ覚える）
+  if (_tmpKeys && Date.now() - _tmpAt < 10000) return _tmpKeys;
+  try { const { results } = await env.DB.prepare("SELECT DISTINCT key FROM tmp_blobs").all(); _tmpKeys = new Set(results.map((r) => r.key)); } catch (e) { _tmpKeys = new Set(); }
+  _tmpAt = Date.now(); return _tmpKeys;
+}
+async function kget(env, key) { // 文字の値。一時保存中のほうが新しいのでそちらを優先
+  if ((await tmpKeySet(env)).has(key)) { const t = await getTmpBlob(env, key); if (t) return new TextDecoder().decode(t.buf); }
+  return env.KV.get(key);
+}
+async function kgetBuf(env, key) { // バイナリ（ArrayBuffer か null）
+  if ((await tmpKeySet(env)).has(key)) { const t = await getTmpBlob(env, key); if (t) return t.buf.buffer; }
+  return env.KV.get(key, { type: "arrayBuffer" });
+}
+async function kdel(env, key) {
+  await env.KV.delete(key).catch(() => {});
+  if ((await tmpKeySet(env)).has(key)) { await env.DB.prepare("DELETE FROM tmp_blobs WHERE key = ?").bind(key).run(); _tmpKeys.delete(key); }
+}
+const kput = (env, key, text) => putBlob(env, key, new TextEncoder().encode(String(text)).buffer);
 async function putBlob(env, key, buf, meta) { // KV に置く。上限などで失敗したら D1 に一時保存して false を返す
-  try { await env.KV.put(key, buf, meta ? { metadata: meta } : undefined); return true; } catch (e) {
+  try {
+    await env.KV.put(key, buf, meta ? { metadata: meta } : undefined);
+    if ((await tmpKeySet(env)).has(key)) { await env.DB.prepare("DELETE FROM tmp_blobs WHERE key = ?").bind(key).run(); _tmpKeys.delete(key); }
+    return true;
+  } catch (e) {
     await tmpInit(env);
+    const used = (await env.DB.prepare("SELECT COALESCE(SUM(LENGTH(data)),0) AS n FROM tmp_blobs").first())?.n || 0;
+    if (used + buf.byteLength > 400 * 1048576) throw fail(507, "KV の書き込み上限で、一時保存の枠（400MB）も使い切りました（limit exceeded）。KV の上限が戻ったあとに publish してください");
     const n = Math.max(1, Math.ceil(buf.byteLength / TMP_CH));
     for (let i = 0; i < n; i++) {
       await env.DB.prepare("INSERT OR REPLACE INTO tmp_blobs (key, part, meta, data, at) VALUES (?,?,?,?,?)")
         .bind(key, i, JSON.stringify({ n, meta: meta || null }), [...new Uint8Array(buf.slice(i * TMP_CH, (i + 1) * TMP_CH))], now()).run();
     }
+    (await tmpKeySet(env)).add(key);
     return false;
   }
 }
@@ -644,18 +672,23 @@ async function getTmpBlob(env, key) { // → { buf, meta } か null
 async function flushBlobs(env) { // 一時退避したものを KV へ。KV が上限なら途中で止める
   await tmpInit(env);
   const { results } = await env.DB.prepare("SELECT DISTINCT key FROM tmp_blobs").all();
-  let moved = 0, left = 0; const imgs = [];
+  let moved = 0, left = 0; const imgs = [], pdfs = [], stx = [];
   for (const { key } of results) {
     const b = await getTmpBlob(env, key);
     if (!b) continue;
     try { await env.KV.put(key, b.buf, b.meta ? { metadata: b.meta } : undefined); } catch (e) { left = results.length - moved; break; }
     await env.DB.prepare("DELETE FROM tmp_blobs WHERE key = ?").bind(key).run();
     if (key.startsWith("img:")) imgs.push(key.slice(4));
+    else if (/^pdfn?:[0-9a-f]{8,40}$/.test(key)) pdfs.push(key.replace(/^pdfn?:/, ""));
+    else if (key.startsWith("stext:")) stx.push(key.slice(6));
     moved++;
   }
   if (imgs.length && !left) {
-    try { const all = new Set(JSON.parse((await env.KV.get("cfg:imgs")) || "[]")); imgs.forEach((x) => all.add(x)); await env.KV.put("cfg:imgs", JSON.stringify([...all])); } catch (e) {}
+    try { const all = new Set(JSON.parse((await kget(env, "cfg:imgs")) || "[]")); imgs.forEach((x) => all.add(x)); await kput(env, "cfg:imgs", JSON.stringify([...all])); } catch (e) {}
   }
+  const addList = async (k, l) => { if (!l.length) return; try { const all = new Set(JSON.parse((await env.KV.get(k)) || "[]")); l.forEach((x) => all.add(x)); await env.KV.put(k, JSON.stringify([...all])); } catch (e) {} };
+  await addList("cfg:pdfs", pdfs); await addList("cfg:stext_list", stx);
+  _tmpKeys = null;
   return { moved, left };
 }
 
@@ -710,7 +743,7 @@ function aiProv(env, name) {
   return null;
 }
 async function aiOrder(env) {
-  const sel = (await env.KV.get("cfg:ai")) || env.AI_PROVIDER || "groq";
+  const sel = (await kget(env, "cfg:ai")) || env.AI_PROVIDER || "groq";
   return [...new Set([sel, "shaar", "groq", "deepseek"])].filter((n) => aiProv(env, n));
 }
 async function deepseek(env, messages, { stream = false, json: asJson = false, max_tokens = 2000 } = {}) {
@@ -826,7 +859,7 @@ function fitCtx(ctx, query, limit) {
 }
 async function ask(env, body) {
   const subject = String(body.subject || "");
-  const ctxAll = (await env.KV.get("ctx:" + subject)) || "";
+  const ctxAll = (await kget(env, "ctx:" + subject)) || "";
   const build = (name) => {
   const ctx = fitCtx(ctxAll, (body.question?.stem || "") + " " + (Array.isArray(body.messages) ? String(body.messages.at(-1)?.content || "") : ""), CTX_LIMIT[name] || 20000);
   const msgs = [{ role: "system", content: ASK_SYSTEM }];
@@ -895,14 +928,14 @@ async function admin(req, env, url) {
   if (!env.ADMIN_TOKEN || tok !== env.ADMIN_TOKEN) throw fail(401, "admin token が違います");
   const p = url.pathname.slice(6), M = req.method;
   if (p === "/pdfs" && M === "POST") { // 一覧をまとめて更新（書き込み1回）
-    const b = await req.json(), ids = new Set(JSON.parse((await env.KV.get("cfg:pdfs")) || "[]"));
+    const b = await req.json(), ids = new Set(JSON.parse((await kget(env, "cfg:pdfs")) || "[]"));
     for (const x of b.add || []) ids.add(x);
     for (const x of b.del || []) ids.delete(x);
-    await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
+    await kput(env, "cfg:pdfs", JSON.stringify([...ids]));
     return json({ ok: true, n: ids.size });
   }
   if (p === "/pdfs" && M === "GET") {
-    return json({ ids: JSON.parse((await env.KV.get("cfg:pdfs")) || "[]") });
+    return json({ ids: JSON.parse((await kget(env, "cfg:pdfs")) || "[]") });
   }
   if (p.startsWith("/pdf/") && M === "PUT") {
     const id = p.slice(5);
@@ -910,24 +943,26 @@ async function admin(req, env, url) {
     const parts = Number(url.searchParams.get("parts")) || 1, k = Number(url.searchParams.get("part")) || 0;
     if (parts > 1) { // 大きな PDF は分けて届く。最後の分が届いたら一覧に載せる
       const buf = await req.arrayBuffer();
-      await env.KV.put(`pdf:${id}:${k}`, buf);
+      await putBlob(env, `pdf:${id}:${k}`, buf);
       if (k < parts - 1) return json({ ok: true });
-      await env.KV.put("pdfn:" + id, JSON.stringify({ n: parts, size: Number(url.searchParams.get("size")) || 0 }));
-    } else await env.KV.put("pdf:" + id, await req.arrayBuffer());
+      await kput(env, "pdfn:" + id, JSON.stringify({ n: parts, size: Number(url.searchParams.get("size")) || 0 }));
+    } else await putBlob(env, "pdf:" + id, await req.arrayBuffer());
     if (url.searchParams.get("nolist")) return json({ ok: true }); // 一覧はあとでまとめて更新（KV の書き込み回数の節約）
-    const ids = new Set(JSON.parse((await env.KV.get("cfg:pdfs")) || "[]")); ids.add(id);
-    await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
+    try { // 一覧に載せられなくても資料は使える（上限が戻ったあとの publish で整う）
+      const ids = new Set(JSON.parse((await kget(env, "cfg:pdfs")) || "[]")); ids.add(id);
+      await kput(env, "cfg:pdfs", JSON.stringify([...ids]));
+    } catch (e) {}
     return json({ ok: true });
   }
   if (p.startsWith("/pdf/") && M === "DELETE") { // 使わなくなった抜粋 PDF・R2 に移した PDF を KV から消す（容量の節約）
     const id = p.slice(5);
     if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
-    const meta = JSON.parse((await env.KV.get("pdfn:" + id)) || "null");
-    if (meta) { for (let k = 0; k < meta.n; k++) await env.KV.delete(`pdf:${id}:${k}`); await env.KV.delete("pdfn:" + id); }
-    await env.KV.delete("pdf:" + id);
+    const meta = JSON.parse((await kget(env, "pdfn:" + id)) || "null");
+    if (meta) { for (let k = 0; k < meta.n; k++) await kdel(env, `pdf:${id}:${k}`); await kdel(env, "pdfn:" + id); }
+    await kdel(env, "pdf:" + id);
     if (url.searchParams.get("nolist")) return json({ ok: true });
-    const ids = new Set(JSON.parse((await env.KV.get("cfg:pdfs")) || "[]")); ids.delete(id);
-    await env.KV.put("cfg:pdfs", JSON.stringify([...ids]));
+    const ids = new Set(JSON.parse((await kget(env, "cfg:pdfs")) || "[]")); ids.delete(id);
+    await kput(env, "cfg:pdfs", JSON.stringify([...ids]));
     return json({ ok: true });
   }
   // ------------------------------------------------ R2（大きな資料の置き場。無料枠を超えないよう、合計サイズに上限を設ける）
@@ -970,12 +1005,12 @@ async function admin(req, env, url) {
   }
   if (p === "/flush" && M === "POST") return json({ ok: true, ...(await flushBlobs(env)) });
   if (p === "/imgs" && M === "GET") {
-    return json({ ids: JSON.parse((await env.KV.get("cfg:imgs")) || "[]") });
+    return json({ ids: JSON.parse((await kget(env, "cfg:imgs")) || "[]") });
   }
   if (p === "/imgs" && M === "POST") { // 一覧への登録はまとめて1回（KV の書き込み回数を節約）
     const { ids = [] } = await req.json();
-    const all = new Set(JSON.parse((await env.KV.get("cfg:imgs")) || "[]")); ids.forEach((x) => all.add(x));
-    await env.KV.put("cfg:imgs", JSON.stringify([...all]));
+    const all = new Set(JSON.parse((await kget(env, "cfg:imgs")) || "[]")); ids.forEach((x) => all.add(x));
+    await kput(env, "cfg:imgs", JSON.stringify([...all]));
     return json({ ok: true });
   }
   if (p.startsWith("/img/") && M === "PUT") {
@@ -992,7 +1027,7 @@ async function admin(req, env, url) {
   if (p.startsWith("/contrib/") && M === "GET") {
     const m = p.match(/^\/contrib\/([0-9a-f]{12})\/(\d+)(?:\/(\d+))?$/);
     if (!m) throw fail(400, "不正な ID");
-    const b = await env.KV.get(m[3] === undefined ? `contrib:${m[1]}:${m[2]}` : `contrib:${m[1]}:${m[2]}:${m[3]}`, { type: "stream" });
+    const b = await kgetBuf(env, m[3] === undefined ? `contrib:${m[1]}:${m[2]}` : `contrib:${m[1]}:${m[2]}:${m[3]}`);
     if (!b) throw fail(404, "ファイルがありません");
     return new Response(b, { headers: { "content-type": "application/octet-stream" } });
   }
@@ -1004,7 +1039,7 @@ async function admin(req, env, url) {
         const r = await env.DB.prepare("SELECT files FROM contribs WHERE id = ?").bind(String(it.id)).first();
         if (r) {
           const fs = JSON.parse(r.files || "[]");
-          for (const n of it.purge) if (fs[n] && !fs[n].purged) { for (const key of blobKeys(it.id, n, fs[n])) await env.KV.delete(key); fs[n].purged = true; }
+          for (const n of it.purge) if (fs[n] && !fs[n].purged) { for (const key of blobKeys(it.id, n, fs[n])) await kdel(env, key); fs[n].purged = true; }
           await env.DB.prepare("UPDATE contribs SET files = ? WHERE id = ?").bind(JSON.stringify(fs), String(it.id)).run();
         }
       }
@@ -1017,25 +1052,27 @@ async function admin(req, env, url) {
     return json({ ok: true });
   }
   if (p === "/watch" && M === "GET") {
-    return json(JSON.parse((await env.KV.get("cfg:watch")) || "{}"));
+    return json(JSON.parse((await kget(env, "cfg:watch")) || "{}"));
   }
   if (p.startsWith("/cfg/")) { // publish からの汎用データ（stext/〔科目〕＝スライド検索用の文字、slide_problems、refetch、materials、qgen など）
     const name = decodeURIComponent(p.slice(5));
     if (!/^[\w\-\/\u3000-\u9fff\uff00-\uffef]{1,120}$/.test(name)) throw fail(400, "不正な名前");
     const key = name.startsWith("stext/") ? "stext:" + name.slice(6) : "cfg:" + name;
-    if (M === "GET") return json({ value: JSON.parse((await env.KV.get(key)) || "null") });
+    if (M === "GET") return json({ value: JSON.parse((await kget(env, key)) || "null") });
     if (M === "PUT") {
-      await env.KV.put(key, await req.text());
+      await kput(env, key, await req.text());
       if (name.startsWith("stext/")) {
-        const l = new Set(JSON.parse((await env.KV.get("cfg:stext_list")) || "[]")); l.add(name.slice(6));
-        await env.KV.put("cfg:stext_list", JSON.stringify([...l]));
+        try {
+          const l = new Set(JSON.parse((await kget(env, "cfg:stext_list")) || "[]")); l.add(name.slice(6));
+          await kput(env, "cfg:stext_list", JSON.stringify([...l]));
+        } catch (e) {}
       }
       return json({ ok: true });
     }
   }
   if (p === "/watch/report" && M === "POST") {
     const b = await req.json();
-    await env.KV.put("cfg:watch_found", JSON.stringify({ found: b.found || {}, status: (b.status || []).slice(0, 10), at: now() }));
+    await kput(env, "cfg:watch_found", JSON.stringify({ found: b.found || {}, status: (b.status || []).slice(0, 10), at: now() }));
     return json({ ok: true });
   }
   if (p === "/pin/reset" && M === "POST") { // 忘れた PIN の解除（次のログインで再設定）
@@ -1045,13 +1082,13 @@ async function admin(req, env, url) {
   }
   if (p === "/config" && M === "PUT") {
     const b = await req.json();
-    if (b.access_hash) await env.KV.put("cfg:access_hash", b.access_hash);
-    if (typeof b.owner === "string") await env.KV.put("cfg:owner", b.owner);
+    if (b.access_hash) await kput(env, "cfg:access_hash", b.access_hash);
+    if (typeof b.owner === "string") await kput(env, "cfg:owner", b.owner);
     return json({ ok: true });
   }
   if (p.startsWith("/context/") && M === "PUT") {
     const subject = decodeURIComponent(p.slice(9));
-    await env.KV.put("ctx:" + subject, await req.text());
+    await kput(env, "ctx:" + subject, await req.text());
     return json({ ok: true });
   }
   if (p === "/export" && M === "GET") {
@@ -1060,7 +1097,7 @@ async function admin(req, env, url) {
     const sp = await env.DB.prepare("SELECT * FROM supplements ORDER BY at").all();
     const fmt = (t) => new Date(t + 9 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
     return json({
-      ai: (await env.KV.get("cfg:ai")) || "",
+      ai: (await kget(env, "cfg:ai")) || "",
       overrides: ov.results.map((r) => ({ ...r, data: JSON.parse(r.data) })),
       reports: rp.results,
       supplements: sp.results.map((r) => ({ ...r, at_text: fmt(r.at) })),
