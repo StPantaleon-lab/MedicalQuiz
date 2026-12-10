@@ -1133,12 +1133,20 @@ function openManual(q, rerender) {
     <label class="field">選択肢（1行に1つ。「a. 本文」の形。記述問題なら空）</label>
     <textarea id="opts" rows="7">${esc(q.options.map((o) => `${o.id}. ${o.text}`).join("\n"))}</textarea>
     <label class="field">正解（記号をカンマ区切り。例: a, c）</label><input id="ans" value="${esc(q.answer.join(", "))}">
+    <label class="field">選択肢ごとの解説（「a. 解説」の形。複数行もOK。空のままなら解説なし）</label>
+    <textarea id="oex" rows="8">${esc(q.options.map((o) => `${o.id}. ${o.expl || ""}`).join("\n"))}</textarea>
     <label class="field">解説</label><textarea id="ex" rows="5">${esc(q.explanation)}</textarea>
     <div class="row" style="margin-top:10px"><button class="primary" id="save">保存（全員に反映）</button><span class="grow"></span><button id="close">閉じる</button></div>
     <p class="small" id="st"></p>`);
   $("#close", d).onclick = () => d.close();
   $("#save", d).onclick = async () => {
-    const prev = Object.fromEntries(q.options.map((o) => [o.id, o.expl]));
+    const prev = {}; let cur = null; // 「id. 解説」で始まる行から次の記号の行まで＝その選択肢の解説
+    const ids = new Set($("#opts", d).value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => (l.match(/^(\S+?)[.．:：)）]\s*/) || l.match(/^(\S+)\s+/) || [null, l])[1]));
+    $("#oex", d).value.split("\n").forEach((l) => {
+      const m = l.match(/^\s*(\S+?)[.．:：)）]\s*(.*)$/);
+      if (m && ids.has(m[1])) { cur = m[1]; prev[cur] = m[2]; } else if (cur) prev[cur] += "\n" + l;
+    });
+    Object.keys(prev).forEach((k) => (prev[k] = prev[k].trim()));
     const options = $("#opts", d).value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
       const m = l.match(/^(\S+?)[.．:：)）]\s*(.*)$/) || l.match(/^(\S+)\s+(.*)$/) || [null, l, ""];
       return { id: m[1], text: m[2], expl: prev[m[1]] || "" };
