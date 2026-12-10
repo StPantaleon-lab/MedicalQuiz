@@ -297,6 +297,7 @@ function record(q, correct) {
   save(progKey(), S.progress); schedulePush();
 }
 function summarize(qs, recOf = rec) {
+  qs = qs.filter(ruleOk); // 機械的に作った「見取り図」「検査」の問題を隠している間は、総問題数・進捗にも数えない
   let done = 0, ok = 0, ng = 0, due = 0;
   for (const q of qs) {
     const st = status(q, recOf(q));
@@ -463,7 +464,7 @@ function renderSubject(name) {
   ${S.online ? resGroups().filter((g) => g.key !== "slides" && slideFiles(name, g.key).length).map((g) => `<div class="card"><b>📚 ${esc(g.name)}</b>
     <div class="slist">${[...slideFiles(name, g.key)].sort((x, y) => x.path.localeCompare(y.path)).map((f) =>
       `<button class="ghost small" data-slf="${f.id}">${esc(f.name)} <span class="muted">${f.pages}p</span></button>`).join("")}</div></div>`).join("") : ""}
-  ${S.online ? `<div class="card" id="qalog"></div>` : ""}
+  ${S.online ? `<div class="card" id="memolog"></div><div class="card" id="qalog"></div>` : ""}
   ${subjSups.length ? `<div class="card"><b>AI補足（科目全体）</b>${subjSups.map(supHtml).join("")}</div>` : ""}`;
   const toggle = (obj, val) => { const a = obj[key] || (obj[key] = []); const i = a.indexOf(val); i < 0 ? a.push(val) : a.splice(i, 1); save(LS.set, S.settings); renderSubject(name); };
   app().querySelectorAll("[data-k]").forEach((x) => (x.onclick = () => toggle(S.settings.kinds, x.dataset.k)));
@@ -472,10 +473,35 @@ function renderSubject(name) {
   $("#n").onchange = (e) => { S.settings.n = +e.target.value; save(LS.set, S.settings); };
   $("#npct").onchange = (e) => { S.settings.newPct = +e.target.value; save(LS.set, S.settings); };
   bindSupDelete(() => renderSubject(name));
-  if (S.online) { drawQaLog(name, ""); pullQa().then(() => { if (S.view === "subject" && $("#qalog")) drawQaLog(name, $("#qaf")?.value || ""); }).catch(() => {}); }
+  if (S.online) { drawMemoLog(name, ""); drawQaLog(name, ""); pullQa().then(() => { if (S.view === "subject" && $("#qalog")) drawQaLog(name, $("#qaf")?.value || ""); }).catch(() => {});
+    pullMemoPosts().then(() => { if (S.view === "subject" && $("#memolog")) drawMemoLog(name, $("#mlf")?.value || ""); }).catch(() => {}); }
   app().querySelectorAll("[data-slf]").forEach((x) => (x.onclick = () => { SV.g = fileInfo(x.dataset.slf)?.g || "slides"; openSlides(name, null, false, x.dataset.slf); }));
   $("#addd") && ($("#addd").onclick = () => renderAdd(name));
   bindGo();
+}
+function drawMemoLog(name, filter) { // 科目ページのメモ一覧（自分／みんな）。各メモから元の問題へ飛べる
+  const box = $("#memolog"); if (!box) return;
+  const tab = S.memoTab || "mine", f = filter.trim().toLowerCase();
+  const inSubj = (S.mposts || []).filter((m) => m.subject === name);
+  const mine = inSubj.filter((m) => m.mine), shared = inSubj.filter((m) => !m.mine);
+  const base = (tab === "mine" ? mine : shared).slice().sort((a, b) => (b.updated || b.at) - (a.updated || a.at));
+  const list = f ? base.filter((m) => ((m.title || "") + (m.body || "") + (S.byId[m.qid]?.label || "") + (m.refs || []).map((r) => r.title || "").join(" ")).toLowerCase().includes(f)) : base;
+  const dt = (t) => new Date(t).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
+  box.innerHTML = `<b>メモ一覧</b>
+    <div class="row" style="margin:6px 0;gap:6px;flex-wrap:wrap">
+      <button class="chip small ${tab === "mine" ? "on" : ""}" data-mltab="mine">自分のメモ ${mine.length}</button>
+      <button class="chip small ${tab === "all" ? "on" : ""}" data-mltab="all">みんなのメモ ${shared.length}</button></div>
+    ${base.length ? `<input id="mlf" placeholder="メモを検索" value="${esc(filter)}" style="margin:4px 0 8px">` : `<p class="small muted">まだありません。問題の解説画面やスライドの「📝 メモに追加」から書けます。</p>`}
+    ${list.map((m) => `<details class="qa memo-post"><summary><span class="muted small">${dt(m.updated || m.at)}${S.byId[m.qid]?.label ? " ・" + esc(S.byId[m.qid].label) : ""}</span>
+      ${tab === "mine" ? (m.shared ? `<span class="tag">共有中</span>` : `<span class="tag gray">自分だけ</span>`) : ""} ${esc(memoTitle(m))}</summary>
+      <div class="pre md" style="margin-top:6px">${md(m.body || "")}</div>
+      ${(m.refs || []).length ? `<div class="mrefs">${m.refs.map((r, i) => `<button class="chip small" data-mlref="${m.id}:${i}">${refIcon(r)} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
+      <div class="row end">${S.byId[m.qid] ? `<button class="ghost small" data-qaopen="${esc(m.qid)}">この問題を開く ›</button>` : `<span class="small muted">（問題が見つかりません）</span>`}</div></details>`).join("")}`;
+  box.querySelectorAll("[data-mltab]").forEach((b) => (b.onclick = () => { S.memoTab = b.dataset.mltab; drawMemoLog(name, ""); }));
+  const mf = $("#mlf", box);
+  if (mf) mf.oninput = () => { const pos = mf.selectionStart; drawMemoLog(name, mf.value); const n = $("#mlf"); n.focus(); n.setSelectionRange(pos, pos); };
+  box.querySelectorAll("[data-mlref]").forEach((b) => (b.onclick = () => { const [id, i] = b.dataset.mlref.split(":"); const m = S.mposts.find((x) => x.id === +id); showRef(m?.refs[+i], S.byId[m.qid]); }));
+  box.querySelectorAll("[data-qaopen]").forEach((b) => (b.onclick = () => openQuestion(b.dataset.qaopen)));
 }
 function drawQaLog(name, filter) {
   const box = $("#qalog"); if (!box) return;
@@ -738,7 +764,8 @@ function renderEveryone() {
     return t ? new Date(t).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" }) : "-";
   };
   const pct = (a, b) => (b ? Math.round((100 * a) / b) : 0);
-  const block = (title, qs) => {
+  const block = (title, qs0) => {
+    const qs = qs0.filter(ruleOk);
     const rows = users.map((u) => ({ u, s: summarize(qs, recOf(u)) })).filter((r) => r.u === S.user || r.s.done)
       .sort((a, b) => b.s.done - a.s.done || (a.u === S.user ? -1 : 1));
     const best = Math.max(1, ...rows.map((r) => r.s.done));
