@@ -294,3 +294,21 @@ table.qgt { width: 100%; margin-top: 4px; } table.qgt td, table.qgt th { padding
 .sp-miss p { margin: 6px 0; }
 .sp-miss .btn { display: inline-block; padding: 6px 12px; border-radius: 8px; background: var(--accent, #2563eb); color: #fff; text-decoration: none; }
 #sp-msg .sp-miss { margin: 24px auto; }
+
+/* 表（Excel・CSV）の表示 */
+.tb-tabs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px 6px; position: sticky; top: 0; left: 0; z-index: 4; background: var(--bg, #fff); min-height: 34px; box-sizing: border-box; }
+.tb-wrap { padding: 0 6px 12px; }
+table.tb { border-collapse: collapse; font-size: 12.5px; background: var(--card, #fff); user-select: none; -webkit-user-select: none; }
+table.tb th, table.tb td { border: 1px solid var(--line, #d6d6d6); padding: 2px 6px; vertical-align: top; white-space: pre-wrap; max-width: 28em; min-width: 3.5em; }
+table.tb thead th { position: sticky; top: 34px; z-index: 2; background: var(--muted-bg, #f1f1f1); font-weight: 500; color: var(--muted, #666); }
+table.tb tbody th { position: sticky; left: 0; z-index: 1; background: var(--muted-bg, #f1f1f1); font-weight: 400; color: var(--muted, #666); text-align: right; }
+table.tb .tb-corner { left: 0; z-index: 3; }
+table.tb td { cursor: cell; }
+table.tb tr.rel td { background: rgba(255, 210, 80, .22); }
+table.tb td.pin { box-shadow: inset 0 0 0 2px rgba(230, 120, 0, .7); }
+table.tb td.sel { background: rgba(37, 99, 235, .14); }
+table.tb td.act { outline: 2px solid #2563eb; outline-offset: -2px; }
+#slidepanel.tbmode .sp-view { background: var(--bg, #fff); }
+#slidepanel.tbmode .sp-view { padding: 0; }
+#slidepanel.tbmode #sp-pages { display: block; align-items: stretch; }
+#slidepanel.tbmode .tb-tabs { width: 100%; }

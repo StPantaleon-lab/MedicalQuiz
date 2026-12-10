@@ -547,3 +547,67 @@ def make_excerpt(pdf: Path, pages: set, out: Path) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     dst.save(out, garbage=3, deflate=True)
     return out
+
+
+# ------------------------------------------------------------------ 表（Excel・CSV）をサイトで表として見せるためのデータ
+TABLE_EXT = (".xlsx", ".xlsm", ".csv", ".tsv")
+
+
+def _cell_text(c) -> str:
+    v = c.value
+    if v is None:
+        return ""
+    fmt = getattr(c, "number_format", "") or ""
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, (int, float)):
+        if "%" in fmt:
+            return f"{v * 100:.{max(0, fmt.count('0') - 1)}f}%"
+        if isinstance(v, float) and v.is_integer():
+            return str(int(v))
+        return f"{v:.6g}" if isinstance(v, float) else str(v)
+    if hasattr(v, "isoformat"):
+        s = v.isoformat()
+        return s[:10] if s.endswith("T00:00:00") or len(s) > 10 and s[10:] == "T00:00:00" else s.replace("T", " ")[:16]
+    return str(v)[:1000]
+
+
+def make_table(path: Path, max_rows: int = 5000, max_cols: int = 120) -> dict:
+    """{"sheets": [{"name", "rows": [[文字…]…], "merges": [[r1, c1, r2, c2]…], "w": [列幅…]}]}（行・列は 0 始まり）"""
+    path = Path(path)
+    sheets = []
+    if path.suffix.lower() in (".csv", ".tsv"):
+        import csv
+        raw = path.read_bytes()
+        for enc in ("utf-8-sig", "cp932", "utf-8"):
+            try:
+                txt = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        rows = [r[:max_cols] for r in csv.reader(txt.splitlines(), delimiter="\t" if path.suffix.lower() == ".tsv" else ",")][:max_rows]
+        sheets.append({"name": path.stem[:40], "rows": rows, "merges": [], "w": []})
+        return {"sheets": sheets}
+    import openpyxl
+    wb = openpyxl.load_workbook(path, data_only=True)
+    for ws in wb.worksheets:
+        if ws.sheet_state != "visible":
+            continue
+        nr, nc = min(ws.max_row or 0, max_rows), min(ws.max_column or 0, max_cols)
+        rows = []
+        for r in ws.iter_rows(min_row=1, max_row=nr, max_col=nc):
+            rows.append([_cell_text(c) for c in r])
+        while rows and not any(rows[-1]):       # 末尾の空行
+            rows.pop()
+        width = max((max((i + 1 for i, x in enumerate(r) if x), default=0) for r in rows), default=0)
+        rows = [r[:width] for r in rows]
+        merges = [[m.min_row - 1, m.min_col - 1, m.max_row - 1, m.max_col - 1] for m in ws.merged_cells.ranges
+                  if m.min_row <= len(rows) and m.min_col <= width]
+        from openpyxl.utils import get_column_letter
+        w = []
+        for ci in range(width):
+            d = ws.column_dimensions.get(get_column_letter(ci + 1))
+            w.append(round(d.width, 1) if d is not None and d.width else 0)
+        sheets.append({"name": ws.title, "rows": rows, "merges": merges, "w": w,
+                       **({"cut": 1} if (ws.max_row or 0) > max_rows else {})})
+    return {"sheets": sheets}

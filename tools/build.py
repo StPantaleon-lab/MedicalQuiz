@@ -498,7 +498,8 @@ def main():
         gmap = {g.key: g for g in groups_}
         r2_have = {x["id"]: x["size"] for x in info.get("items", [])} if r2_on else {}
         r2_max = int(info.get("max") or 0)
-        for rid in [i for i in r2_have if i not in planned]:   # 使わなくなった R2 の資料は先に消す（上限の空きを作る）
+        tbl_ids = {sha(fid_, "tbl", n=24) for fid_, (f_, *_x) in planned.items() if f_.path.suffix.lower() in RS.TABLE_EXT}
+        for rid in [i for i in r2_have if i not in planned and i not in tbl_ids]:   # 使わなくなった R2 の資料は先に消す（上限の空きを作る）
             try:
                 remote.del_r2(rid)
                 r2_have.pop(rid)
@@ -675,6 +676,25 @@ def main():
                 break
             if v is None:
                 continue
+            if st in ("kv", "r2", "pages") and f.path.suffix.lower() in RS.TABLE_EXT:   # Excel・CSV は表として見せる
+                tid = sha(fid, "tbl", n=24)
+                try:
+                    tp = cache_dir / "tables" / f"{tid}.json.gz"
+                    if not tp.exists():
+                        tp.parent.mkdir(parents=True, exist_ok=True)
+                        tp.write_bytes(gzip.compress(json.dumps(RS.make_table(f.path), ensure_ascii=False,
+                                                                separators=(",", ":")).encode("utf-8")))
+                    if st == "r2":
+                        if tid not in r2_have:
+                            remote.put_r2(tid, tp)
+                        r2_keep.add(tid)
+                    elif tid not in have:
+                        kv_put(tid, tp.read_bytes(), f"  表を送信: {f.rel}（{tp.stat().st_size // 1024}KB）")
+                    v["tb"] = tid
+                except _Later:
+                    pass
+                except Exception as e:  # noqa: BLE001
+                    report_lines.append(f"[{subject or '資料'}] {f.rel} を表として読めませんでした（PDF で表示します）: {e}")
             views[fid] = v
             uploaded_all.add(fid)
             n_st[st] += 1

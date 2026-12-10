@@ -1381,7 +1381,7 @@ function addRef(q, add, selfId) {
   const tabs = {
     slide() {
       const sj0 = SV.open && SV.subject ? SV.subject : (subjects.includes(q.subject) ? q.subject : subjects[0]);
-      body.innerHTML = subjects.length ? `${SV.open && SV.fid ? `<p><button id="acur" class="primary small">いま表示中のページ p.${SV.page} を追加</button></p>` : ""}
+      body.innerHTML = subjects.length ? `${SV.open && SV.fid ? `<p><button id="acur" class="primary small">いま表示中の ${pl(SV.fid, SV.page)} を追加</button></p>` : ""}
         <label class="field">科目</label><select id="asj">${subjects.map((n) => `<option ${n === sj0 ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
         <label class="field">ファイル（スライド・参考資料・追加データ）</label><select id="afl"></select>
         <label class="field">ページ</label><input id="apg" inputmode="numeric" value="1" style="width:5em"> <button id="aok" class="small">追加</button>
@@ -1540,7 +1540,7 @@ function bindResButtons(q) {
 
 // ---------------------------------------------------------------- slides viewer（画面下部）
 const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/";
-const SV = { g: "slides", layout: localStorage.getItem("mq.sp.layout") || (matchMedia("(min-width: 900px)").matches ? "side" : "bottom"), open: false, subject: "", q: null, files: [], fid: "", page: 1, cands: [], docs: new Map(), fit: matchMedia("(max-width: 600px)").matches ? "width" : "page", busy: 0, target: null, optQ: null, optEdit: false, query: "", texts: new Map(), hidden: localStorage.getItem("mq.sp.hid") !== "0" };
+const SV = { g: "slides", layout: localStorage.getItem("mq.sp.layout") || (matchMedia("(min-width: 900px)").matches ? "side" : "bottom"), open: false, subject: "", q: null, files: [], fid: "", page: 1, cands: [], docs: new Map(), fit: matchMedia("(max-width: 600px)").matches ? "width" : "page", busy: 0, target: null, optQ: null, optEdit: false, query: "", texts: new Map(), tables: new Map(), tsheet: 0, tsel: null, tdrag: false, hidden: localStorage.getItem("mq.sp.hid") !== "0" };
 const unitKey = (u) => { const m = String(u || "").match(/\d+/); return m ? +m[0] : 999; };
 function slideFiles(subject, g = "slides") {
   if (g === "slides" && !S.resBy) return S.subjects[subject]?.slides || [];
@@ -1576,6 +1576,123 @@ function missHtml(f, pg) {
     ? `<a class="btn" href="${esc(f.src)}#page=${pg}" target="_blank" rel="noopener">元ファイルで開く（p.${pg}）↗</a><p class="small muted">開けるのは、その資料の置き場所にアクセスできる人だけです</p>`
     : "") + (S.online && f.st === "pages" ? `<p class="small muted">📌 でこのページを関連付けると、次の publish でアプリに取り込みます</p>` : "") + `</div>`;
 }
+// ---- 表（Excel・CSV）の表示。セル番号 = 10億 + シート×1000万 + 行×1000 + 列（行・列は1始まり）で「ページ」の代わりに使う
+const CELL0 = 1e9;
+const isCell = (n) => n >= CELL0;
+const cellCode = (s, r, c) => CELL0 + s * 1e7 + (r + 1) * 1e3 + (c + 1);
+const cellOf = (n) => { n -= CELL0; return { s: Math.floor(n / 1e7), r: Math.floor((n % 1e7) / 1e3) - 1, c: (n % 1e3) - 1 }; };
+const colName = (c) => { let s = ""; c++; while (c > 0) { const m = (c - 1) % 26; s = String.fromCharCode(65 + m) + s; c = Math.floor((c - 1) / 26); } return s; };
+function pl(fid, page) { // 「p.3」や「シート!B12」
+  if (!isCell(page)) return "p." + page;
+  const { s, r, c } = cellOf(page), t = SV.tables.get(fid + ":ok");
+  return `${t?.sheets?.[s]?.name ? t.sheets[s].name + "!" : ""}${colName(c)}${r + 1}`;
+}
+const isTable = (f) => !!(f && f.tb && ["kv", "r2", "pages"].includes(f.st || "kv"));
+async function getTable(fid) {
+  let t = SV.tables.get(fid);
+  if (!t) {
+    const f = fileInfo(fid);
+    t = (async () => {
+      const r = await call("GET", "/api/slide/" + f.tb, null, true);
+      let buf = await r.arrayBuffer();
+      const head = new Uint8Array(buf.slice(0, 2));
+      if (head[0] === 0x1f && head[1] === 0x8b) buf = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+      const j = JSON.parse(new TextDecoder().decode(buf));
+      SV.tables.set(fid + ":ok", j);
+      return j;
+    })();
+    SV.tables.set(fid, t);
+    t.catch(() => SV.tables.delete(fid));
+  }
+  return t;
+}
+const bigrams = (t) => { const s = String(t || "").toLowerCase().replace(/\s+/g, ""), o = new Set(); for (let i = 0; i < s.length - 1; i++) o.add(s.slice(i, i + 2)); return o; };
+function relatedRows(sheet, q) { // 問題の文と近い行（上位3つ）
+  if (!q) return [];
+  const ans = (q.options || []).filter((o) => (q.answer || []).includes(o.id)).map((o) => o.text + " " + (o.expl || "")).join(" ");
+  const qb = bigrams((q.stem || "") + " " + ans + " " + (q.expl || "").slice(0, 400));
+  if (!qb.size) return [];
+  const sc = sheet.rows.map((row, i) => { const b = bigrams(row.join(" ")); let n = 0; b.forEach((x) => qb.has(x) && n++); return [n / Math.sqrt(b.size + 4), i]; })
+    .filter((x) => x[0] > 0.6).sort((a, b) => b[0] - a[0]);
+  return sc.slice(0, 3).map((x) => x[1]);
+}
+async function drawTable(f, ticket) {
+  const box = $("#sp-pages"), msg = $("#sp-msg"), view = $("#sp-view");
+  if (!SV.tables.has(f.id + ":ok")) { msg.textContent = "表を読み込み中…"; box.textContent = ""; }
+  const t = await getTable(f.id);
+  if (ticket !== SV.busy) return;
+  msg.textContent = "";
+  if (!t.sheets.length) { msg.textContent = "表が空です"; return; }
+  const want = isCell(SV.page) ? cellOf(SV.page) : null;
+  if (want && want.s < t.sheets.length) SV.tsheet = want.s;
+  if (SV.tfid !== f.id) { SV.tfid = f.id; if (!want) SV.tsheet = 0; SV.tsel = null; }
+  SV.tsheet = Math.min(SV.tsheet || 0, t.sheets.length - 1);
+  const si = SV.tsheet, sh = t.sheets[si], q = SV.target?.q || SV.q || SV.optQ;
+  const rel = new Set(want ? [] : relatedRows(sh, q));
+  const pins = new Set(Object.values(S.pins || {}).concat(Object.values(S.rpins || {}), Object.values(S.optpins || {}))
+    .filter((p) => p.file === f.id && isCell(+p.page)).map((p) => +p.page));
+  const cover = new Set(), span = {};
+  for (const [r1, c1, r2, c2] of sh.merges || []) { span[r1 + ":" + c1] = [r2 - r1 + 1, c2 - c1 + 1]; for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) if (r !== r1 || c !== c1) cover.add(r + ":" + c); }
+  const nc = Math.max(0, ...sh.rows.map((r) => r.length)), LIM = 3000;
+  const rows = sh.rows.slice(0, SV.tall ? sh.rows.length : LIM);
+  const head = `<tr><th class="tb-corner"></th>${Array.from({ length: nc }, (_, c) => `<th style="${sh.w?.[c] ? `min-width:${Math.min(40, sh.w[c]) * 0.55}em` : ""}">${colName(c)}</th>`).join("")}</tr>`;
+  const body = rows.map((row, r) => `<tr class="${rel.has(r) ? "rel" : ""}"><th>${r + 1}</th>${Array.from({ length: nc }, (_, c) => {
+    if (cover.has(r + ":" + c)) return "";
+    const sp = span[r + ":" + c], code = cellCode(si, r, c);
+    return `<td data-r="${r}" data-c="${c}"${sp ? ` rowspan="${sp[0]}" colspan="${sp[1]}"` : ""} class="${pins.has(code) ? "pin" : ""}">${esc(row[c] || "")}</td>`;
+  }).join("")}</tr>`).join("");
+  box.innerHTML = `<div class="tb-tabs">${t.sheets.map((x, i) => `<button class="chip small ${i === si ? "on" : ""}" data-sh="${i}">${esc(x.name)}</button>`).join("")}
+      ${rel.size ? `<span class="small muted">　色の付いた行が、この問題に近い行です</span>` : ""}</div>
+    <div class="tb-wrap"><table class="tb" tabindex="-1"><thead>${head}</thead><tbody>${body}</tbody></table>
+    ${sh.rows.length > rows.length ? `<p class="center"><button class="ghost small" id="tb-all">残りの ${sh.rows.length - rows.length} 行も表示</button></p>` : ""}
+    ${sh.cut ? `<p class="small muted center">この表は大きいので、先頭の ${sh.rows.length} 行だけ取り込んでいます</p>` : ""}</div>`;
+  SV.els = [];
+  box.querySelectorAll("[data-sh]").forEach((b) => (b.onclick = () => { SV.tsheet = +b.dataset.sh; SV.tsel = null; SV.page = 1; drawPage(); }));
+  const all = $("#tb-all", box); if (all) all.onclick = () => { SV.tall = true; drawPage(); };
+  const tb = $("table.tb", box);
+  tb.addEventListener("pointerdown", (e) => { const td = e.target.closest("td"); if (!td || e.button) return; view.focus({ preventScroll: true });
+    if (e.pointerType === "mouse") e.preventDefault();
+    const r = +td.dataset.r, c = +td.dataset.c; SV.tsel = e.shiftKey && SV.tsel ? { ...SV.tsel, r2: r, c2: c } : { r1: r, c1: c, r2: r, c2: c }; SV.tdrag = e.pointerType === "mouse"; paintSel(); });
+  tb.addEventListener("pointerover", (e) => { if (!SV.tdrag) return; const td = e.target.closest("td"); if (!td) return; SV.tsel.r2 = +td.dataset.r; SV.tsel.c2 = +td.dataset.c; paintSel(); });
+  if (want) { SV.tsel = { r1: want.r, c1: want.c, r2: want.r, c2: want.c }; paintSel(true); }
+  else if (rel.size) { const r0 = [...rel][0]; const tr = tb.tBodies[0].rows[r0]; if (tr) view.scrollTop = tr.offsetTop - 40; paintSel(); }
+  else paintSel();
+}
+function paintSel(scroll) { // 選んだセル（範囲）を表示し、SV.page を「選んだ左上のセル」にする
+  const tb = $("#sp-pages table.tb"); if (!tb) return;
+  tb.querySelectorAll("td.sel,td.act").forEach((x) => x.classList.remove("sel", "act"));
+  const s = SV.tsel;
+  if (!s) { syncPageUi(); return; }
+  const [ra, rb] = [Math.min(s.r1, s.r2), Math.max(s.r1, s.r2)], [ca, cb] = [Math.min(s.c1, s.c2), Math.max(s.c1, s.c2)];
+  tb.querySelectorAll("td[data-r]").forEach((td) => { const r = +td.dataset.r, c = +td.dataset.c; if (r >= ra && r <= rb && c >= ca && c <= cb) td.classList.add("sel"); });
+  const act = tb.querySelector(`td[data-r="${s.r2}"][data-c="${s.c2}"]`); if (act) act.classList.add("act");
+  SV.page = cellCode(SV.tsheet, ra, ca);
+  if (scroll && act) act.scrollIntoView({ block: "center", inline: "nearest" });
+  syncPageUi();
+}
+function tableKey(e) { // 矢印で移動（Shift で範囲）・Ctrl/⌘+C でコピー
+  const s = SV.tsel, t = SV.tables.get(SV.fid + ":ok"); if (!s || !t) return false;
+  const sh = t.sheets[SV.tsheet], mv = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[e.key];
+  if (mv) {
+    const nr = Math.max(0, Math.min(sh.rows.length - 1, s.r2 + mv[0])), nc = Math.max(0, s.c2 + mv[1]);
+    SV.tsel = e.shiftKey ? { ...s, r2: nr, c2: nc } : { r1: nr, c1: nc, r2: nr, c2: nc };
+    paintSel(true); return true;
+  }
+  return false;
+}
+function tableCopy(e) {
+  const s = SV.tsel, t = SV.tables.get(SV.fid + ":ok"); if (!SV.open || !s || !t || !$("#sp-pages table.tb")) return;
+  if (/INPUT|TEXTAREA/.test(document.activeElement?.tagName || "") || String(window.getSelection())) return;
+  const sh = t.sheets[SV.tsheet];
+  const [ra, rb] = [Math.min(s.r1, s.r2), Math.max(s.r1, s.r2)], [ca, cb] = [Math.min(s.c1, s.c2), Math.max(s.c1, s.c2)];
+  const tsv = [];
+  for (let r = ra; r <= rb; r++) { const row = []; for (let c = ca; c <= cb; c++) row.push(String(sh.rows[r]?.[c] ?? "").replace(/[\t\n]/g, " ")); tsv.push(row.join("\t")); }
+  e.clipboardData.setData("text/plain", tsv.join("\n")); e.preventDefault();
+  toast(`${(rb - ra + 1) * (cb - ca + 1)} セルをコピーしました`);
+}
+document.addEventListener("copy", tableCopy);
+window.addEventListener("pointerup", () => (SV.tdrag = false));
+
 async function getDoc(fid) {
   let d = SV.docs.get(fid);
   if (!d) {
@@ -1672,6 +1789,7 @@ function panel() {
     if (!SV.open) return;
     const tag = document.activeElement?.tagName || "";
     if (/INPUT|TEXTAREA|SELECT/.test(tag)) return;
+    if ($("#sp-pages table.tb")) { if (tableKey(e)) e.preventDefault(); return; }
     if (e.key === "ArrowRight") { e.preventDefault(); goPage(SV.page + 1); }
     else if (e.key === "ArrowLeft") { e.preventDefault(); goPage(SV.page - 1); }
     // 上下キー・PageUp/Down・Space は、スライド側にフォーカスがあれば通常のスクロールに任せる
@@ -1720,7 +1838,7 @@ function openSlides0(subject, q, keepPage, fid, page) {
   $("#sp-grp").hidden = gs.length < 2; $("#sp-grp").innerHTML = gs.map((g) => `<option value="${esc(g.key)}" ${g.key === SV.g ? "selected" : ""}>${esc(g.name)}</option>`).join("");
   $("#sp-cands").innerHTML = SV.cands.length ? `<span class="small muted">関連:</span>` + SV.cands.map((c, i) => {
     const f = fileInfo(c.fid);
-    return `<button class="chip small" data-cand="${i}" title="${esc(f.subject + " / " + f.name)}">${c.why}${esc(f.subject !== subject ? f.subject + " " : "")}${esc(f.lec || "")} p.${c.page}</button>`;
+    return `<button class="chip small" data-cand="${i}" title="${esc(f.subject + " / " + f.name)}">${c.why}${esc(f.subject !== subject ? f.subject + " " : "")}${esc(f.lec || "")} ${isTable(f) && !isCell(c.page) ? "関連行" : pl(c.fid, c.page)}</button>`;
   }).join("") : "";
   $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => (b.onclick = () => { const c = SV.cands[+b.dataset.cand]; goSlide(c.fid, c.page); }));
   if (SV.fid && SV.files.some((f) => f.id === SV.fid)) $("#sp-file").value = SV.fid;
@@ -1758,6 +1876,11 @@ async function showSlide(fid, page) {
 }
 function goPage(n) {
   const f = SV.files.find((x) => x.id === SV.fid); if (!f) return;
+  if (isTable(f)) { // 表: セル番号ならそのセルへ、ページ番号（自動の関連）なら近い行を示す
+    if (isCell(n)) { const c = cellOf(n); SV.page = n; if (c.s !== SV.tsheet) { SV.tsheet = c.s; drawPage(); return; } SV.tsel = { r1: c.r, c1: c.c, r2: c.r, c2: c.c }; paintSel(true); }
+    else if (!$("#sp-pages table.tb")) drawPage();
+    return;
+  }
   SV.page = Math.max(1, Math.min(f.pages, n)); syncPageUi();
   if (f.st === "link" || f.st === "wait") { $("#sp-msg").innerHTML = missHtml(f, SV.page); return; }
   const el = SV.els?.[SV.page - 1]; if (el) $("#sp-view").scrollTop = el.offsetTop - 6;
@@ -1765,13 +1888,13 @@ function goPage(n) {
 function syncPageUi() {
   const f = SV.files.find((x) => x.id === SV.fid); if (!f) return;
   const inp = $("#sp-page"); if (document.activeElement !== inp) inp.value = SV.page;
-  $("#sp-total").textContent = " / " + f.pages;
+  $("#sp-total").textContent = isTable(f) ? (isCell(SV.page) ? "選択: " + pl(f.id, SV.page) : "セルを選ぶと関連付けできます") : " / " + f.pages;
   $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => { const c = SV.cands[+b.dataset.cand]; b.classList.toggle("on", c.fid === SV.fid && c.page === SV.page); });
   const q = SV.q || SV.optQ;
   $("#sp-opts")?.querySelectorAll("[data-osb]").forEach((b) => { const sl = q && optSlide(q, b.dataset.osb); b.classList.toggle("on", !!sl && sl.fid === SV.fid && sl.page === SV.page); });
 }
 function trackPage() { // スクロール位置から「いま見ているページ」を求める
-  if (!SV.els?.length) return;
+  if (!SV.els?.length || $("#sp-pages table.tb")) return;
   const view = $("#sp-view"), y = view.scrollTop + view.clientHeight * 0.35;
   let lo = 0, hi = SV.els.length - 1;
   while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (SV.els[mid].offsetTop <= y) lo = mid; else hi = mid - 1; }
@@ -1786,6 +1909,8 @@ async function drawPage() { // ファイル切替・サイズ変更・表示方�
   syncPageUi();
   const msg = $("#sp-msg"), box = $("#sp-pages"), view = $("#sp-view");
   if (f.st === "link" || f.st === "wait") { box.replaceChildren(); SV.els = []; msg.innerHTML = missHtml(f, SV.page); return; }
+  tableMode(isTable(f));
+  if (isTable(f)) { try { await drawTable(f, ticket); } catch (e) { if (ticket === SV.busy) msg.textContent = "表示できません: " + e.message; } return; }
   try {
     if (!SV.docs.has(f.id)) { msg.textContent = "スライドを読み込み中…"; box.textContent = ""; SV.els = []; }
     const { doc } = await getDoc(f.id);
@@ -1809,6 +1934,11 @@ async function drawPage() { // ファイル切替・サイズ変更・表示方�
     view.scrollTop = els[SV.page - 1] ? els[SV.page - 1].offsetTop - 6 : 0;
     syncPageUi();
   } catch (e) { if (ticket === SV.busy) { $("#sp-pages").textContent = ""; msg.textContent = "表示できません: " + e.message; } }
+}
+function tableMode(on) { // 表のときは、ページ送り・検索・見えない文字・全体表示を隠す
+  const el = $("#slidepanel"); if (!el) return;
+  el.classList.toggle("tbmode", on);
+  ["#sp-prev", "#sp-next", "#sp-page", "#sp-find", "#sp-hid", "#sp-fit"].forEach((k) => { const x = $(k); if (x) x.hidden = on; });
 }
 async function renderPg(d, doc, dpr, ticket) {
   if (d._ok || d._busy) return;
@@ -1906,6 +2036,14 @@ async function searchSlides(dir, fresh) {
 function releasePg(d) { if (d._ok) { d.replaceChildren(); d._ok = false; } } // 遠くのページはメモリ節約のため破棄
 async function openSlideTab() {
   const fi = fileInfo(SV.fid);
+  if (isTable(fi)) { // 表は、表のまま別タブに（読み取り専用）
+    const t = SV.tables.get(SV.fid + ":ok"); if (!t) return;
+    const w = window.open("", "_blank"); if (!w) return;
+    const sh = t.sheets[SV.tsheet || 0];
+    w.document.write(`<!doctype html><meta charset="utf-8"><title>${esc(fi.name)} - ${esc(sh.name)}</title><style>body{font:13px sans-serif;margin:8px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:2px 6px;white-space:pre-wrap;vertical-align:top}th{background:#f3f3f3}</style>
+      <h3>${esc(fi.name)} / ${esc(sh.name)}</h3><table>${sh.rows.map((r, i) => `<tr><th>${i + 1}</th>${r.map((x) => `<td>${esc(x)}</td>`).join("")}</tr>`).join("")}</table>`);
+    w.document.close(); return;
+  }
   if (fi?.src && !inApp(fi, SV.page)) { window.open(fi.src + "#page=" + SV.page, "_blank", "noopener"); return; }
   const w = window.open("", "_blank"); // ポップアップブロック回避のため先に開く
   try {
@@ -1914,11 +2052,16 @@ async function openSlideTab() {
     if (w) w.location.href = url + "#page=" + SV.page; else location.href = url + "#page=" + SV.page;
   } catch (e) { if (w) w.close(); toast("開けません: " + e.message); }
 }
-const fileTitle = (f, pg) => `${f.lec ? f.lec + " " : ""}${f.name.split("/").pop()} p.${pg}`;
+const fileTitle = (f, pg) => `${f.lec ? f.lec + " " : ""}${f.name.split("/").pop()} ${pl(f.id, pg)}`;
 // ---- 表示中のページへの参照つきメモを、そのまま投稿する（タイトルはページに書いてある文字の一部。足したいことはあとで編集）
 const memoQ = () => (S.online ? SV.target?.q || SV.q || S.session?.qs?.[S.session.i] || null : null);
 async function pageTitle(fid, page) { // ページ内でいちばん大きい文字（見出し）を中心に、そのまま引用
   const f = fileInfo(fid);
+  if (isTable(f)) { // 表: 選んだセルの文字（空なら同じ行の文字）
+    if (!isCell(page)) return "";
+    const t = SV.tables.get(fid + ":ok"), { s, r, c } = cellOf(page), row = t?.sheets?.[s]?.rows?.[r] || [];
+    return String(row[c] || row.filter(Boolean).join(" / ") || "").replace(/\s+/g, " ").slice(0, 40);
+  }
   if (!f || !inApp(f, page)) return "";
   try {
     const { doc } = await getDoc(fid);
@@ -1938,6 +2081,7 @@ async function pageTitle(fid, page) { // ページ内でいちばん大きい文
 }
 async function memoFromPage() {
   const q = memoQ(), fid = SV.fid, page = SV.page, f = fileInfo(fid);
+  if (isTable(f) && !isCell(page)) return toast("表のセルを選んでから押してください");
   if (!q || !f) return toast("この問題が選ばれていません");
   const dup = (S.mposts || []).find((m) => m.mine && m.qid === q.id && (m.refs || []).some((r) => r.t === "slide" && r.file === fid && +r.page === page));
   if (dup) return toast("このページのメモはすでに追加済みです（問題の画面のメモ欄で編集できます）");
@@ -1954,12 +2098,13 @@ async function memoFromPage() {
 }
 async function pinSlide() {
   const q = SV.target?.q || SV.q; if (!q) return;
+  if (isTable(fileInfo(SV.fid)) && !isCell(SV.page)) return toast("表のセルを選んでから押してください");
   if (SV.target) { // 選択肢ごとの参考スライド（他科目のスライドもOK）
     const t = SV.target;
     try {
       await call("POST", "/api/optpin", { qid: q.id, opt: t.opt, file: SV.fid, page: SV.page });
       S.optpins[q.id + "|" + t.opt] = { qid: q.id, opt: t.opt, file: SV.fid, page: SV.page, by: S.user };
-      SV.target = null; syncTarget(); drawOptBar(); toast(`選択肢 ${t.opt} の参考ページを p.${SV.page} にしました`);
+      SV.target = null; syncTarget(); drawOptBar(); toast(`選択肢 ${t.opt} の参考ページを ${pl(SV.fid, SV.page)} にしました`);
     } catch (e) { toast("登録できません: " + e.message); }
     return;
   }
@@ -1967,7 +2112,7 @@ async function pinSlide() {
     try {
       await call("POST", "/api/respin", { qid: q.id, g: SV.g, file: SV.fid, page: SV.page });
       (S.rpins ||= {})[q.id + "|" + SV.g] = { qid: q.id, g: SV.g, file: SV.fid, page: SV.page, by: S.user };
-      toast(`この問題の「${groupName(SV.g)}」の関連ページを p.${SV.page} にしました` + (fileInfo(SV.fid)?.st === "pages" && !inApp(fileInfo(SV.fid), SV.page) ? "（次の publish でアプリに取り込みます）" : ""));
+      toast(`この問題の「${groupName(SV.g)}」の関連ページを ${pl(SV.fid, SV.page)} にしました` + (fileInfo(SV.fid)?.st === "pages" && !inApp(fileInfo(SV.fid), SV.page) ? "（次の publish でアプリに取り込みます）" : ""));
       openSlides(SV.subject, q, true);
     } catch (e) { toast("登録できません: " + e.message); }
     return;
@@ -1975,7 +2120,7 @@ async function pinSlide() {
   try {
     await call("POST", "/api/slidepin", { qid: q.id, file: SV.fid, page: SV.page });
     S.pins[q.id] = { qid: q.id, file: SV.fid, page: SV.page, by: S.user };
-    toast(`この問題の関連ページを p.${SV.page} にしました` + (fileInfo(SV.fid)?.st === "pages" && !inApp(fileInfo(SV.fid), SV.page) ? "（次の publish でアプリに取り込みます）" : ""));
+    toast(`この問題の関連ページを ${pl(SV.fid, SV.page)} にしました` + (fileInfo(SV.fid)?.st === "pages" && !inApp(fileInfo(SV.fid), SV.page) ? "（次の publish でアプリに取り込みます）" : ""));
     openSlides(SV.subject, q, true);
   } catch (e) { toast("登録できません: " + e.message); }
 }
