@@ -213,8 +213,12 @@ def main():
 
     cache_dir = Path(args.cache)
     ai = AI(cache_dir / "ai_cache.json", enabled=not args.no_ai)
+    ai.select(exp.get("ai", ""))
     if not args.no_ai and not ai.enabled:
-        print("※ DEEPSEEK_API_KEY が未設定のため、AI補修は行いません（キャッシュのみ使用）。")
+        print("※ AI の API キー（GROQ_API_KEY・SHAAR_KEY・DEEPSEEK_API_KEY）が未設定のため、AI補修は行いません（キャッシュのみ使用）。")
+    elif not args.no_ai:
+        from ai_fix import NAMES as _AIN
+        print("AI: " + " → ".join(_AIN[n] for n in ai.order) + "（呼べないときは次へ）")
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -1074,7 +1078,11 @@ def main():
     rp = cache_dir / "build_report.txt"
     rp.parent.mkdir(parents=True, exist_ok=True)
     rp.write_text("\n".join(report_lines) + "\n", "utf-8")
-    print(f"\nAI呼び出し {ai.calls} 回（キャッシュ利用 {ai.cache_hits} 件"
+    from ai_fix import NAMES as _AIN
+    print(f"\nAI呼び出し {ai.calls} 回"
+          + (f"（{'・'.join(f'{_AIN[k]} {v}' for k, v in ai.used.items())}）" if ai.used else "")
+          + (f"［使えなかった: {'・'.join(f'{_AIN[k]}（{v}）' for k, v in ai.down.items())}］" if ai.down else "")
+          + f"（キャッシュ利用 {ai.cache_hits} 件"
           + (f"、失敗続きのため見送り {nonlocal_skipped[0]} 件 → 再挑戦は ./publish.sh --retry-ai" if nonlocal_skipped[0] else "") + "）")
     n_drop = sum(1 for l in report_lines if " 除外 " in l)
     n_chk = sum(1 for l in report_lines if " 要確認 " in l)

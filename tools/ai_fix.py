@@ -1,4 +1,4 @@
-"""DeepSeek API による補修。ルール処理で失敗判定されたものだけを送る。
+"""AI（Groq ／ Shaar ／ DeepSeek）による補修。ルール処理で失敗判定されたものだけを送る。
 
 - 結果は .cache/ai_cache.json に保存し、同じ入力では二度と呼ばない。
 - 返ってきたものも notebook.validate で再検証し、通らなければ不採用。
@@ -17,12 +17,42 @@ from notebook import Option, Question, validate, is_fatal, sha
 
 API_URL = os.environ.get("DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions")
 MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-flash")
+NAMES = {"groq": "Groq", "shaar": "Shaar", "deepseek": "DeepSeek"}
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # Shaar（Tailscale の中）へはプロキシを通さない
+
+
+def providers() -> dict:
+    """使える AI（キーがあるもの）"""
+    out = {}
+    if os.environ.get("GROQ_API_KEY", "").strip():
+        out["groq"] = {"url": os.environ.get("GROQ_API_URL", "https://api.groq.com/openai/v1/chat/completions"),
+                       "key": os.environ["GROQ_API_KEY"].strip(), "model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b"),
+                       "timeout": 120}
+    if os.environ.get("SHAAR_KEY", "").strip():
+        out["shaar"] = {"url": os.environ.get("SHAAR_URL", "https://shaar.tail6e62b3.ts.net/v1").rstrip("/") + "/chat/completions",
+                        "key": os.environ["SHAAR_KEY"].strip(), "model": "shaar-thread", "no_system": True, "direct": True,
+                        "timeout": int(os.environ.get("SHAAR_TIMEOUT", "600"))}
+    if os.environ.get("DEEPSEEK_API_KEY", "").strip():
+        out["deepseek"] = {"url": API_URL, "key": os.environ["DEEPSEEK_API_KEY"].strip(), "model": MODEL, "timeout": 240}
+    return out
+
+
+def order(selected: str = "") -> list:
+    """選んだ AI → 使えないときは Shaar・Groq → DeepSeek の順に切り替える"""
+    sel = (selected or os.environ.get("AI_PROVIDER", "") or "groq").strip().lower()
+    pv = providers()
+    return [n for n in dict.fromkeys([sel, "shaar", "groq", "deepseek"]) if n in pv]
 
 
 class AI:
     def __init__(self, cache_path: Path, enabled: bool = True, batch: int = 4):
-        self.key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-        self.enabled = enabled and bool(self.key)
+        self.pv = providers()
+        self.order = order()
+        self.down: dict = {}          # この publish 中に使えなくなった AI（名前 → 理由）
+        self.down_at: dict = {}
+        self.used: dict = {}          # AI ごとの呼び出し回数
+        self.key = "1" if self.order else ""
+        self.enabled = enabled and bool(self.order)
         self.cache_path = cache_path
         self.batch = batch
         self.calls = 0
@@ -39,37 +69,78 @@ class AI:
         tmp.replace(self.cache_path)
 
     # ------------------------------------------------------------------
+    def select(self, name: str):
+        """サイトで選んだ AI（.env の AI_PROVIDER があればそちらが優先）"""
+        if name and not os.environ.get("AI_PROVIDER"):
+            self.order = order(name)
+
     def _chat(self, system: str, user: str, max_tokens: int = 8000) -> dict | None:
+        """選んだ AI から順に試す。呼べない（キーなし・届かない・上限・サーバーのエラー）ときは次の AI へ。
+        応答はあっても使えない（JSON でない等）ときも、次の AI で1回だけ試す。"""
+        fail = ""
+        for name in self.order:
+            if name in self.down:
+                if self.down[name] == "http429" and time.time() - self.down_at.get(name, 0) > 60:
+                    del self.down[name]          # 回数の上限（1分あたり）は待てば戻るので、1分後にまた試す
+                else:
+                    continue
+            r = self._chat_one(name, self.pv[name], system, user, max_tokens)
+            if r is not None:
+                self.used[name] = self.used.get(name, 0) + 1
+                return r
+            if self.last_fail in ("network", "http") or self.last_fail.startswith("http"):
+                if self.last_fail not in ("http400", "http413"):      # 入力が大きすぎる等は、この依頼だけの問題
+                    self.down[name] = self.last_fail
+                    self.down_at[name] = time.time()
+                    nxt = next((n for n in self.order if n not in self.down), "")
+                    print(f"  [AI] {NAMES[name]} を呼べません（{self.last_fail}）" + (f"→ {NAMES[nxt]} に切り替えます" if nxt else ""))
+            fail = fail or self.last_fail
+        self.last_fail = fail or self.last_fail
+        return None
+
+    def _chat_one(self, name: str, pv: dict, system: str, user: str, max_tokens: int = 8000) -> dict | None:
         """JSON で返させる。通信エラーだけ再試行し、応答が空・打ち切り・JSONでないときは同じ依頼を繰り返さない
         （同じ結果になりやすく、トークンだけ消費するため）。理由は self.last_fail に入る。"""
         self.last_fail = ""
-        body = json.dumps({
-            "model": MODEL,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.2,
-            "max_tokens": max_tokens,
-        }).encode("utf-8")
+        if pv.get("no_system"):     # Shaar は system を無視する → user の先頭に入れる。JSON 指定も効かないので文で頼む
+            msgs = [{"role": "user", "content": f"【指示】\n{system}\n\n必ず JSON だけを出力してください。\n\n{user}"}]
+        else:
+            msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        req_body = {"model": pv["model"], "messages": msgs, "temperature": 0.2, "max_tokens": max_tokens}
+        if not pv.get("no_system"):
+            req_body["response_format"] = {"type": "json_object"}
+        if "gpt-oss" in pv["model"]:
+            req_body["reasoning_effort"] = "low"
+            req_body["max_tokens"] = min(max_tokens + 2000, 32000)
+        body = json.dumps(req_body).encode("utf-8")
         grown = False   # 空・思考だけで終わったときの再試行は1回だけ（出力上限を増やして）
         for attempt in range(4):
-            req = urllib.request.Request(API_URL, data=body, headers={
-                "Content-Type": "application/json", "Authorization": f"Bearer {self.key}",
+            req = urllib.request.Request(pv["url"], data=body, headers={
+                "Content-Type": "application/json", "Authorization": f"Bearer {pv['key']}",
                 "User-Agent": "med-quiz-publish/1.0"})
             try:
                 self.calls += 1
-                with urllib.request.urlopen(req, timeout=240) as r:
+                with (_DIRECT.open if pv.get("direct") else urllib.request.urlopen)(req, timeout=pv.get("timeout", 240)) as r:
                     raw = r.read().decode("utf-8")
             except urllib.error.HTTPError as e:
                 msg = e.read().decode("utf-8", "ignore")[:300]
-                print(f"  [AI] HTTP {e.code}: {msg}")
-                if e.code in (429, 500, 502, 503, 504) and attempt < 3:
-                    time.sleep(3 * (attempt + 1))
+                print(f"  [AI] {NAMES[name]} HTTP {e.code}: {msg}")
+                # 429 は少し待って1回だけ（Groq の無料枠の上限・Shaar の同時呼び出し）。続くなら次の AI へ
+                if e.code in (429, 500, 502, 503, 504) and attempt < (1 if e.code == 429 else 2):
+                    try:
+                        wait = min(float(e.headers.get("retry-after") or 0), 20)
+                    except ValueError:
+                        wait = 0
+                    time.sleep(wait or 3 * (attempt + 1))
                     continue
                 self.last_fail = f"http{e.code}"
                 return None
-            except (urllib.error.URLError, TimeoutError) as e:
-                print(f"  [AI] 通信エラー（{attempt + 1}/3）: {e}")
-                time.sleep(3 * (attempt + 1))
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                print(f"  [AI] {NAMES[name]} 通信エラー（{attempt + 1}/2）: {e}")
+                if attempt >= 1 or pv.get("direct"):    # Shaar に届かない（Tailscale・サーバー停止）ならすぐ次へ
+                    self.last_fail = "network"
+                    return None
+                time.sleep(3)
                 continue
             try:
                 data = json.loads(raw)

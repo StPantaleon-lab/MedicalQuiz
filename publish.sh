@@ -199,6 +199,32 @@ PY2
   fi
 }
 
+sync_secrets() {  # .env の AI のキーを Worker にも入れる（変わったときだけ）
+  [[ -f worker/wrangler.toml ]] || return 0
+  mkdir -p .cache
+  local k v h
+  for k in GROQ_API_KEY DEEPSEEK_API_KEY SHAAR_PUBLIC_KEY; do
+    v="${!k:-}"; [[ -n "$v" ]] || continue
+    h="$(printf '%s' "$v" | sha1sum | cut -c1-12)"
+    [[ "$(cat ".cache/secret_$k" 2>/dev/null)" == "$h" ]] && continue
+    local name="$k"; [[ "$k" == SHAAR_PUBLIC_KEY ]] && name=SHAAR_KEY
+    if printf '%s' "$v" | (cd worker && "${WRANGLER[@]}" secret put "$name" >/dev/null 2>&1); then
+      echo "$h" > ".cache/secret_$k"; c_ok "Worker に $name を設定しました"
+    else
+      c_warn "Worker に $name を設定できませんでした（サイトの AI 質問では使われません）"
+    fi
+  done
+  # Shaar を外から届くアドレス（Tailscale Funnel など）で公開している場合だけ、Worker からも使う
+  if [[ -n "${SHAAR_PUBLIC_URL:-}" ]] && ! grep -q "^SHAAR_URL = \"${SHAAR_PUBLIC_URL}\"" worker/wrangler.toml; then
+    python3 - "$SHAAR_PUBLIC_URL" <<'PY2'
+import re, sys, pathlib
+p = pathlib.Path("worker/wrangler.toml"); s = p.read_text(); v = f'SHAAR_URL = "{sys.argv[1]}"'
+s = re.sub(r"(?m)^SHAAR_URL = .*$", v, s) if re.search(r"(?m)^SHAAR_URL = ", s) else s.replace("[vars]\n", "[vars]\n" + v + "\n", 1)
+p.write_text(s)
+PY2
+  fi
+}
+
 maybe_redeploy_worker() {  # Worker のコードが変わっていたら自動で再デプロイ
   [[ -f worker/wrangler.toml && -n "${WORKER_URL:-}" ]] || return 0
   local h; h="$(worker_hash)"
@@ -343,6 +369,7 @@ PY
   echo "取り込み待ちの追加データ ${n} 件／変更のあった監視スプレッドシート・設定 ${w} 件"
   IMPORTED+=("追加データ${n}件")
 fi
+sync_secrets
 ensure_r2
 maybe_redeploy_worker
 T0=$SECONDS; sync_slides

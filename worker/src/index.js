@@ -379,6 +379,17 @@ async function api(req, env, url) {
     return json({ cat: JSON.parse((await env.KV.get("cfg:resfiles")) || "null"), assign: JSON.parse((await env.KV.get("cfg:resassign")) || "{}"),
       owner: (await env.KV.get("cfg:owner")) || "" });
   }
+  if (p === "/aicfg" && M === "GET") {
+    const sel = (await env.KV.get("cfg:ai")) || env.AI_PROVIDER || "groq";
+    return json({ sel, avail: Object.keys(AI_NAMES).filter((n) => aiProv(env, n)), owner: (await env.KV.get("cfg:owner")) || "" });
+  }
+  if (p === "/aicfg" && M === "PUT") {
+    const owner = (await env.KV.get("cfg:owner")) || "";
+    if (owner && user !== owner) throw fail(403, "AI の切り替えはノートの持ち主だけができます");
+    if (!AI_NAMES[body.sel]) throw fail(400, "不正な指定です");
+    await env.KV.put("cfg:ai", body.sel);
+    return json({ ok: true });
+  }
   if (p === "/resassign" && M === "PUT") { // {key: "資料群:パス" または "資料群:フォルダ/", subject: 科目名 | "-"（使わない） | ""（自動に戻す）}
     const owner = (await env.KV.get("cfg:owner")) || "";
     if (owner && user !== owner) throw fail(403, "資料の割当はノートの持ち主だけが変更できます");
@@ -634,18 +645,45 @@ function checkQuestion(d) {
   return null;
 }
 
-// ====================================================================== DeepSeek
+// ====================================================================== AI（Groq ／ Shaar ／ DeepSeek。使えないときは自動で次へ）
+const AI_NAMES = { groq: "Groq", shaar: "Shaar", deepseek: "DeepSeek" };
+function aiProv(env, name) {
+  if (name === "groq") return env.GROQ_API_KEY && { url: env.GROQ_API_URL || "https://api.groq.com/openai/v1/chat/completions", key: env.GROQ_API_KEY, model: env.GROQ_MODEL || "openai/gpt-oss-120b" };
+  if (name === "deepseek") return env.DEEPSEEK_API_KEY && { url: env.DEEPSEEK_API_URL || "https://api.deepseek.com/chat/completions", key: env.DEEPSEEK_API_KEY, model: env.DEEPSEEK_MODEL || "deepseek-v4-flash" };
+  // Shaar（家のローカル LLM）は Tailscale の中だけなので、Cloudflare からは通常届かない。外から届くアドレス（Tailscale Funnel など）を SHAAR_URL にしたときだけ使う
+  if (name === "shaar") return env.SHAAR_URL && env.SHAAR_KEY && { url: env.SHAAR_URL.replace(/\/$/, "") + "/chat/completions", key: env.SHAAR_KEY, model: "shaar-thread", noSystem: true };
+  return null;
+}
+async function aiOrder(env) {
+  const sel = (await env.KV.get("cfg:ai")) || env.AI_PROVIDER || "groq";
+  return [...new Set([sel, "shaar", "groq", "deepseek"])].filter((n) => aiProv(env, n));
+}
 async function deepseek(env, messages, { stream = false, json: asJson = false, max_tokens = 2000 } = {}) {
-  const r = await fetch(env.DEEPSEEK_API_URL || "https://api.deepseek.com/chat/completions", {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${env.DEEPSEEK_API_KEY}` },
-    body: JSON.stringify({
-      model: env.DEEPSEEK_MODEL || "deepseek-v4-flash", messages, stream, max_tokens, temperature: asJson ? 0.1 : 0.4,
-      ...(asJson ? { response_format: { type: "json_object" } } : {}),
-    }),
-  });
-  if (!r.ok) throw fail(502, `DeepSeek: ${r.status} ${(await r.text()).slice(0, 200)}`);
-  return r;
+  const order = await aiOrder(env), errs = [];
+  if (!order.length) throw fail(503, "AI の API キーが設定されていません（GROQ_API_KEY か DEEPSEEK_API_KEY）");
+  for (const name of order) {
+    const pv = aiProv(env, name);
+    let msgs = messages;
+    if (pv.noSystem) { // Shaar は system を無視するので、最初の user に入れる
+      const sys = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n"), rest = messages.filter((m) => m.role !== "system");
+      msgs = rest.map((m, i) => (i === 0 && sys ? { ...m, content: `【指示】\n${sys}\n\n${m.content}` } : m));
+    }
+    const gptoss = /gpt-oss/.test(pv.model);
+    try {
+      const r = await fetch(pv.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${pv.key}` },
+        body: JSON.stringify({
+          model: pv.model, messages: msgs, stream, max_tokens: gptoss ? max_tokens + 1500 : max_tokens, temperature: asJson ? 0.1 : 0.4,
+          ...(asJson && !pv.noSystem ? { response_format: { type: "json_object" } } : {}),
+          ...(gptoss ? { reasoning_effort: "low" } : {}),
+        }),
+      });
+      if (r.ok) { r.aiName = AI_NAMES[name]; return r; }
+      errs.push(`${AI_NAMES[name]}: ${r.status} ${(await r.text()).slice(0, 120)}`);
+    } catch (e) { errs.push(`${AI_NAMES[name]}: ${e.message}`); }
+  }
+  throw fail(502, "AI を呼べませんでした（" + errs.join(" ／ ") + "）");
 }
 
 const FIX_SYSTEM = `あなたは医学試験問題データの整形係です。表示が崩れている1問を、元のExcelセルの内容から正しく作り直します。
@@ -751,7 +789,7 @@ async function ask(env, body) {
         try {
           const j = JSON.parse(d), ch = j.choices?.[0], c = ch?.delta?.content;
           if (ch?.finish_reason) finish = ch.finish_reason;
-          if (ch?.delta?.reasoning_content) think += ch.delta.reasoning_content.length;
+          if (ch?.delta?.reasoning_content || ch?.delta?.reasoning) think += (ch.delta.reasoning_content || ch.delta.reasoning).length;
           if (c) { got += c.length; ctl.enqueue(enc.encode(c)); }
         } catch {}
       }
@@ -947,6 +985,7 @@ async function admin(req, env, url) {
     const sp = await env.DB.prepare("SELECT * FROM supplements ORDER BY at").all();
     const fmt = (t) => new Date(t + 9 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
     return json({
+      ai: (await env.KV.get("cfg:ai")) || "",
       overrides: ov.results.map((r) => ({ ...r, data: JSON.parse(r.data) })),
       reports: rp.results,
       supplements: sp.results.map((r) => ({ ...r, at_text: fmt(r.at) })),

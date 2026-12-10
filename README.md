@@ -238,6 +238,12 @@ CBT の問題は「CBT過去問」種別なので、表示するには `.env` �
 - DeepSeek が空で返す問題への対策（思考で上限を使い切った場合は上限を増やして1回だけ再試行／サイト側は理由を表示）。
 
 
+## update33：AI の切り替え（Groq・Shaar・DeepSeek）
+- 既定は Groq（`GROQ_API_KEY`、モデルは `GROQ_MODEL`＝openai/gpt-oss-120b）。サイトの「設定 → AI」で Shaar・DeepSeek に切り替えられる（持ち主だけ）。publish もこの設定に従う（`.env` の `AI_PROVIDER` があればそちらが優先）。
+- 選んだ AI が呼べない（キーなし・届かない・回数の上限・サーバーのエラー）ときは、自動で Shaar・Groq → DeepSeek の順に切り替える。Groq の回数上限（429）は1分後にまた試す。
+- Shaar（家のローカル LLM）: スレッドの「API キー」で **読み取り専用** を発行し、`.env` に `SHAAR_KEY=shaar-…`。Tailscale の中からだけ届くので、使われるのは publish のとき（このパソコンが Tailscale に入っているとき）だけ。サイトの AI 質問からは届かないので、Shaar を選んでいても Groq → DeepSeek が答える。外から届くアドレス（Tailscale Funnel など）で公開したときは `SHAAR_PUBLIC_URL`・`SHAAR_PUBLIC_KEY` を書くとサイトからも使う。
+- Worker への API キーの登録は publish が自動で行う（変わったときだけ）。
+
 ## 100MB を超えるファイルで push が拒否されたとき
 publish.sh が push の前に自動で直します（`.gitignore` の不足を補う → 未 push のコミットに `resources/` などが入っていたらまとめ直す → 100MB 超のファイルは push から外す）。作業フォルダの資料はそのまま残ります。
 

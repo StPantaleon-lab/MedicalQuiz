@@ -2056,7 +2056,7 @@ function renderSettings() {
     <div class="card"><b>出題する問題の種類</b>
       <label class="small" style="display:block;margin-top:6px"><input type="checkbox" id="ruleqs" ${S.settings.ruleQs ? "checked" : ""}> 「見取り図」「検査」の表から機械的に作った問題も出す</label>
       <p class="small muted">ふだんは出しません。見取り図・検査・まとめなどの資料からは、AIが自然な問題に整えたオリジナル問題が publish のたびに追加されます（下の「オリジナル問題の自動生成」）。</p></div>
-    ${S.online ? `<div class="card" id="resbox"></div><div class="card" id="qgenbox"></div><div class="card" id="probbox"></div>` : ""}
+    ${S.online ? `<div class="card" id="aibox"></div><div class="card" id="resbox"></div><div class="card" id="qgenbox"></div><div class="card" id="probbox"></div>` : ""}
     <div class="card"><b>その他</b><div class="row" style="margin-top:8px"><button id="reset">この端末の進捗を消去</button></div></div>
     ${S.online ? `<div class="card">${advancedHtml()}</div>` : ""}
     <p class="small muted">データ更新: ${esc(S.index.built)}</p>`;
@@ -2064,7 +2064,7 @@ function renderSettings() {
   app().querySelectorAll("[data-exm]").forEach((b) => (b.onclick = () => { S.settings.exMode = b.dataset.exm; save(LS.set, S.settings); renderSettings(); }));
   $("#npct2").onchange = (e) => { S.settings.newPct = +e.target.value; save(LS.set, S.settings); };
   $("#ruleqs").onchange = (e) => { S.settings.ruleQs = e.target.checked; save(LS.set, S.settings); };
-  if (S.online) { renderResAssign(); renderQgen(); renderProblems(); }
+  if (S.online) { renderAi(); renderResAssign(); renderQgen(); renderProblems(); }
   $("#exu").onchange = (e) => { S.settings.exUser = e.target.value; save(LS.set, S.settings); };
   if (S.online) { S._watch = null; renderWatch(); bindAdvanced(renderSettings); const det = app().querySelector("details.adv"); if (S._advOpen) det.open = true; det.ontoggle = () => (S._advOpen = det.open); }
   $("#chpin") && ($("#chpin").onclick = async () => {
@@ -2087,6 +2087,25 @@ function renderSettings() {
     } catch { toast("読み込めませんでした"); }
   };
   $("#reset").onclick = () => { if (confirm("この端末の進捗を消去します（同期サーバーの記録は残ります）。よろしいですか？")) { S.progress = {}; save(progKey(), {}); renderHome(); } };
+}
+
+// ---------------------------------------------------------------- AI の切り替え（持ち主だけ）
+const AI_LABEL = { groq: "Groq（既定）", shaar: "Shaar（家のローカル LLM）", deepseek: "DeepSeek" };
+async function renderAi() {
+  const box = $("#aibox"); if (!box) return;
+  let c; try { c = await call("GET", "/api/aicfg"); } catch (e) { box.hidden = true; return; }
+  const can = !c.owner || c.owner === S.user;
+  box.innerHTML = `<b>AI</b>
+    <p class="small muted">AI 質問・不備の修正・publish 時の補修で使う AI。呼べないときは自動で Shaar・Groq → DeepSeek の順に切り替えます。
+    Shaar は家の Tailscale の中だけなので、publish のとき（とサイトから届くよう公開したとき）だけ使われます。</p>
+    <select id="ai-sel" ${can ? "" : "disabled"}>${Object.entries(AI_LABEL).map(([k, v]) =>
+      `<option value="${k}" ${c.sel === k ? "selected" : ""}>${v}${c.avail.includes(k) ? "" : k === "shaar" ? "（サイトからは届かない）" : "（キー未設定）"}</option>`).join("")}</select>
+    ${can ? "" : `<p class="small muted">切り替えはノートの持ち主だけができます</p>`}`;
+  const sel = $("#ai-sel", box);
+  if (can) sel.onchange = async () => {
+    try { await call("PUT", "/api/aicfg", { sel: sel.value }); toast(`AI を ${AI_LABEL[sel.value]} にしました（publish のときにも使います）`); }
+    catch (e) { toast("変更できません: " + e.message); renderAi(); }
+  };
 }
 
 // ---------------------------------------------------------------- 資料の割当（資料群のフォルダ・ファイル → 科目。変えるとすぐ反映）
