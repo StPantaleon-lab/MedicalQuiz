@@ -395,7 +395,8 @@ function renderHome() {
   S.view = "home"; setTitle("医学クイズ");
   const sAll = summarize(Object.values(S.byId));
   let html = `<div class="card"><div class="row"><div class="grow"><b>${esc(S.user)}</b> さん ${S.api ? (S.online ? '<span class="tag">同期中</span>' : '<span class="tag warn">オフライン</span>') : ""}
-    ${statsLine(sAll)}</div></div>${bar(sAll)}
+    ${statsLine(sAll)}
+    <div class="small muted">内訳: ${S.index.subjects.map((x) => { const t = summarize(S.subjects[x.name].questions); return `${esc(x.name)} ${t.done}/${t.total}`; }).join("　")}</div></div></div>${bar(sAll)}
     <div class="row" style="margin-top:12px">
       <button class="primary" data-go="quiz" data-s="">全科目から ${S.settings.n} 問</button>
       <button data-go="review" data-s="" ${sAll.due ? "" : "disabled"}>復習（${sAll.due}）</button>
@@ -429,7 +430,7 @@ function renderSubject(name) {
   const b = S.subjects[name], key = name;
   const kinds = [...new Set(b.questions.filter(ruleOk).map((q) => q.kind))];
   const selK = S.settings.kinds[key] || [], selU = S.settings.units[key] || [];
-  const sp = summarize(pool(name)), nEver = pool(name).filter(everNg).length;
+  const sp = summarize(pool(name)), spAll = summarize(b.questions), nEver = pool(name).filter(everNg).length;
   const unitRows = b.units.map((u) => {
     const s = summarize(b.questions.filter((q) => q.unit === u.id));
     return `<tr class="urow" data-ur="${esc(u.id)}" title="押すと、この単元の問題を1問ずつ選べます"><td>${esc(u.id)}</td><td>${esc(u.title)}</td><td class="num">${s.done}/${s.total}</td>
@@ -446,7 +447,8 @@ function renderSubject(name) {
     <select id="n">${[3, 5, 10, 20].map((x) => `<option ${x === S.settings.n ? "selected" : ""}>${x}</option>`).join("")}</select>
     <label class="field">出題の割合（未着手：復習）</label>
     <select id="npct">${mixOptions()}</select>
-    <div style="margin-top:14px">${bar(sp)}${statsLine(sp)}</div>
+    <div style="margin-top:14px">${bar(spAll)}${statsLine(spAll)}
+      ${sp.total !== spAll.total ? `<div class="small muted">いまの絞り込み（種別・単元）では ${sp.total} 問中 ${sp.done} 問が解答済みで、演習・復習はこの範囲から出ます。</div>` : ""}</div>
     <div class="row" style="margin-top:12px">
       <button class="primary" data-go="quiz" data-s="${esc(name)}">演習スタート</button>
       <button data-go="review" data-s="${esc(name)}" ${sp.due ? "" : "disabled"}>復習（${sp.due}）</button>
