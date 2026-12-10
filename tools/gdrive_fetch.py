@@ -64,6 +64,9 @@ def main() -> int:
     except (OSError, ValueError):
         status = {}
     failed: dict = status.get("failed", {})
+    # 前に取れなかったファイルは、取り直しの指定（サイトの「取り直す」・--refetch）があるまで取りにいかない
+    for k in [k for k in failed if pats and any(x in k for x in pats)]:
+        failed.pop(k)
     # 取り直し指定（名前の一部）に当たる手元のファイルは消して取り直す
     if pats:
         for f in out.rglob("*"):
@@ -176,6 +179,9 @@ def main() -> int:
                 elif not refresh and rel not in failed:
                     stat["skip"] += 1
                     return o
+        if rel and rel in failed and not refresh:
+            stat["skip"] += 1
+            return o
         stat["get"] += 1
         try:
             got = real_download(*a, **kw)
@@ -208,7 +214,7 @@ def main() -> int:
         except OSError:
             pass
     if failed:
-        print(f"  ✗ 取得できなかったファイル {len(failed)} 件（次回もう一度取りにいきます）:", file=sys.stderr)
+        print(f"  ✗ 取得できなかったファイル {len(failed)} 件（サイトの設定画面で「取り直す」を指定するまで、次からは取りにいきません）:", file=sys.stderr)
         for k, v in list(failed.items())[:30]:
             print(f"     - {k}: {v.get('err', '')[:120]}", file=sys.stderr)
         print("  ※ ショートカットの元ファイルが「リンクを知っている全員」に共有されていないと取得できません。"

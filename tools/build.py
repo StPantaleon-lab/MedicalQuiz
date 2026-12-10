@@ -479,13 +479,23 @@ def main():
         if not (remote.enabled and not args.no_remote) or not planned:
             return views
         MB = 1048576
-        kv_auto = int(float(os.environ.get("RESOURCE_KV_MB", "15")) * MB)
+        info = remote.r2_info()
+        r2_on = bool(info.get("enabled"))
+        # R2 があるときは、資料はすべて R2 へ（KV は書き込み 1,000 回/日・1GB と小さいので空けておく）。RESOURCE_KV_MB で KV に残す大きさを決められる
+        kv_auto = int(float(os.environ.get("RESOURCE_KV_MB", "0" if r2_on else "15")) * MB)
+        r2_left = int(os.environ.get("RESOURCE_R2_PER_RUN", "300"))   # 1回の publish で R2 に送る数（多いと時間がかかる）
+        # 置けなかった資料（壊れている・形式が違う等）は、取り直しを指定するまで試さない
+        upf_p = cache_dir / "upload_failed.json"
+        try:
+            upfail = json.loads(upf_p.read_text("utf-8"))
+        except (OSError, ValueError):
+            upfail = {}
+        refetch_pats = [x for x in (os.environ.get("REFETCH_PATS", "") or "").split(";") if x.strip()]
+        n_upskip = 0
         kv_budget = int(float(os.environ.get("RESOURCE_KV_GB", "0.8")) * 1073741824)   # 全体を KV に置く資料の合計の上限
         kv_whole = 0
         pad = int(os.environ.get("RESOURCE_PAGE_PAD", "1"))
         gmap = {g.key: g for g in groups_}
-        info = remote.r2_info()
-        r2_on = bool(info.get("enabled"))
         r2_have = {x["id"]: x["size"] for x in info.get("items", [])} if r2_on else {}
         r2_max = int(info.get("max") or 0)
         for rid in [i for i in r2_have if i not in planned]:   # 使わなくなった R2 の資料は先に消す（上限の空きを作る）
@@ -557,6 +567,8 @@ def main():
         except (OSError, ValueError):
             ex_old = {}
         ex_new, ex_rng, r2_keep, n_st = {}, {}, set(), defaultdict(int)
+        store_rows = []
+        r2_later = [0]
         kv_bytes = 0
         warned = set()
         # R2 に置いてあるものを先に（上限の計算で、置き済みのものが押し出されないように）
@@ -566,6 +578,12 @@ def main():
             g = gmap.get(gk)
             mode = g.store if g else "auto"
             sz = f.pdf.stat().st_size
+            if fid in upfail:
+                if any(x in f.full or x in f.rel for x in refetch_pats):
+                    upfail.pop(fid)
+                else:
+                    n_upskip += 1
+                    continue
             src = RS.src_url(g, f.full) if g and gk != RS.SLIDES or (g and g.open_tmpl) else ""
             if mode in ("auto", "r2") and fid in r2_have:
                 st = "r2"
@@ -577,7 +595,7 @@ def main():
                 st = "pages"
             elif mode == "auto" and sz <= kv_auto and kv_whole + sz <= kv_budget:
                 st = "kv"
-            elif r2_on and r2_used + sz <= r2_max:
+            elif r2_on and r2_used + sz <= r2_max and (r2_left > 0 or fid not in have):
                 st, r2_used = "r2", r2_used + sz
             elif sz <= SL.KV_MAX and kv_whole + sz <= kv_budget:
                 st = "kv"          # 余裕があるうちは、大きな資料も全ページ取り込む（小さい順に詰める）
@@ -600,8 +618,12 @@ def main():
                         kv_bytes += sz
                     elif st == "r2":
                         if fid not in r2_have:
+                            if r2_left <= 0:
+                                r2_later[0] += 1
+                                raise _Later()
                             print(f"  資料を R2 に送信: {f.rel}（{sz / MB:.1f}MB）")
                             remote.put_r2(fid, f.pdf)
+                            r2_left -= 1
                         r2_keep.add(fid)
                         if fid in have:        # KV に置いていた分は消す（KV の 1GB を空ける）
                             kv_del(fid)
@@ -642,11 +664,13 @@ def main():
                     v = None
                 except Exception as e:  # noqa: BLE001
                     report_lines.append(f"[{subject or '資料'}] {f.rel} を置けませんでした（{st}）: {e}"
-                                        + ("→ 必要なページだけ置きます" if st == "r2" and _try == 1 else ""))
+                                        + ("→ 必要なページだけ置きます" if st == "r2" and _try == 1 else
+                                           "（サイトの設定画面で「取り直す」を指定するまで、次からは試しません）"))
                     if st == "r2" and _try == 1:
                         r2_used -= sz
                         st = "pages"
                         continue
+                    upfail[fid] = {"rel": f.full, "err": str(e)[:200], "at": int(time.time())}
                     v = None
                 break
             if v is None:
@@ -654,6 +678,7 @@ def main():
             views[fid] = v
             uploaded_all.add(fid)
             n_st[st] += 1
+            store_rows.append((st, sz, gmap[gk].name if gk in gmap else gk, subject, f.full))
         n_wait_del = 0
         for wid in wait_ids:                      # 科目が決まっていない資料は、置いてあれば消す（容量を空ける）
             if wid in have:
@@ -695,6 +720,22 @@ def main():
                 remote.del_r2(rid)
             except Exception:  # noqa: BLE001
                 pass
+        upf_p.write_text(json.dumps(upfail, ensure_ascii=False), "utf-8")
+        if n_upskip:
+            print(f"  前に置けなかった資料 {n_upskip} 個は飛ばしました（サイトの設定画面の「取り直す」で、もう一度試せます）")
+        # どの資料をどこに置いたかの一覧（./publish.sh --storage で見られる）
+        with open(cache_dir / "storage.tsv", "w", encoding="utf-8") as fo:
+            fo.write("置き場所\tMB\t資料群\t科目\tファイル\n")
+            for st_, sz_, gn_, sub_, path_ in sorted(store_rows, key=lambda r: (r[0], -r[1])):
+                fo.write(f"{st_}\t{sz_ / MB:.2f}\t{gn_}\t{sub_}\t{path_}\n")
+            for wid in sorted(wait_ids):
+                fo.write(f"wait\t\t\t\t{wid}\n")
+            for fid_, v_ in upfail.items():
+                fo.write(f"failed\t\t\t\t{v_.get('rel', fid_)}（{v_.get('err', '')}）\n")
+        if r2_later[0]:
+            print(f"  R2 に送る資料のうち {r2_later[0]} 個は、次回の publish で送ります（1回 RESOURCE_R2_PER_RUN={os.environ.get('RESOURCE_R2_PER_RUN', '300')} 個まで）")
+        if not r2_on:
+            print("  R2: 使っていません（.env に R2_BUCKET を書くと、大きな資料・多くの資料を R2 に置けます）")
         names = {"kv": "Worker", "r2": "R2", "pages": "抜粋", "link": "リンクのみ"}
         print("  資料の置き場所: " + "・".join(f"{names[k]} {v_}" for k, v_ in n_st.items() if v_)
               + (f"（R2 {r2_used / 1073741824:.2f}/{r2_max / 1073741824:.2f}GB）" if r2_on else "")
@@ -863,7 +904,7 @@ def main():
             _ids = {id(g) for g in slides_only}
             sl_shown = [f for f in shown if id(f) in _ids]   # 代表の関連ページは講義スライドから（参考資料は選択肢ごと・メモで使う）
             _t = time.time()
-            msig = sha(subject, json.dumps([[f.id, f.lec or ""] for f in sl_shown]), n=16)
+            msig = sha(subject, json.dumps(sorted([f.id, f.lec or ""] for f in sl_shown)), n=16)
             for q in kept:
                 d_ = q.public()
 
@@ -886,7 +927,7 @@ def main():
             gfs = [f for f in gfs if f.id in up or args.no_remote]
             if gfs:
                 gtf = SL.index_pages(gfs)
-                gsig = sha(g.key, json.dumps([f.id for f in gfs]), n=16)
+                gsig = sha(g.key, json.dumps(sorted(f.id for f in gfs)), n=16)
                 for q in kept:
                     d_ = q.public()
 
@@ -1026,8 +1067,13 @@ def main():
                 rows_by.setdefault(k, []).extend(v)
             for subj, rows in rows_by.items():
                 send_once(f"stext/{subj}", rows, lambda subj=subj, rows=rows: remote.put_cfg_json(f"stext/{subj}", rows))
-            remote.put_cfg_json("slide_problems", [{"subject": s, "file": f, "why": why}
-                                                   for s, (fo, _) in slide_pre.items() for f, why in SL.PROBLEMS_BY.get(str(fo), [])])
+            probs = [{"subject": s, "file": f, "why": why} for s, (fo, _) in slide_pre.items() for f, why in SL.PROBLEMS_BY.get(str(fo), [])]
+            try:   # Worker に置けなかった資料も「取り直す」で指定できるように
+                for v_ in json.loads((cache_dir / "upload_failed.json").read_text("utf-8")).values():
+                    probs.append({"subject": "", "file": v_.get("rel", ""), "why": "サイトに置けませんでした: " + v_.get("err", "")[:120]})
+            except (OSError, ValueError):
+                pass
+            send_once("slide_problems", probs, lambda: remote.put_cfg_json("slide_problems", probs))
         except Exception as e:  # noqa: BLE001
             print(f"※ スライドの検索用データを送れませんでした: {e}")
     if SL.PROBLEMS:

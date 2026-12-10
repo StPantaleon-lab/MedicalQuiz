@@ -363,13 +363,8 @@ def sync_gdrive(g: Group, dest: Path, refresh=False, refetch="") -> str:
     stamp = dest / ".drive_checked"
     hours = float(os.environ.get("SLIDES_CHECK_HOURS", "6") or 6)
     if not refresh and not refetch and stamp.exists() and time.time() - stamp.stat().st_mtime < hours * 3600:
-        failed = 0
-        try:
-            failed = len(json.loads((dest / ".drive_status.json").read_text()).get("failed") or {})
-        except (OSError, ValueError):
-            pass
-        if not (failed and time.time() - stamp.stat().st_mtime > 3600):
-            return f"{int((time.time() - stamp.stat().st_mtime) // 60)} 分前に確認済みなので省きます（--refresh-slides で今すぐ確認）"
+        # 取れなかったファイルは「取り直す」の指定でだけ取り直す（毎時のやり直しはしない）
+        return f"{int((time.time() - stamp.stat().st_mtime) // 60)} 分前に確認済みなので省きます（--refresh-slides で今すぐ確認）"
     dest.mkdir(parents=True, exist_ok=True)
     cmd = [sys.executable, str(ROOT / "tools" / "gdrive_fetch.py"), g.url, str(dest)] + (["--refresh"] if refresh else []) \
         + (["--refetch", refetch] if refetch else [])

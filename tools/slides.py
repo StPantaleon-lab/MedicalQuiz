@@ -209,6 +209,13 @@ def load_folder(folder: Path, cache: Path, extra=()) -> list[SlideFile]:
         seen_hash.add(h)
         ext = p.suffix.lower()
         rel = rels[p]
+        # 前に読めなかった中身（パスワード付き・壊れている）は、中身が変わるまで読まない
+        bad = cache / f"bad_{h[:20]}.txt"
+        if bad.exists() and any(x.strip() and x.strip() in rel for x in os.environ.get("REFETCH_PATS", "").split(";")):
+            bad.unlink()
+        if bad.exists():
+            _prob(folder, rel, bad.read_text("utf-8")[:200])
+            continue
         # 同じ中身なら前回抜き出した文字を使う（pdftotext・変換を省く）
         tc = cache / f"text_{h[:20]}.json"
         if tc.exists():
@@ -250,8 +257,12 @@ def load_folder(folder: Path, cache: Path, extra=()) -> list[SlideFile]:
             else:
                 continue
         except Exception as e:  # noqa: BLE001
-            print(f"  ※ {rel}: 読み取り失敗 {e}")
+            print(f"  ※ {rel}: 読み取り失敗 {e}（中身が変わるか「取り直す」まで、次からは読みません）")
             _prob(folder, rel, f"読み取り失敗: {str(e)[:150]}")
+            try:
+                bad.write_text(f"読み取り失敗: {str(e)[:150]}", "utf-8")
+            except OSError:
+                pass
             continue
         if f.pdf and not any(x.strip() for x in f.pages) and ext in VIEWABLE | DOCS:
             _prob(folder, rel, "文字が読み取れません（画像だけ。OCR できない環境の可能性）")
@@ -452,9 +463,13 @@ class GlobalIndex:
                     for i, txt in enumerate(f.pages):
                         if txt.strip():
                             self.docs.append((subj, f.id, i + 1, txt))
-        self.tf = Tfidf([_grams(d[3]) for d in self.docs])
         import hashlib
-        self.sig = hashlib.sha1("|".join(f"{d[0]}:{d[1]}:{d[2]}" for d in self.docs).encode()).hexdigest()[:16]
+        self.docs.sort(key=lambda d: (d[0], d[1], d[2]))
+        self.tf = Tfidf([_grams(d[3]) for d in self.docs])
+        # 並び順に左右されない署名（Python の set の順番は実行ごとに変わるため、順番で署名すると毎回作り直しになる）
+        self.docs.sort(key=lambda d: (d[0], d[1], d[2]))
+        self.sig = hashlib.sha1("|".join(f"{d[0]}:{d[1]}:{d[2]}:{hashlib.md5(d[3].encode()).hexdigest()[:6]}"
+                                         for d in self.docs).encode()).hexdigest()[:16]
         self.post: dict = {}
         for di, d in enumerate(self.docs):
             for g, w in self.tf.vec(_grams(d[3])).items():

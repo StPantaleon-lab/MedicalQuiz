@@ -19,6 +19,9 @@
 #   --reset-pin 名前  そのユーザー名の PIN を解除（次のログインで再設定）
 #   --no-wait   push 後に Pages の反映完了を待たない
 #   --if-pending  サイトから追加されたデータが「取り込み待ち」のときだけ実行（cron で定期実行する用）
+#   --auto-on [分]  上の --if-pending を、このパソコンで定期実行する（既定 30 分ごと。cron に登録）
+#   --auto-off      定期実行をやめる
+#   --storage       資料をどこに置いたか（Worker・R2・抜粋）を表示する
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,7 +41,7 @@ load_env() {
 }
 
 # ---------------------------------------------------------------- 引数
-INIT=0 INITW=0 NOAI=0 NOPUSH=0 PREVIEW=0 NOWAIT=0
+INIT=0 INITW=0 NOAI=0 NOPUSH=0 PREVIEW=0 NOWAIT=0 AUTO="" AUTOMIN=30 STORAGE=0
 REMOVE=() ARGS=() RESETPIN="" MEMOS=0 REFRESH_SLIDES="" IFPENDING=0 REFETCH=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -50,6 +53,9 @@ while [[ $# -gt 0 ]]; do
     --no-wait) NOWAIT=1 ;;
     --memos) MEMOS=1 ;;
     --if-pending) IFPENDING=1 ;;
+    --storage) STORAGE=1 ;;
+    --auto-on) AUTO=on; if [[ "${2:-}" =~ ^[0-9]+$ ]]; then AUTOMIN="$2"; shift; fi ;;
+    --auto-off) AUTO=off ;;
     --retry-ai) export AI_RETRY_FAILED=1 ;;
     --refresh-slides) REFRESH_SLIDES=1 ;;
     --refetch) shift; REFETCH="${REFETCH:-}${REFETCH:+;}${1:?--refetch には名前の一部が必要です}" ;;
@@ -268,6 +274,7 @@ sync_slides() {  # 講義資料を Google Drive から取ってくる（任意�
   REFETCH_SITE="$( [[ -x .venv/bin/python && -n "${WORKER_URL:-}" ]] && .venv/bin/python tools/remote.py refetch-get 2>/dev/null || true)"
   REFETCH_PATS="${REFETCH:-}${REFETCH:+${REFETCH_SITE:+;}}${REFETCH_SITE}"
   [[ -n "$REFETCH_PATS" ]] && echo "取り直す資料: $REFETCH_PATS"
+  export REFETCH_PATS
   # (1) 共有リンク: SLIDES_GDRIVE='成長と発達=https://drive.google.com/drive/folders/xxxx;消化器=https://drive.google.com/file/d/yyyy/view'
   #     リンクは「リンクを知っている全員が閲覧可」にしたフォルダまたはファイル。
   if [[ -n "${SLIDES_GDRIVE:-}" ]]; then
@@ -287,7 +294,7 @@ sync_slides() {  # 講義資料を Google Drive から取ってくる（任意�
       [[ -f "$root/$subj/.drive_status.json" ]] && failed_n="$(.venv/bin/python -c "import json,sys;print(len(json.load(open(sys.argv[1])).get('failed') or {}))" "$root/$subj/.drive_status.json" 2>/dev/null || echo 0)"
       if [[ -z "$REFRESH_SLIDES" && -z "$REFETCH_PATS" && $age_min -lt $(( ${SLIDES_CHECK_HOURS:-6} * 60 )) ]]; then
         need=0
-        [[ "${failed_n:-0}" -gt 0 && $age_min -ge 60 ]] && need=1
+        : "${failed_n:=0}"   # 取れなかったファイルは「取り直す」の指定でだけ取り直す
       fi
       if [[ $need -eq 0 ]]; then
         echo "講義資料: $subj は ${age_min} 分前に Drive を確認済みなので省きます（--refresh-slides で今すぐ確認）"
@@ -374,7 +381,27 @@ for r in "${REMOVE[@]}"; do
   IMPORTED+=("-$r")
 done
 
+# ---------------------------------------------------------------- 定期実行（ほかの人がサイトから追加したデータを、自動で取り込む）
+if [[ -n "$AUTO" ]]; then
+  command -v crontab >/dev/null || die "crontab がありません: sudo apt install cron"
+  tag="# med-quiz-auto $ROOT"
+  cur="$(crontab -l 2>/dev/null | grep -vF "$tag" || true)"
+  if [[ "$AUTO" == on ]]; then
+    mkdir -p .cache
+    # cron は PATH などがほぼ空なので、今の PATH と SSH エージェントを渡す
+    line="*/$AUTOMIN * * * * cd \"$ROOT\" && PATH=\"$PATH\" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK=\"$SSH_AUTH_SOCK\" }flock -n .cache/auto.lock ./publish.sh --if-pending --no-wait >> .cache/auto.log 2>&1 $tag"
+    printf '%s\n%s\n' "$cur" "$line" | sed '/^$/d' | crontab -
+    c_ok "定期実行を登録しました（${AUTOMIN} 分ごと。取り込み待ちがあるときだけ publish します。記録: .cache/auto.log）"
+    echo "  このパソコンが起きている間だけ動きます。やめるときは ./publish.sh --auto-off"
+  else
+    printf '%s\n' "$cur" | sed '/^$/d' | crontab -
+    c_ok "定期実行をやめました"
+  fi
+  exit 0
+fi
+
 ensure_venv
+if [[ $STORAGE -eq 1 ]]; then .venv/bin/python tools/storage.py; exit 0; fi
 if [[ $IFPENDING -eq 1 ]]; then   # cron 用: 取り込み待ちの追加データ（または取り除き・移動の変更）がなければ何もしない
   n=$(.venv/bin/python - <<'PY'
 import os, sys
