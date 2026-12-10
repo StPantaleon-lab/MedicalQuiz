@@ -251,6 +251,10 @@ def main():
                 sent_new["_access"] = acc_sig
             except Exception as e:  # noqa: BLE001
                 print(f"※ Worker にパスワード情報を送れませんでした: {e}")
+    if remote.enabled and not args.no_remote:   # KV 上限のとき一時退避された画像・添付を、正式に KV へ
+        fl = remote.flush_blobs()
+        if fl and (fl.get("moved") or fl.get("left")):
+            print(f"一時保存の画像・添付: {fl.get('moved', 0)} 件を正式に反映" + (f"（まだ {fl['left']} 件は KV の上限のため次回へ）" if fl.get("left") else ""))
     batches = [] if args.no_remote else CB.fetch(remote, root_dir() / "contrib")
     n_sl = CB.route_slides(batches, slides_root, find_slide_folder)
     if n_sl:

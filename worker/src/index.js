@@ -162,10 +162,14 @@ async function api(req, env, url) {
     const buf = await req.arrayBuffer();
     if (buf.byteLength > 8 * 1048576) throw fail(413, "画像は 8MB までです");
     const id = (await sha256hex(buf)).slice(0, 20);
-    await env.KV.put("img:" + id, buf, { metadata: { type } });
-    const ids = new Set(JSON.parse((await env.KV.get("cfg:imgs")) || "[]")); ids.add(id);
-    await env.KV.put("cfg:imgs", JSON.stringify([...ids]));
-    return json({ ok: true, id });
+    const inKv = await putBlob(env, "img:" + id, buf, { type });
+    if (inKv) { // 一覧への登録に失敗しても画像は使える（次の publish で整う）
+      try {
+        const ids = new Set(JSON.parse((await env.KV.get("cfg:imgs")) || "[]")); ids.add(id);
+        await env.KV.put("cfg:imgs", JSON.stringify([...ids]));
+      } catch (e) {}
+    }
+    return json({ ok: true, id, temp: !inKv });
   }
   if (p === "/reports" && M === "GET") {
     const { results } = await env.DB.prepare("SELECT * FROM reports ORDER BY at DESC LIMIT 300").all();
@@ -193,7 +197,11 @@ async function api(req, env, url) {
     const id = p.slice(5);
     if (!/^[0-9a-f]{8,40}$/.test(id)) throw fail(400, "不正な ID");
     const r = await env.KV.getWithMetadata("img:" + id, { type: "stream" });
-    if (!r.value) throw fail(404, "画像が見つかりません");
+    if (!r.value) {
+      const t = await getTmpBlob(env, "img:" + id);
+      if (t) return new Response(t.buf, { headers: { "content-type": t.meta?.type || "image/jpeg", "cache-control": "private, max-age=60" } });
+      throw fail(404, "画像が見つかりません");
+    }
     return new Response(r.value, { headers: { "content-type": r.metadata?.type || "image/jpeg", "cache-control": "private, max-age=2592000, immutable" } });
   }
 
@@ -480,14 +488,18 @@ async function api(req, env, url) {
     if (buf.byteLength > CHUNK) throw fail(413, "20MB までです");
     const id = [...crypto.getRandomValues(new Uint8Array(10))].map((x) => x.toString(16).padStart(2, "0")).join("");
     const name = decodeURIComponent(req.headers.get("x-name") || "file").slice(0, 120), type = (req.headers.get("content-type") || "application/octet-stream").slice(0, 80);
-    await env.KV.put("mfile:" + id, buf, { metadata: { name, type, user } });
-    return json({ ok: true, id, name, type });
+    const inKv = await putBlob(env, "mfile:" + id, buf, { name, type, user });
+    return json({ ok: true, id, name, type, temp: !inKv });
   }
   if (p.startsWith("/memofile/") && M === "GET") {
     const id = p.slice(10);
     if (!/^[0-9a-f]{20}$/.test(id)) throw fail(400, "不正な ID");
     const r = await env.KV.getWithMetadata("mfile:" + id, { type: "stream" });
-    if (!r.value) throw fail(404, "ファイルがありません");
+    if (!r.value) {
+      const t = await getTmpBlob(env, "mfile:" + id);
+      if (t) return new Response(t.buf, { headers: { "content-type": t.meta?.type || "application/octet-stream", "cache-control": "private, max-age=60" } });
+      throw fail(404, "ファイルがありません");
+    }
     return new Response(r.value, { headers: { "content-type": r.metadata?.type || "application/octet-stream", "cache-control": "private, max-age=2592000, immutable" } });
   }
 
@@ -604,6 +616,49 @@ async function qaMigrate(env) { // 既存のDBに共有・アーカイブの列�
   try { await env.DB.prepare("CREATE INDEX IF NOT EXISTS qa_log_shared ON qa_log (shared, subject, at)").run(); } catch (e) {}
   qaReady = true;
 }
+// ---- KV の書き込み上限（1日1000回）に当たったとき、画像・メモの添付を D1 に一時退避する。次の publish で KV へ移す
+const TMP_CH = 1000000;
+async function tmpInit(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS tmp_blobs (key TEXT NOT NULL, part INTEGER NOT NULL, meta TEXT, data BLOB, at INTEGER, PRIMARY KEY (key, part))").run();
+}
+async function putBlob(env, key, buf, meta) { // KV に置く。上限などで失敗したら D1 に一時保存して false を返す
+  try { await env.KV.put(key, buf, meta ? { metadata: meta } : undefined); return true; } catch (e) {
+    await tmpInit(env);
+    const n = Math.max(1, Math.ceil(buf.byteLength / TMP_CH));
+    for (let i = 0; i < n; i++) {
+      await env.DB.prepare("INSERT OR REPLACE INTO tmp_blobs (key, part, meta, data, at) VALUES (?,?,?,?,?)")
+        .bind(key, i, JSON.stringify({ n, meta: meta || null }), [...new Uint8Array(buf.slice(i * TMP_CH, (i + 1) * TMP_CH))], now()).run();
+    }
+    return false;
+  }
+}
+async function getTmpBlob(env, key) { // → { buf, meta } か null
+  try {
+    const { results } = await env.DB.prepare("SELECT part, meta, data FROM tmp_blobs WHERE key = ? ORDER BY part").bind(key).all();
+    if (!results.length) return null;
+    const parts = results.map((r) => new Uint8Array(r.data)), out = new Uint8Array(parts.reduce((a, b) => a + b.length, 0));
+    let o = 0; for (const x of parts) { out.set(x, o); o += x.length; }
+    return { buf: out, meta: safeJson(results[0].meta, {}).meta };
+  } catch (e) { return null; }
+}
+async function flushBlobs(env) { // 一時退避したものを KV へ。KV が上限なら途中で止める
+  await tmpInit(env);
+  const { results } = await env.DB.prepare("SELECT DISTINCT key FROM tmp_blobs").all();
+  let moved = 0, left = 0; const imgs = [];
+  for (const { key } of results) {
+    const b = await getTmpBlob(env, key);
+    if (!b) continue;
+    try { await env.KV.put(key, b.buf, b.meta ? { metadata: b.meta } : undefined); } catch (e) { left = results.length - moved; break; }
+    await env.DB.prepare("DELETE FROM tmp_blobs WHERE key = ?").bind(key).run();
+    if (key.startsWith("img:")) imgs.push(key.slice(4));
+    moved++;
+  }
+  if (imgs.length && !left) {
+    try { const all = new Set(JSON.parse((await env.KV.get("cfg:imgs")) || "[]")); imgs.forEach((x) => all.add(x)); await env.KV.put("cfg:imgs", JSON.stringify([...all])); } catch (e) {}
+  }
+  return { moved, left };
+}
+
 async function bump(env, user, kind, limit) {
   const day = today() + ":" + kind;
   const r = await env.DB.prepare(
@@ -913,6 +968,7 @@ async function admin(req, env, url) {
     }
     return json({ pins: out });
   }
+  if (p === "/flush" && M === "POST") return json({ ok: true, ...(await flushBlobs(env)) });
   if (p === "/imgs" && M === "GET") {
     return json({ ids: JSON.parse((await env.KV.get("cfg:imgs")) || "[]") });
   }

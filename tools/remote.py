@@ -125,6 +125,15 @@ class Remote:
         if self.enabled and items:
             self._req("POST", "/admin/contrib/report", {"items": items})
 
+    def flush_blobs(self):
+        """KV の書き込み上限で一時退避された画像・添付を、KV へ正式に移す（上限が戻っていれば全部移る）"""
+        if not self.enabled:
+            return None
+        try:
+            return self._req("POST", "/admin/flush", {}, timeout=120)
+        except Exception as e:  # 古い Worker など
+            return None
+
     # --- 問題の画像
     def list_imgs(self) -> set:
         if not self.enabled:

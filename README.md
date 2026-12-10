@@ -416,3 +416,6 @@ publish.sh が push の前に自動で直します（`.gitignore` の不足を�
 - オリジナル問題の自動生成：`notes_extra/generated/〔分野〕.json` にたまり、出題マップは `_map.json`。DeepSeek キーが必要。`.env` の `QGEN_N=3` で全分野の既定数を決めることも可。
 
 Worker の更新（memo_posts など）は publish 時に自動で再デプロイされます。
+
+## update44: KV の書き込み上限のとき、画像・添付を一時保存
+サイトから追加した図（問題の画像）とメモの添付は、KV に書けないとき D1 に一時保存して、そのまま表示できます。次の publish の最初に KV へ正式に移します（まだ上限なら次回へ）。D1 は 2MB 制限のため 1MB ずつ分割して保存します。
