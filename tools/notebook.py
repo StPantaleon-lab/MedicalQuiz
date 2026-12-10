@@ -1221,6 +1221,19 @@ def _original_question(subject, row, i) -> Question:
         raw={k: row.get(k, "") for k in ("stem", "choices", "answer", "expl", "note")},
         seed=_seed_from(row.get("result", "")),
     )
+    stem0 = row.get("stem", "")
+    if (re.fullmatch(r"\s*[（(]?\s*(?:記述|論述)式?\s*(?:[：:・]\s*選択肢(?:なし|無し))?\s*[)）]?\s*", choices or "") and (choices or "").strip()) \
+            or (not (choices or "").strip() and re.match(r"\s*【(?:記述|論述)】", stem0) and re.match(r"\s*【解答例?】", ans_text or "")):
+        # 「（記述式：選択肢なし）」／【記述】【論述】＋【解答例】→ 記述問題（AI補修メモ 2026-12-10）
+        q.stem = stem0
+        q.fmt = "written"
+        q.options, q.answer = [], []
+        a_ = re.sub(r"^\s*【解答例?】\s*", "", ans_text or "").strip()
+        q.explanation = (f"【解答】{a_}\n\n{expl}").strip() if a_ else expl
+        q.hint = _rule_hint(q, sub=row.get("sub", ""))
+        if "確度中" in q.note:
+            q.flags.append("確度中")
+        return q
     if choices:
         _, opts, ans, fam = split_stem_options("\n" + choices, ans_text)
         q.stem = row.get("stem", "")

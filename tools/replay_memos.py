@@ -59,7 +59,7 @@ def run(path: Path) -> tuple[str, str]:
     if soft:
         return "未解消", "残る不備（解説など）: " + ", ".join(soft)
     if ai.get("written") or ai.get("kind") == "written":
-        return ("解消" if q.kind == "written" else "差異"), f"ルール: kind={q.kind}"
+        return ("解消" if q.kind == "written" or q.fmt == "written" else "差異"), f"ルール: kind={q.kind} fmt={q.fmt}"
     a_opts = [(str(o.get("id")), norm(o.get("text"))) for o in ai.get("options", [])]
     r_opts = [(o.id, norm(o.text)) for o in q.options]
     diffs = []
