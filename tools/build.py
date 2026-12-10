@@ -575,7 +575,7 @@ def main():
                 st = "kv" if sz <= SL.KV_MAX else "pages"
             elif mode == "pages":
                 st = "pages"
-            elif mode == "auto" and sz <= kv_auto and (fid in have or kv_whole + sz <= kv_budget):
+            elif mode == "auto" and sz <= kv_auto and kv_whole + sz <= kv_budget:
                 st = "kv"
             elif r2_on and r2_used + sz <= r2_max:
                 st, r2_used = "r2", r2_used + sz
@@ -647,6 +647,15 @@ def main():
             views[fid] = v
             uploaded_all.add(fid)
             n_st[st] += 1
+        n_wait_del = 0
+        for wid in wait_ids:                      # 科目が決まっていない資料は、置いてあれば消す（容量を空ける）
+            if wid in have:
+                kv_del(wid)
+                n_wait_del += wid not in have
+            if ex_old.get(wid) in have:
+                kv_del(ex_old.pop(wid))
+        if n_wait_del:
+            print(f"  科目が決まっていない資料 {n_wait_del} 個を Worker から外しました（サイトの「資料の割当」で科目を決めると、次の publish で取り込みます）")
         for fid, vid in ex_old.items():          # 古い抜粋を消す
             if fid in ex_new and ex_new[fid] != vid and vid in have:
                 kv_del(vid)
@@ -682,7 +691,8 @@ def main():
         names = {"kv": "Worker", "r2": "R2", "pages": "抜粋", "link": "リンクのみ"}
         print("  資料の置き場所: " + "・".join(f"{names[k]} {v_}" for k, v_ in n_st.items() if v_)
               + (f"（R2 {r2_used / 1073741824:.2f}/{r2_max / 1073741824:.2f}GB）" if r2_on else "")
-              + (f"（KV の資料 約{kv_bytes / 1073741824:.2f}GB。無料プランは KV 全体で 1GB まで）" if kv_bytes > 0.7 * 1073741824 else ""))
+              + f"（KV の資料 約{kv_bytes / 1073741824:.2f}GB／上限 RESOURCE_KV_GB={kv_budget / 1073741824:.2f}GB）"
+              + (f"（科目未定で置いていないもの {len(wait_ids)} 個）" if wait_ids else ""))
         if n_st.get("pages") and not warned:
             report_lines.append("一部の資料は、必要なページだけ置いています（保存=pages の指定）。全ページ置くなら 保存=auto か kv にしてください")
         return views
@@ -970,19 +980,25 @@ def main():
             print(f"※ 資料の一覧を送れませんでした: {e}")
     # 資料の一覧（サイトで科目を付け替える・資料群ボタンで開く）。科目の決まらない資料も表示できるよう置いておく
     catalog = {"groups": [{"key": g.key, "name": g.name} for g in groups_], "files": []}
+    # 科目が決まっていない資料は Worker に置かない（一覧には出すので、サイトの「資料の割当」で科目を決めると次の publish で取り込む）
+    wait_ids = set()
     for r in cat_files:
         if r[4] != "-" and r[1].pdf and r[1].id not in planned:
-            ensure_uploaded([r[1]], "資料", r[0])
+            if r[4] in subjects or os.environ.get("RESOURCE_UNASSIGNED") == "1":
+                ensure_uploaded([r[1]], "資料", r[0])
+            else:
+                wait_ids.add(r[1].id)
+    wait_ids -= set(planned)
     with step("資料", "資料の置き場所（KV・R2・抜粋）"):
         views = finalize_storage()
     seen_ids = set()
     for gk, f, a, why, eff in cat_files:
-        if not f.pdf or (gk, f.id) in seen_ids or not (f.id in uploaded_all or args.no_remote):
+        if not f.pdf or (gk, f.id) in seen_ids or not (f.id in uploaded_all or f.id in wait_ids or args.no_remote):
             continue
         seen_ids.add((gk, f.id))
         catalog["files"].append({"id": f.id, "g": gk, "path": f.full, "name": f.rel, "pages": len(f.pages), "auto": a, "why": why,
                                  "lec": f.lec if eff == a else "", **({"ref": 1} if f.path.suffix.lower() in SL.DOCS else {}),
-                                 **views.get(f.id, {})})
+                                 **(views.get(f.id) or ({"st": "wait"} if f.id in wait_ids else {}))})
     print(f"  資料の一覧: {len(catalog['files'])} 個")
     # 文字検索用（スライド参照以外の資料群・科目の決まらない資料も探せるように）
     extra_rows: dict = defaultdict(list)

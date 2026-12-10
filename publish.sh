@@ -29,8 +29,12 @@ c_warn() { printf '\033[33m%s\033[0m\n' "$*"; }
 die() { printf '\033[31mエラー: %s\033[0m\n' "$*" >&2; exit 1; }
 
 load_env() {
-  if [[ -f .env ]]; then set -a; # shellcheck disable=SC1091
-    . ./.env; set +a; fi
+  if [[ -f .env ]]; then
+    # Windows 形式の改行（CRLF）だと値の末尾に見えない文字が付き、リポジトリ名などが壊れる → 直しておく
+    if grep -q $'\r' .env; then sed -i 's/\r$//' .env; c_warn ".env の改行コード（CRLF）を直しました"; fi
+    set -a; # shellcheck disable=SC1091
+    . ./.env; set +a
+  fi
 }
 
 # ---------------------------------------------------------------- 引数
@@ -100,14 +104,38 @@ PY
     c_warn "notes/ が空です。最初の科目を指定して再実行すると問題データも入ります: ./publish.sh 消化器"
   fi
   if ! git remote get-url origin >/dev/null 2>&1; then
-    if gh repo view "$GITHUB_REPO" >/dev/null 2>&1; then
-      git remote add origin "https://github.com/$GITHUB_REPO.git"
-    else
+    if ! gh repo view "$GITHUB_REPO" >/dev/null 2>&1; then
       gh repo create "$GITHUB_REPO" --public --description "医学クイズ（問題データは暗号化済み）" >/dev/null
-      git remote add origin "https://github.com/$GITHUB_REPO.git"
       c_ok "リポジトリ $GITHUB_REPO を作成しました"
     fi
+    git remote add origin "$(remote_url "${GIT_REMOTE:-https}")"
   fi
+}
+
+remote_url() {  # 送り先の URL（ssh か https）
+  if [[ "$1" == ssh ]]; then echo "git@github.com:$GITHUB_REPO.git"; else echo "https://github.com/$GITHUB_REPO.git"; fi
+}
+
+check_remote() {  # 送り先の URL が壊れていたら直す（改行・空白などの見えない文字、.env の GITHUB_REPO との食い違い）
+  [[ -n "${GITHUB_REPO:-}" ]] || return 0
+  local cur want proto=https
+  cur="$(git remote get-url origin 2>/dev/null || true)"
+  [[ "$cur" == git@* || "$cur" == ssh://* ]] && proto=ssh
+  [[ -n "${GIT_REMOTE:-}" ]] && proto="$GIT_REMOTE"
+  want="$(remote_url "$proto")"
+  if [[ -z "$cur" ]]; then git remote add origin "$want"; return 0; fi
+  local c="${cur%.git}" r="$GITHUB_REPO"
+  # 見えない文字が入っている／別のリポジトリを指している／.env で方式（GIT_REMOTE）を指定した → 作り直す（それ以外はそのまま）
+  if [[ "$cur" =~ [[:space:]] ]] || [[ "${c,,}" != *"/${r,,}" && "${c,,}" != *":${r,,}" ]] \
+     || [[ -n "${GIT_REMOTE:-}" && ( ( "$GIT_REMOTE" == ssh && "$cur" == https://* ) || ( "$GIT_REMOTE" == https && "$cur" != https://* ) ) ]]; then
+    git remote set-url origin "$want"
+    c_warn "送り先の URL を直しました: $want"
+  fi
+}
+
+ssh_ok() {  # GitHub に SSH でつながるか（鍵が登録してあるか）
+  local o; o="$(timeout 20 ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -T git@github.com 2>&1 || true)"
+  grep -q "successfully authenticated" <<<"$o"
 }
 
 enable_pages() {
@@ -419,7 +447,40 @@ fi
 msg="ノート更新"
 [[ ${#IMPORTED[@]} -gt 0 ]] && msg+=": ${IMPORTED[*]}"
 git commit -q -m "$msg ($(date +%F))"
-git push -q -u origin HEAD:main
+check_remote
+# 名前解決（DNS）の一時的な失敗などに備えて、少し待って何回かやり直す。https で届かないときは SSH を試す
+pushed=0
+for i in 1 2 3 4; do
+  if out="$(git push -q -u origin HEAD:main 2>&1)"; then pushed=1; break; fi
+  echo "$out" | tail -3
+  if grep -q "Could not resolve host\|Connection reset\|RPC failed\|timed out\|unable to access" <<<"$out"; then
+    c_warn "push できませんでした（通信の問題）。$((i * 10)) 秒後にやり直します（$i/3）"
+    [[ $i -lt 4 ]] && sleep $((i * 10)) && continue
+  fi
+  break
+done
+if [[ $pushed -ne 1 && "$(git remote get-url origin)" == https://* ]] && grep -q "Could not resolve host\|unable to access\|Connection reset\|RPC failed" <<<"$out"; then
+  if ssh_ok; then
+    c_warn "https では届かないので、SSH で送ります"
+    if out="$(git push -q -u "$(remote_url ssh)" HEAD:main 2>&1)"; then
+      pushed=1
+      git remote set-url origin "$(remote_url ssh)"; git fetch -q origin 2>/dev/null || true
+      git branch -q -u origin/main 2>/dev/null || true
+      c_ok "送り先を SSH に切り替えました（https に戻すなら .env に GIT_REMOTE=https）"
+    fi
+  fi
+fi
+if [[ $pushed -ne 1 ]]; then
+  echo "$out" | tail -3
+  if grep -q "Could not resolve host\|unable to access" <<<"$out"; then
+    c_warn "GitHub に https で届きません。SSH の鍵を登録すると、次から自動で SSH で送ります:
+  ssh-keygen -t ed25519 -N \"\" -f ~/.ssh/id_medquiz && gh auth refresh -h github.com -s admin:public_key && gh ssh-key add ~/.ssh/id_medquiz.pub --title \"med-quiz \$(hostname)\"
+  git config --local core.sshCommand \"ssh -i ~/.ssh/id_medquiz -o IdentitiesOnly=yes\""
+  elif grep -q "Permission denied\|denied to deploy key\|not a valid repository" <<<"$out"; then
+    c_warn "SSH の鍵か送り先が違います（git remote get-url origin と .env の GITHUB_REPO を確認）"
+  fi
+  die "push に失敗しました（コミットは手元に残っています。直したら ./publish.sh でそのまま送れます）"
+fi
 c_ok "push しました"
 [[ -n "${GITHUB_REPO:-}" ]] && enable_pages
 

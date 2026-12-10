@@ -1567,10 +1567,11 @@ async function loadPdfjs() {
 }
 // 資料の置き方（publish が決める）: kv・r2 = 全体／pages = 必要なページだけ（ほかは白紙）／link = 置かない（元ファイルで開く）
 function inApp(f, pg) {
-  if (!f || f.st === "link") return false;
+  if (!f || f.st === "link" || f.st === "wait") return false;
   return f.st !== "pages" || (f.x || []).some(([a, b]) => pg >= a && pg <= b);
 }
 function missHtml(f, pg) {
+  if (f.st === "wait") return `<div class="sp-miss"><p>この資料は科目が決まっていないので、アプリに取り込んでいません</p><p class="small muted">設定 → 資料の割当 で科目を決めると、次の publish で取り込みます</p></div>`;
   return `<div class="sp-miss"><p>p.${pg} はアプリに取り込んでいません</p>` + (f.src
     ? `<a class="btn" href="${esc(f.src)}#page=${pg}" target="_blank" rel="noopener">元ファイルで開く（p.${pg}）↗</a><p class="small muted">開けるのは、その資料の置き場所にアクセスできる人だけです</p>`
     : "") + (S.online && f.st === "pages" ? `<p class="small muted">📌 でこのページを関連付けると、次の publish でアプリに取り込みます</p>` : "") + `</div>`;
@@ -1579,7 +1580,7 @@ async function getDoc(fid) {
   let d = SV.docs.get(fid);
   if (!d) {
     const f = fileInfo(fid);
-    if (f?.st === "link") return Promise.reject(new Error("この資料はアプリに置いていません（元ファイルで開いてください）"));
+    if (f?.st === "link" || f?.st === "wait") return Promise.reject(new Error("この資料はアプリに置いていません（元ファイルで開いてください）"));
     d = (async () => {
       const r = await call("GET", "/api/slide/" + (f?.v || fid), null, true);
       const bytes = new Uint8Array(await r.arrayBuffer());
@@ -1758,7 +1759,7 @@ async function showSlide(fid, page) {
 function goPage(n) {
   const f = SV.files.find((x) => x.id === SV.fid); if (!f) return;
   SV.page = Math.max(1, Math.min(f.pages, n)); syncPageUi();
-  if (f.st === "link") { $("#sp-msg").innerHTML = missHtml(f, SV.page); return; }
+  if (f.st === "link" || f.st === "wait") { $("#sp-msg").innerHTML = missHtml(f, SV.page); return; }
   const el = SV.els?.[SV.page - 1]; if (el) $("#sp-view").scrollTop = el.offsetTop - 6;
 }
 function syncPageUi() {
@@ -1784,7 +1785,7 @@ async function drawPage() { // ファイル切替・サイズ変更・表示方�
   $("#sp-fit").textContent = SV.fit === "page" ? "幅に合わせる" : "全体を表示";
   syncPageUi();
   const msg = $("#sp-msg"), box = $("#sp-pages"), view = $("#sp-view");
-  if (f.st === "link") { box.replaceChildren(); SV.els = []; msg.innerHTML = missHtml(f, SV.page); return; }
+  if (f.st === "link" || f.st === "wait") { box.replaceChildren(); SV.els = []; msg.innerHTML = missHtml(f, SV.page); return; }
   try {
     if (!SV.docs.has(f.id)) { msg.textContent = "スライドを読み込み中…"; box.textContent = ""; SV.els = []; }
     const { doc } = await getDoc(f.id);
@@ -1918,7 +1919,7 @@ const fileTitle = (f, pg) => `${f.lec ? f.lec + " " : ""}${f.name.split("/").pop
 const memoQ = () => (S.online ? SV.target?.q || SV.q || S.session?.qs?.[S.session.i] || null : null);
 async function pageTitle(fid, page) { // ページ内でいちばん大きい文字（見出し）を中心に、そのまま引用
   const f = fileInfo(fid);
-  if (!f || f.st === "link" || (f.st === "pages" && !inApp(f, page))) return "";
+  if (!f || !inApp(f, page)) return "";
   try {
     const { doc } = await getDoc(fid);
     const items = (await (await doc.getPage(page)).getTextContent()).items.filter((x) => x.str && x.str.trim());

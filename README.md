@@ -238,6 +238,11 @@ CBT の問題は「CBT過去問」種別なので、表示するには `.env` �
 - DeepSeek が空で返す問題への対策（思考で上限を使い切った場合は上限を増やして1回だけ再試行／サイト側は理由を表示）。
 
 
+## push できないとき（update36）
+- publish は push の前に送り先の URL を確かめ、見えない文字（.env の CRLF 改行など）が入っていたり .env の `GITHUB_REPO` と食い違っていたら直す。.env の CRLF も自動で直す。
+- https で届かない（`Could not resolve host` など）ときは、GitHub に SSH でつながれば自動で SSH で送り、送り先を SSH に切り替える。`.env` の `GIT_REMOTE=ssh|https` で固定もできる。
+- SSH の鍵をこのリポジトリ専用にするなら `git config --local core.sshCommand "ssh -i ~/.ssh/id_medquiz -o IdentitiesOnly=yes"`。
+
 ## update33：AI の切り替え（Groq・Shaar・DeepSeek）
 - 既定は Groq（`GROQ_API_KEY`、モデルは `GROQ_MODEL`＝openai/gpt-oss-120b）。サイトの「設定 → AI」で Shaar・DeepSeek に切り替えられる（持ち主だけ）。publish もこの設定に従う（`.env` の `AI_PROVIDER` があればそちらが優先）。
 - 選んだ AI が呼べない（キーなし・届かない・回数の上限・サーバーのエラー）ときは、自動で Shaar・Groq → DeepSeek の順に切り替える。Groq の回数上限（429）は1分後にまた試す。
