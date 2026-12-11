@@ -146,7 +146,7 @@ async function call(method, path, body, raw = false) {
 
 // ---------------------------------------------------------------- boot / login
 async function boot() {
-  try { S.meta = await (await fetch("data/meta.json", { cache: "no-store" })).json(); }
+  try { S.meta = await (async () => { for (let i = 0; ; i++) { try { const r = await fetch("data/meta.json", { cache: "no-store" }); if (!r.ok) throw 0; return await r.json(); } catch (e) { if (i >= 2) throw e; await new Promise((res) => setTimeout(res, 1500)); } } })(); }
   catch { app().innerHTML = `<div class="card">問題データ（data/meta.json）が見つかりません。publish.sh でビルドしてください。</div>`; return; }
   const pw = localStorage.getItem(LS.pw) || sessionStorage.getItem(LS.pw);
   const user = localStorage.getItem(LS.user);
@@ -157,13 +157,33 @@ async function boot() {
 }
 function bootError(e) { // 「読み込み中…」のまま止まらないように、原因を出す
   console.error(e);
-  app().innerHTML = `<div class="card"><h3>読み込みに失敗しました</h3><p class="small">${esc(String(e?.message || e))}</p>
-    <p class="small muted">サーバー（Worker）側の一時的な不調のことがあります。少し待ってから再読み込みしてください。</p>
+  app().innerHTML = `<div class="card"><h3>読み込みに失敗しました</h3><p class="small">${esc(String(e?.message || e?.name || e))}</p>
+    <p class="small muted">サイトの更新（publish）の直後や、サーバーの一時的な不調のことがあります。数分待ってから再読み込みしてください。</p>
     <p><button id="be-retry">再読み込み</button> <button class="ghost" id="be-out">ログインし直す</button></p></div>`;
   $("#be-retry").onclick = () => location.reload();
   $("#be-out").onclick = () => { localStorage.removeItem(LS.pw); sessionStorage.removeItem(LS.pw); location.reload(); };
 }
 
+// 科目データの読み込み。publish 直後の入れ替わり中は、新旧のファイルが混ざって読めないことがあるので、
+// 少し待って取り直す → それでもだめなら、この端末に残っている前回のデータを使う
+const DATA_CACHE = "mq-data-v1";
+async function loadSubject(file, v) {
+  let last;
+  for (let i = 0; i < 4; i++) {
+    try {
+      const r = await fetch(`data/${file}?v=${v}${i ? "&r=" + Date.now() : ""}`, { cache: i ? "reload" : "default" });
+      if (!r.ok) throw new Error(`科目データ ${file}: HTTP ${r.status}`);
+      const txt = await r.text(), b = await open(JSON.parse(txt));
+      caches?.open(DATA_CACHE).then((c) => c.put("data/" + file, new Response(txt))).catch(() => {});
+      return b;
+    } catch (e) { last = e; await new Promise((res) => setTimeout(res, 1500 * (i + 1))); }
+  }
+  try { // 前回読めたもの（鍵は publish をまたいで同じなので復号できる）
+    const c = await (await caches.open(DATA_CACHE)).match("data/" + file);
+    if (c) { const b = await open(JSON.parse(await c.text())); S.staleData = true; return b; }
+  } catch (e) {}
+  throw new Error(`科目データを読めませんでした（publish の直後なら数分後に直ります）: ${last?.message || last}`);
+}
 async function unlock(pw, user, remember) {
   try {
     const key = await pbkdf2Key(pw);
@@ -176,7 +196,7 @@ async function unlock(pw, user, remember) {
   S.index = await open(S.meta.index);
   const v = S.meta.build;
   await Promise.all(S.index.subjects.map(async (s) => {
-    const b = await open(await (await fetch(`data/${s.file}?v=${v}`)).json());
+    const b = await loadSubject(s.file, v);
     const show = new Set(S.index.show_kinds || []);
     S.hidden[s.name] = b.questions.filter((q) => HIDDEN_KINDS.has(q.kind) && !show.has(q.kind));
     b.questions = b.questions.filter((q) => !HIDDEN_KINDS.has(q.kind) || show.has(q.kind));
@@ -193,6 +213,7 @@ async function unlock(pw, user, remember) {
   applyRemoved();
   $("#nav-home").hidden = false; $("#nav-settings").hidden = false;
   renderHome();
+  if (S.staleData) toast("サイトの更新中のため、一部は前回のデータで表示しています。数分後に再読み込みしてください。");
   return true;
 }
 
@@ -326,10 +347,70 @@ function applyOverride(o) {
   const q = S.byId[o.qid];
   if (!q || (o.raw_hash && q.rh && o.raw_hash !== q.rh)) return;
   (S.ovs ||= {})[o.qid] = o.data;
+  if (Array.isArray(o.data?.parts)) return splitLocal(q, o.data.parts);
   Object.assign(q, o.data);
   if (q.images?.length && !(q.flags || []).includes("画像")) q.flags = [...(q.flags || []), "画像"];
   const isTf = (q.options || []).length === 2 && q.options.every((x) => ["○", "×"].includes(x.id));
   q.flags = [...new Set([...(q.flags || []).filter((f) => f !== "修正済" && (isTf || f !== "○×")), "修正済"])];
+}
+function splitLocal(q, parts) { // 1問を複数に分ける（ID は「元のID~1, ~2…」。publish 後も同じ ID になる）
+  const list = S.subjects[q.subject]?.questions; if (!list) return;
+  const at = list.indexOf(q); if (at < 0) return;
+  const kids = parts.map((p, i) => {
+    const k = JSON.parse(JSON.stringify(q));
+    Object.assign(k, { images: [], ...p, id: q.id + "~" + (i + 1), label: (q.label || "") + `（${i + 1}/${parts.length}）` });
+    k.flags = [...new Set([...(k.flags || []).filter((f) => f !== "○×" && f !== "画像"), ...(k.images?.length ? ["画像"] : []), "修正済"])];
+    return k;
+  });
+  list.splice(at, 1, ...kids);
+  delete S.byId[q.id]; kids.forEach((k) => { S.byId[k.id] = k; S.orig[k.id] = JSON.parse(JSON.stringify(k)); (S.ovs?.[k.id]) && Object.assign(k, S.ovs[k.id]); });
+}
+function parseSplit(text) { // 「---」で区切った各ブロック → 問題データ
+  return text.split(/^\s*-{3,}\s*$/m).map((b) => b.trim()).filter(Boolean).map((b) => {
+    const stem = [], options = [], ex = []; let ans = "", mode = "stem";
+    for (const l of b.split("\n")) {
+      const a = l.match(/^\s*(?:正解|答え|解答)\s*[:：]\s*(.*)$/), e = l.match(/^\s*解説\s*[:：]\s*(.*)$/);
+      const o = l.match(/^\s*([a-zA-Z]|[①-⑳]|[0-9]{1,2}|[○×])\s*[.．:：)）]\s*(.+)$/);
+      if (a) { ans = a[1].trim(); mode = "ans"; }
+      else if (e) { ex.push(e[1]); mode = "ex"; }
+      else if (mode === "ex") ex.push(l);
+      else if (o && mode !== "ans") { options.push({ id: o[1], text: o[2].trim(), expl: "" }); mode = "opt"; }
+      else if (mode === "opt" && l.trim() && options.length) options[options.length - 1].text += "\n" + l.trim();
+      else if (mode === "stem") stem.push(l);
+    }
+    const written = !options.length;
+    return { kind: written ? "written" : "past", stem: stem.join("\n").trim(), options,
+      answer: written ? [] : ans.split(/[,、\s]+/).filter(Boolean),
+      explanation: written && ans ? `【解答】${ans}\n\n${ex.join("\n").trim()}`.trim() : ex.join("\n").trim() };
+  });
+}
+function openSplit(q, rerender) {
+  const block = `${q.stem}\n${q.options.map((o) => `${o.id}. ${o.text}`).join("\n")}\n正解: ${q.answer.join(", ")}\n解説: ${q.explanation || ""}`;
+  const d = dialog(`<h3>問題を分割する</h3>
+    <p class="small muted">「---」だけの行で区切ると、その数の問題に分かれます。各ブロックは「問題文」「a. 選択肢」（1行に1つ）「正解: a」「解説: …」の順。選択肢がなければ記述問題になり、「正解:」の内容が解答になります。</p>
+    <textarea id="sp" rows="18" style="width:100%;font-family:inherit">${esc(block)}\n---\n</textarea>
+    <p class="small" id="spv"></p>
+    <div class="row" style="margin-top:10px"><button class="primary" id="save">分割して保存（全員に反映）</button><span class="grow"></span><button id="close">閉じる</button></div>
+    <p class="small" id="st"></p>`);
+  const prev = () => { const ps = parseSplit($("#sp", d).value);
+    $("#spv", d).innerHTML = `→ ${ps.length} 問: ` + ps.map((p, i) => `${i + 1}) ${esc(p.stem.slice(0, 20))}… ${p.options.length ? `選択肢${p.options.length}・正解${esc(p.answer.join(",") || "なし")}` : "記述"}`).join("　"); };
+  $("#sp", d).oninput = prev; prev();
+  $("#close", d).onclick = () => d.close();
+  $("#save", d).onclick = async () => {
+    const parts = parseSplit($("#sp", d).value);
+    if (parts.length < 2) { $("#st", d).textContent = "2問以上に分けてください（「---」の行で区切ります）"; return; }
+    const bad = parts.findIndex((p) => !p.stem || (p.options.length && (!p.answer.length || !p.answer.every((a) => p.options.some((o) => o.id === a)))));
+    if (bad >= 0) { $("#st", d).textContent = `${bad + 1} 問目: 問題文がないか、正解の記号が選択肢にありません`; return; }
+    if (q.images?.length) parts[0].images = q.images; // 図は最初の問題に（あとで各問題の「手で直す」から付け替えられます）
+    const data = { parts };
+    try {
+      await call("POST", "/api/override", { qid: q.id, data, raw_hash: q.rh });
+      applyOverride({ qid: q.id, data, raw_hash: q.rh }); d.close(); toast(`${parts.length} 問に分けました`);
+      const ss = S.session, at = ss?.qs?.indexOf(q) ?? -1; // 演習中なら、その場で分けた問題に入れ替える
+      if (at >= 0) ss.qs.splice(at, 1, ...parts.map((_, i) => S.byId[q.id + "~" + (i + 1)]).filter(Boolean));
+      rerender();
+    } catch (e) { $("#st", d).textContent = "保存できません: " + e.message; }
+  };
 }
 function revertLocal(qid) { if (S.ovs) delete S.ovs[qid]; if (S.orig[qid]) Object.assign(S.byId[qid], JSON.parse(JSON.stringify(S.orig[qid]))); }
 async function pullPins() { S.pins = {}; for (const x of (await call("GET", "/api/slidepins")).pins || []) S.pins[x.qid] = x; }
@@ -1165,9 +1246,10 @@ function openManual(q, rerender) {
     <label class="field">選択肢ごとの解説（「a. 解説」の形。複数行もOK。空のままなら解説なし）</label>
     <textarea id="oex" rows="8">${esc(q.options.map((o) => `${o.id}. ${o.expl || ""}`).join("\n"))}</textarea>
     <label class="field">解説</label><textarea id="ex" rows="5">${esc(q.explanation)}</textarea>
-    <div class="row" style="margin-top:10px"><button class="primary" id="save">保存（全員に反映）</button><span class="grow"></span><button id="close">閉じる</button></div>
+    <div class="row" style="margin-top:10px"><button class="primary" id="save">保存（全員に反映）</button><button id="split" title="複数の問題が1つにまとまっているとき">✂ 複数の問題に分割…</button><span class="grow"></span><button id="close">閉じる</button></div>
     <p class="small" id="st"></p>`);
   $("#close", d).onclick = () => d.close();
+  $("#split", d).onclick = () => { d.close(); openSplit(q, rerender); };
   $("#save", d).onclick = async () => {
     const prev = {}; let cur = null; // 「id. 解説」で始まる行から次の記号の行まで＝その選択肢の解説
     const ids = new Set($("#opts", d).value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => (l.match(/^(\S+?)[.．:：)）]\s*/) || l.match(/^(\S+)\s+/) || [null, l])[1]));

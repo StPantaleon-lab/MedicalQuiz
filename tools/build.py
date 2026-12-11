@@ -9,6 +9,7 @@ import argparse
 import base64
 import gzip
 import hashlib
+import copy
 import json
 import os
 import re
@@ -67,6 +68,9 @@ def apply_override(q, ov) -> bool:
     d = ov.get("data") or {}
     if isinstance(d, str):
         d = json.loads(d)
+    if isinstance(d.get("parts"), list) and d["parts"]:   # サイトで複数の問題に分割（refine で展開）
+        q._parts = d["parts"]
+        return True
     q.kind = d.get("kind", q.kind)
     q.stem = d.get("stem", q.stem)
     if "options" in d:
@@ -222,7 +226,16 @@ def main():
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    salt = secrets.token_bytes(16)
+    # 鍵（salt）は前回と同じものを使う。publish のたびに変えると、公開の入れ替わり中に
+    # 新しい meta.json と古い科目データが混ざったとき復号できず、サイトが空になる
+    salt_f = Path(args.cache) / "site_salt.bin"
+    try:
+        salt = salt_f.read_bytes()
+        assert len(salt) == 16
+    except Exception:  # noqa: BLE001
+        salt = secrets.token_bytes(16)
+        salt_f.parent.mkdir(parents=True, exist_ok=True)
+        salt_f.write_bytes(salt)
     key = derive(password, salt)
 
     report_lines = []
@@ -398,13 +411,41 @@ def main():
                     ai.cache[ck] = {"reason": res.get("reason", "")}
                     report_failed[r["id"]] = res.get("reason", "")
 
+    def expand_splits(qs):
+        """サイトで分割された問題を「元のID~1, ~2…」に置き換える（分けた後の各問題への修正版も当てる）"""
+        out = []
+        for q in qs:
+            ov = overrides.get(q.id)
+            d = (ov or {}).get("data") or {}
+            d = json.loads(d) if isinstance(d, str) else d
+            if not (isinstance(d.get("parts"), list) and d["parts"] and apply_override(q, ov)):
+                out.append(q)
+                continue
+            n = len(d["parts"])
+            for i, p in enumerate(d["parts"]):
+                k = copy.deepcopy(q)
+                k.__dict__.pop("_parts", None)
+                k.id, k.label = f"{q.id}~{i + 1}", f"{q.label}（{i + 1}/{n}）"
+                k._imgs = []
+                apply_override(k, {"data": {**p, "images": p.get("images", [])}})
+                k._split_done = True
+                if k.id in overrides:
+                    apply_override(k, overrides[k.id])
+                out.append(k)
+        return out
+
     def refine(qs, subject, where):
         """修正版の適用 → 失敗したものだけAI補修 → 出題できないものを除く"""
         if remote.enabled and not args.no_remote and open_by_qid:
             fix_reported(qs)
         applied = []
+        n0 = len(qs)
+        qs = expand_splits(qs)
+        nsp = sum(1 for q in qs if getattr(q, "_split_done", False))
+        if nsp:
+            report_lines.append(f"[{subject}] サイトでの分割を適用: {nsp - (len(qs) - n0)} 問 → {nsp} 問{where}")
         for q in qs:
-            if q.id in overrides:
+            if q.id in overrides and not getattr(q, "_split_done", False):
                 before = snapshot(q)
                 if apply_override(q, overrides[q.id]):
                     applied.append(q.id)

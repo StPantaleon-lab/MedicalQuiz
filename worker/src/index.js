@@ -129,7 +129,8 @@ async function api(req, env, url) {
     return json({ overrides: results.map((r) => ({ ...r, data: JSON.parse(r.data) })) });
   }
   if (p === "/override" && M === "POST") {
-    const err = checkQuestion(body.data);
+    const ps = body.data?.parts; // 複数の問題への分割
+    const err = Array.isArray(ps) ? (ps.length < 2 || ps.length > 40 ? "分割は 2〜40 問にしてください" : ps.map((x, i) => { const e = checkQuestion(x); return e ? `${i + 1} 問目: ${e}` : ""; }).find(Boolean)) : checkQuestion(body.data);
     if (err) throw fail(400, err);
     await putOverride(env, body.qid, body.data, "manual", body.raw_hash, user);
     return json({ ok: true });
