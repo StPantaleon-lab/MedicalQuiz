@@ -151,9 +151,14 @@ body.sp-side .top { padding-right: 10px; }
 .sp-view:focus { outline: none; }
 .sp-view:focus-visible { box-shadow: inset 0 0 0 2px var(--accent, #4a7); }
 
-/* 狭い画面: スライドの操作バーを1行に詰める（その他は ⋯ に格納） */
-.sp-morebtn { display: none; }
-.sp-extra { display: contents; }
+/* スライド欄: 1段目＝資料・ページ・関連・表示の操作（アイコン）、2段目＝検索・代表・📌・選択肢 */
+.sp-bar .icon, .sp-row2 .icon { padding: 2px 7px; min-width: 1.9em; font-size: 15px; line-height: 1.3; }
+.sp-bar .icon.on { color: var(--accent, #4a7); }
+.sp-row2 { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 0 10px 6px; flex: none; }
+#slidepanel.side .sp-row2 { padding-left: 16px; }
+.sp-row2 .sp-sbar { display: inline-flex; padding: 0; }
+.sp-row2 .sp-sbar #sp-q { width: 12em; max-width: 40vw; }
+.sp-row2 .sp-opts { display: inline-flex; padding: 0; flex-wrap: nowrap; overflow: visible; }
 @media (max-width: 600px) {
   #slidepanel .sp-grip { height: 8px; }
   #slidepanel .sp-bar { flex-wrap: nowrap; gap: 4px; padding: 0 6px 4px; overflow-x: auto; scrollbar-width: none; font-size: 13px; }
@@ -166,10 +171,11 @@ body.sp-side .top { padding-right: 10px; }
   #slidepanel .sp-cands > .muted { display: none; }
   #slidepanel .sp-cands .chip { padding: 2px 7px; font-size: 12px; }
   #slidepanel .grow { display: none; }
-  #slidepanel .sp-morebtn { display: inline-block; padding: 2px 8px; }
-  #slidepanel .sp-extra { display: none; }
-  #slidepanel.more .sp-extra { display: flex; flex-wrap: wrap; gap: 4px; position: absolute; right: 6px; top: 40px; z-index: 2;
-    background: var(--card, #fff); border: 1px solid rgba(127,127,127,.35); border-radius: 8px; padding: 6px; box-shadow: 0 4px 14px rgba(0,0,0,.25); max-width: 70vw; }
+  #slidepanel .sp-row2 { flex-wrap: nowrap; gap: 4px; padding: 0 6px 4px; overflow-x: auto; scrollbar-width: none; font-size: 13px; }
+  #slidepanel .sp-row2::-webkit-scrollbar { display: none; }
+  #slidepanel .sp-row2 > * { flex: none; }
+  #slidepanel .sp-row2 .sp-sbar #sp-q { width: 9em; }
+  #slidepanel .sp-bar .icon, #slidepanel .sp-row2 .icon { padding: 1px 5px; font-size: 14px; }
   #slidepanel .sp-view { padding: 4px 4px 6px; }
 }
 details.qa.arch summary { opacity: .65; }
@@ -332,3 +338,11 @@ label.button { display: inline-flex; align-items: center; padding: 4px 10px; bor
 .mlt { display: flex; flex-direction: column; min-width: 0; }
 .mltt { font-weight: 600; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 #obcount { margin-left: 8px; color: #a06a00; }
+/* スライド欄 1段目は折り返さず、資料名の選択欄を縮めて収める */
+.sp-bar { flex-wrap: nowrap; }
+.sp-bar > * { flex: none; }
+.sp-bar select { flex: 0 1 auto; min-width: 64px; }
+.sp-bar .sp-cands { flex: 0 1 auto; min-width: 0; overflow: hidden; flex-wrap: nowrap; white-space: nowrap; }
+.sp-row2 .sp-sbar input#sp-q { flex: none; }
+.sp-row2 .sp-sbar input[type="checkbox"] { flex: none; width: auto; }
+.sp-row2 .sp-sbar label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }

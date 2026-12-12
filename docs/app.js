@@ -142,7 +142,7 @@ async function open(blob, key = S.key) {
 // ---------------------------------------------------------------- API
 // サーバーに書き込めない（D1・KV の上限、不調、オフライン）ときに、端末に保管してあとで送れる操作
 const QUEUE_OK = (m, p) => m !== "GET" && /^\/api\/(override|fname|optpin|slidepin|respin|qlink|resassign|watch|refetch|aicfg|qgen|memopost|qa|supplement)(\?|$)/.test(p)
-  && !(m === "POST" && /^\/api\/(memopost|qa|supplement)(\?|$)/.test(p)); // 新規作成（ID が要る）は別の仕組み
+  && !(m === "POST" && /^\/api\/memopost(\?|$)/.test(p)); // メモの新規作成は別の仕組み（memoSaveOrQueue）
 async function call(method, path, body, raw = false, opt = {}) {
   let r;
   try {
@@ -472,8 +472,9 @@ function openLinks(q, rerender) {
 }
 async function pullPins() { S.pins = {}; for (const x of (await call("GET", "/api/slidepins")).pins || []) S.pins[x.qid] = x; }
 async function pullOptPins() { S.optpins = {}; for (const x of (await call("GET", "/api/optpins")).pins || []) S.optpins[x.qid + "|" + x.opt] = x; }
-async function pullQa() { S.qa = (await call("GET", "/api/qa")).qa || []; }
-async function pullSups() { S.sups = (await call("GET", "/api/supplements")).supplements || []; }
+async function replayPath(path) { try { for (const x of await OB.all()) if (x.kind === "api" && x.path.split("?")[0] === path) replayApi(x); } catch {} }
+async function pullQa() { S.qa = (await call("GET", "/api/qa")).qa || []; await replayPath("/api/qa"); }
+async function pullSups() { S.sups = (await call("GET", "/api/supplements")).supplements || []; await replayPath("/api/supplement"); }
 const supsFor = (q) => S.sups.filter((s) => s.qid === q.id);
 
 // ---------------------------------------------------------------- selection
@@ -1245,7 +1246,14 @@ function openReport(q, rerender) {
     st.textContent = ai ? "AIが直しています…（10〜40秒）" : "送信中…";
     busy(true);
     try {
-      const r = await call("POST", "/api/report", { qid: q.id, subject: q.subject, raw_hash: q.rh, raw: q.raw, comment, question: q, ai, mode, target: $("#tg", d).value });
+      const body_ = { qid: q.id, subject: q.subject, raw_hash: q.rh, raw: q.raw, comment, question: q, ai, mode, target: $("#tg", d).value };
+      let r;
+      try { r = await call("POST", "/api/report", body_, false, { noQueue: true }); }
+      catch (e) { // 報告だけ（AI なし）なら、送れないときは端末に保管してあとで送る
+        if (ai || !canRetry(e)) throw e;
+        await queueApi("POST", "/api/report", body_, e.message); busy(false);
+        st.textContent = "サーバーに送れないため、報告をこの端末に保管しました。送れるようになったら自動で送ります。"; return;
+      }
       if (ai && r.fixed) {
         applyOverride({ qid: q.id, data: r.fixed, raw_hash: q.rh });
         toast(r.note ? "訂正しました：" + r.note : "直しました（全員に反映されます）"); d.close(); rerender(); return;
@@ -1407,7 +1415,7 @@ function mountChat(box, subject, q) {
     ans.pending = false; draw();
     if (ans.content && !ans.content.startsWith("（エラー")) { // 復習用の履歴に残す
       call("POST", "/api/qa", { subject, qid: q ? q.id : null, label: q ? q.label : "", unit: q ? q.unit : "", question: text, answer: ans.content })
-        .then((r) => S.qa.unshift({ id: r.id, subject, qid: q ? q.id : null, label: q ? q.label : "", unit: q ? q.unit : "", question: text, answer: ans.content, at: now(), mine: true, shared: true, archived: false }))
+        .then((r) => r.queued || S.qa.unshift({ id: r.id, subject, qid: q ? q.id : null, label: q ? q.label : "", unit: q ? q.unit : "", question: text, answer: ans.content, at: now(), mine: true, shared: true, archived: false }))
         .catch(() => {});
     }
     box.scrollIntoView({ block: "end" });
@@ -1416,8 +1424,8 @@ function mountChat(box, subject, q) {
     const m = hist[i]; if (m.saved) return;
     const question = hist[i - 1]?.content || "";
     try {
-      await call("POST", "/api/supplement", { subject, qid: q ? q.id : null, unit: q ? q.unit : "", title: question, body: m.content });
-      m.saved = true; await pullSups(); draw(); toast("補足に保存しました");
+      const r = await call("POST", "/api/supplement", { subject, qid: q ? q.id : null, unit: q ? q.unit : "", title: question, body: m.content });
+      m.saved = true; if (!r.queued) { await pullSups(); toast("補足に保存しました"); } draw();
     } catch (e) { toast("保存できません: " + e.message); }
   };
   draw();
@@ -1455,19 +1463,22 @@ function optLabel(q, o) { // ボタンに出す短い話題（全文は title �
 function drawOptBar() { // スライド欄の上段：代表の参考スライド＋選択肢ごとのボタン
   const bar = $("#sp-opts"); if (!bar) return;
   const q = SV.q || SV.optQ;
-  if (!q || !q.options?.length || isW(q)) { bar.hidden = true; return; }
+  const repBox = $("#sp-rep"); repBox.innerHTML = "";
+  if (!q) { bar.hidden = true; return; }
   const s = S.session, inSess = S.view === "quiz" && s?.qs?.[s.i]?.id === q.id, answered = inSess && s.answered;
   if (inSess && !answered) { bar.hidden = true; return; } // 回答前は出さない（答えのネタばれ防止）
   const rep = slideCands(q.subject, q)[0];
+  repBox.innerHTML = rep ? `<button class="chip small ${SV.fid === rep.fid && SV.page === rep.page ? "on" : ""}" data-osrep title="代表：この問題の代表の参考スライドを表示">代表</button>` : "";
+  repBox.querySelector("[data-osrep]")?.addEventListener("click", () => { SV.target = null; SV.g = "slides"; openSlides(q.subject, q, false, rep.fid, rep.page); });
+  if (!q.options?.length || isW(q)) { bar.hidden = true; return; }
   const opts = isOX(q) ? q.options.slice(0, 1) : q.options;
-  bar.hidden = !$("#sp-sbar").hidden;
-  bar.innerHTML = `${rep ? `<button class="chip small ${SV.fid === rep.fid && SV.page === rep.page ? "on" : ""}" data-osrep title="この問題の代表の参考スライド">代表</button>` : ""}
+  bar.hidden = false;
+  bar.innerHTML = `
     ${opts.map((o) => { const sl = optSlide(q, o.id), ok = answered && (q.answer || []).includes(o.id);
       const cur = sl && SV.fid === sl.fid && SV.page === sl.page;
       return `<button class="chip small osb ${cur ? "on" : ""} ${sl ? "" : "none"} ${SV.target?.opt === o.id ? "pick" : ""}" data-osb="${esc(o.id)}"
         title="${esc((isOX(q) ? q.stem : o.text).slice(0, 200))}${sl ? `\n→ ${esc(fileInfo(sl.fid)?.name || "")} p.${sl.page}${sl.manual ? "（手動）" : "（自動）"}` : "\n参考スライドなし（✎ で選べます）"}">${isOX(q) ? "" : `<b>${esc(o.id)}</b> `}${esc(optLabel(q, o))}${ok ? " ✓" : ""}</button>`; }).join("")}
-    ${S.online ? `<button class="ghost small" id="osedit" title="選択肢の参考スライドを手動で変更">${SV.optEdit ? "✎ 変更中（選択肢を押す）" : "✎"}</button>` : ""}`;
-  bar.querySelector("[data-osrep]")?.addEventListener("click", () => { SV.target = null; SV.g = "slides"; openSlides(q.subject, q, false, rep.fid, rep.page); });
+    ${S.online ? `<button class="ghost small" id="osedit" title="選択肢の参考スライドを変更：押してから選択肢を選び、参考にするページで 📌">${SV.optEdit ? "✎ 変更中（選択肢を押す）" : "✎"}</button>` : ""}`;
   bar.querySelectorAll("[data-osb]").forEach((b) => (b.onclick = () => {
     const oid = b.dataset.osb;
     if (SV.optEdit) { SV.optEdit = false; SV.target = { opt: oid, q }; syncTarget(); toast(`選択肢 ${oid} の参考にするページを表示して「📌」を押してください（他の科目・🔍全科目検索からも選べます）`); drawOptBar(); return; }
@@ -1590,9 +1601,11 @@ async function memoSaveOrQueue(op, payload, tempId) { // メモの保存。送�
   }
 }
 async function queueApi(method, path, body, reason) { // 同じ相手への操作は最後のものだけ残す
-  const who = body ? (body.qid || "") + "|" + (body.opt || body.g || "") + "|" + (body.fid || body.key || body.id || body.subject || "") : "";
-  await OB.put({ k: `api:${method} ${path}|${who}`, kind: "api", method, path, body, at: Date.now() });
-  replayApi({ method, path, body }); // 画面にはすぐ反映
+  let who = body ? (body.qid || "") + "|" + (body.opt || body.g || "") + "|" + (body.fid || body.key || body.id || body.subject || "") : "";
+  if (method === "POST" && /^\/api\/(qa|supplement)/.test(path)) who += "|" + Date.now() + Math.random(); // 新規作成は1件ずつ別に
+  const at = Date.now();
+  await OB.put({ k: `api:${method} ${path}|${who}`, kind: "api", method, path, body, at });
+  replayApi({ method, path, body, at }); // 画面にはすぐ反映
   obUpdate(); obNote(reason);
   return { ok: true, queued: true };
 }
@@ -1611,12 +1624,14 @@ function replayApi(x) { // 保管中の操作を、サーバーから読み直�
       if (x.method === "DELETE") S.mposts = (S.mposts || []).filter((y) => y.id !== id);
       else if (m) { for (const k of ["title", "body", "refs", "shared", "archived"]) if (b[k] !== undefined) m[k] = b[k]; m._pending = true; }
     }
+    else if (path === "/api/qa" && x.method === "POST") { const id = -(x.at || Date.now()); if (!(S.qa || []).some((y) => y.id === id)) (S.qa ||= []).unshift({ ...b, id, at: x.at || Date.now(), mine: true, shared: true, archived: false, _pending: true }); }
     else if (path === "/api/qa") {
       const id = Number(b.id || qs.get("id"));
       if (x.method === "DELETE") S.qa = (S.qa || []).filter((y) => y.id !== id);
       else { const a = (S.qa || []).find((y) => y.id === id); if (a) for (const k of ["title", "shared", "archived"]) if (b[k] !== undefined) a[k] = b[k]; }
     }
     else if (path === "/api/supplement" && x.method === "DELETE") S.sups = (S.sups || []).filter((y) => String(y.id) !== qs.get("id"));
+    else if (path === "/api/supplement" && x.method === "POST") { const id = -(x.at || Date.now()); if (!(S.sups || []).some((y) => y.id === id)) (S.sups ||= []).unshift({ ...b, id, user: S.user, at: x.at || Date.now(), _pending: true }); }
   } catch (e) { console.warn("replay", e); }
 }
 async function replayQueued() { try { for (const x of await OB.all()) if (x.kind === "api") replayApi(x); } catch {} obUpdate(); }
@@ -2231,34 +2246,33 @@ function panel() {
   el.id = "slidepanel"; el.hidden = true;
   el.innerHTML = `<div class="sp-grip" title="ドラッグで大きさを変更"></div>
     <div class="sp-bar">
-      <select id="sp-grp" hidden title="資料群"></select><select id="sp-subj" hidden title="科目"></select><select id="sp-file"></select>
+      <button class="ghost icon" id="sp-qs" title="このページの問題：このページ（またはこの資料）に関連付けられた問題を一覧で表示">📋</button>
+      <select id="sp-grp" hidden title="資料群"></select><select id="sp-subj" hidden title="科目"></select><select id="sp-file" title="資料"></select>
+      <button class="ghost icon" id="sp-ren" title="表示名を変更：この資料のサイトでの表示名を変える（ファイル ID で区別するので取り違えません）">✏</button>
       <span class="sp-nav"><button class="ghost" id="sp-prev" title="前のページ（←）">‹</button>
-      <input id="sp-page" inputmode="numeric"><span class="muted" id="sp-total"></span>
+      <input id="sp-page" inputmode="numeric" title="ページ番号（入力して移動）"><span class="muted" id="sp-total"></span>
       <button class="ghost" id="sp-next" title="次のページ（→）">›</button></span>
-      <span id="sp-cands" class="sp-cands"></span><span class="grow"></span>
-      <button class="ghost small sp-morebtn" id="sp-more" title="その他の操作">⋯</button>
-      <span class="sp-extra">
-      <button class="ghost small" id="sp-find" title="このスライド内を文字検索">🔍 検索</button>
-      <button class="ghost small" id="sp-hid" title="背景と同じ色で見えない文字を灰色で表示"></button>
-      <button class="ghost small" id="sp-pin" title="いま表示しているページを、この問題の関連ページとして登録（全員に反映）">📌 このページを関連付け</button>
-      <button class="ghost small" id="sp-ren" title="この資料のサイトでの表示名を変える（ファイル ID で区別するので取り違えません）">✏ 表示名を変更</button>
-      <button class="ghost small" id="sp-qs" title="このページ（またはこの資料）に関連付けられた問題を一覧で表示">📋 このページの問題</button>
-      <button class="ghost small" id="sp-memo" title="このページへの参照つきのメモを、この問題に投稿（タイトルはページの文字から。あとで編集できます）">📝 このページをメモに追加</button>
-      <button class="ghost small" id="sp-layout" title="スライドの表示位置を切り替え"></button>
-      <button class="ghost small" id="sp-fit" title="ページ全体／幅に合わせる"></button>
-      <button class="ghost small" id="sp-tab" title="別タブで開く">別タブ ↗</button>
-      </span>
-      <button class="ghost" id="sp-close" title="閉じる">×</button>
+      <span id="sp-cands" class="sp-cands"></span>
+      <button class="ghost icon" id="sp-memo" title="このページをメモに追加：このページへの参照つきのメモを、この問題に投稿（タイトルはページの文字から。あとで編集できます）">📝</button>
+      <span class="grow"></span>
+      <button class="ghost icon" id="sp-hid" title="見えない文字：背景と同じ色で隠れている文字を灰色で表示する／しない"></button>
+      <button class="ghost icon" id="sp-layout" title="表示位置の切り替え"></button>
+      <button class="ghost icon" id="sp-fit" title="ページ全体／幅に合わせる"></button>
+      <button class="ghost icon" id="sp-tab" title="別タブで開く">↗</button>
+      <button class="ghost icon" id="sp-close" title="閉じる">✕</button>
     </div>
-    <div class="sp-opts" id="sp-opts" hidden></div>
-    <div class="sp-sbar" id="sp-sbar" hidden><input id="sp-q" placeholder="検索（Enterで次へ）"><button class="ghost" id="sp-qp" title="前へ">↑</button><button class="ghost" id="sp-qn" title="次へ">↓</button>
-      <label class="small muted"><input type="checkbox" id="sp-qall"> 全科目</label><span class="small muted" id="sp-qc"></span><button class="ghost" id="sp-qx" title="検索を閉じる">×</button></div>
+    <div class="sp-row2">
+      <button class="ghost small" id="sp-find" title="検索：このスライド内（☑全科目 で全科目）を文字で検索">🔍 検索</button>
+      <span class="sp-sbar" id="sp-sbar" hidden><input id="sp-q" placeholder="検索（Enterで次へ）" title="検索語（スペースで区切ると全部を含むページ）"><button class="ghost" id="sp-qp" title="前の一致へ">↑</button><button class="ghost" id="sp-qn" title="次の一致へ">↓</button>
+        <label class="small muted" title="全科目の資料から探す"><input type="checkbox" id="sp-qall"> 全科目</label><span class="small muted" id="sp-qc"></span><button class="ghost" id="sp-qx" title="検索を閉じる">✕</button></span>
+      <span id="sp-rep"></span>
+      <button class="ghost icon" id="sp-pin" title="このページを関連付け：いま表示しているページを、この問題の代表の参考ページとして登録（全員に反映）">📌</button>
+      <span class="sp-opts" id="sp-opts" hidden></span>
+    </div>
     <div class="sp-qhits" id="sp-qhits" hidden></div>
     <div class="sp-view" id="sp-view" tabindex="0"><div id="sp-pages"></div><p class="muted center" id="sp-msg"></p></div>`;
   document.body.appendChild(el);
   $("#sp-close").onclick = closeSlides;
-  $("#sp-more").onclick = () => el.classList.toggle("more");
-  $(".sp-extra", el).addEventListener("click", () => el.classList.remove("more"));
   $("#sp-layout").onclick = () => { SV.layout = SV.layout === "side" ? "bottom" : "side"; lsx.setItem("mq.sp.layout", SV.layout); applyLayout(); drawPage(); };
   $("#sp-prev").onclick = () => goPage(SV.page - 1);
   $("#sp-next").onclick = () => goPage(SV.page + 1);
@@ -2276,12 +2290,14 @@ function panel() {
     const sj = slideFiles(SV.subject, SV.g).length ? SV.subject : Object.keys(S.resBy?.[SV.g] || {})[0];
     if (sj) openSlides(sj, q && q.subject === sj ? q : null);
   };
-  const findToggle = (on) => { const b = $("#sp-sbar"); b.hidden = !on; $("#sp-qhits").hidden = true; drawOptBar(); if (on) $("#sp-q").focus(); else { SV.query = ""; markHits(); } };
+  const findToggle = (on) => { const b = $("#sp-sbar"); b.hidden = !on; $("#sp-find").hidden = on; $("#sp-qhits").hidden = true; drawOptBar(); if (on) $("#sp-q").focus(); else { SV.query = ""; markHits(); } };
   $("#sp-find").onclick = () => findToggle($("#sp-sbar").hidden);
   $("#sp-qx").onclick = () => findToggle(false);
   $("#sp-q").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); $("#sp-qall").checked ? searchAllUi() : searchSlides(e.shiftKey ? -1 : 1, true); } };
   $("#sp-qn").onclick = () => searchSlides(1, false); $("#sp-qp").onclick = () => searchSlides(-1, false);
-  $("#sp-hid").onclick = () => { SV.hidden = !SV.hidden; lsx.setItem("mq.sp.hid", SV.hidden ? "1" : "0"); drawPage(); };
+  const hidUi = () => { const b = $("#sp-hid"); b.textContent = SV.hidden ? "◐" : "○"; b.classList.toggle("on", SV.hidden); b.title = `見えない文字：背景と同じ色で隠れている文字を灰色で表示${SV.hidden ? "中（押すと表示しない）" : "しない（押すと表示）"}`; };
+  hidUi();
+  $("#sp-hid").onclick = () => { SV.hidden = !SV.hidden; lsx.setItem("mq.sp.hid", SV.hidden ? "1" : "0"); hidUi(); drawPage(); };
   // 大きさの変更（ドラッグ）: 下表示なら高さ、右表示なら幅
   const grip = $(".sp-grip", el);
   grip.onpointerdown = (e) => {
@@ -2320,7 +2336,7 @@ function applyLayout() {
   document.body.classList.toggle("sp-side", SV.open && side);
   if (side) { el.style.height = ""; el.style.setProperty("--spw", (Math.min(Number(lsx.getItem("mq.sp.w")) || Math.round(window.innerWidth * 0.46), window.innerWidth - 260)) + "px"); }
   else { el.style.removeProperty("--spw"); el.style.height = (Number(lsx.getItem("mq.sp.h")) || Math.round(window.innerHeight * (window.innerWidth <= 600 ? 0.5 : 0.45))) + "px"; }
-  $("#sp-layout").textContent = side ? "▭ 下に表示" : "◫ 右に並べる";
+  const lb = $("#sp-layout"); lb.textContent = side ? "▭" : "◫"; lb.title = side ? "下に表示：スライドを画面の下側に移す" : "右に並べる：スライドを画面の右側に移す";
   padBody();
 }
 function padBody() {
@@ -2375,8 +2391,8 @@ function goSlide(fid, page) { // 表示中の科目になければ、そのフ�
 function syncTarget() { // 選択肢ごとの参考スライドを選んでいる間の表示
   const t = SV.target, pin = $("#sp-pin"); if (!pin) return;
   $("#sp-cands").querySelectorAll(".tag.warn").forEach((x) => x.remove());
-  if (t) { pin.hidden = false; pin.textContent = `📌 選択肢 ${t.opt} の参考にする`; $("#sp-cands").insertAdjacentHTML("afterbegin", `<span class="tag warn">選択肢 ${esc(t.opt)} の参考ページを選択中</span>`); }
-  else pin.textContent = "📌 このページを関連付け";
+  if (t) { pin.hidden = false; pin.textContent = `📌 選択肢 ${t.opt} の参考にする`; pin.title = `このページを、選択肢 ${t.opt} の参考ページとして登録（全員に反映）`; $("#sp-cands").insertAdjacentHTML("afterbegin", `<span class="tag warn">選択肢 ${esc(t.opt)} の参考ページを選択中</span>`); }
+  else { pin.textContent = "📌"; pin.title = "このページを関連付け：いま表示しているページを、この問題の代表の参考ページとして登録（全員に反映）"; }
 }
 function slidesNeutral(subject) { // 未回答の問題に移ったとき：前の問題の候補を消す（答えのネタばれ防止）
   if (!SV.open) return;
@@ -2389,7 +2405,7 @@ function closeSlides() { SV.open = false; SV.target = null; SV.optEdit = false; 
 async function showSlide(fid, page) {
   const same = SV.fid === fid && SV.els?.length && SV.els[0].isConnected;
   SV.fid = fid; SV.page = page; $("#sp-file").value = fid;
-  if (same) { $("#sp-fit").textContent = SV.fit === "page" ? "幅に合わせる" : "全体を表示"; goPage(page); } else await drawPage();
+  if (same) { { const fb = $("#sp-fit"); fb.textContent = SV.fit === "page" ? "↔" : "⤢"; fb.title = SV.fit === "page" ? "幅に合わせる：ページの横幅いっぱいに表示" : "全体を表示：ページ全体が見えるように表示"; } goPage(page); } else await drawPage();
 }
 function goPage(n) {
   const f = SV.files.find((x) => x.id === SV.fid); if (!f) return;
@@ -2422,7 +2438,7 @@ async function drawPage() { // ファイル切替・サイズ変更・表示方�
   const f = SV.files.find((x) => x.id === SV.fid); if (!f) return;
   const ticket = ++SV.busy;
   if (SV.io) { SV.io.disconnect(); SV.io = null; }
-  $("#sp-fit").textContent = SV.fit === "page" ? "幅に合わせる" : "全体を表示";
+  { const fb = $("#sp-fit"); fb.textContent = SV.fit === "page" ? "↔" : "⤢"; fb.title = SV.fit === "page" ? "幅に合わせる：ページの横幅いっぱいに表示" : "全体を表示：ページ全体が見えるように表示"; }
   syncPageUi();
   const msg = $("#sp-msg"), box = $("#sp-pages"), view = $("#sp-view");
   if (f.st === "link" || f.st === "wait") { box.replaceChildren(); SV.els = []; msg.innerHTML = missHtml(f, SV.page); return; }
@@ -2606,10 +2622,11 @@ async function memoFromPage() {
   try {
     const title = (await pageTitle(fid, page)) || fileTitle(f, page);
     const ref = { t: "slide", id: fid, file: fid, page, subject: f.subject, title: fileTitle(f, page) };
-    const r = await call("POST", "/api/memopost", { qid: q.id, subject: q.subject, title, body: "", refs: [ref], shared: true });
-    S.mposts.unshift({ id: r.id, qid: q.id, subject: q.subject, title, body: "", refs: [ref], shared: true, mine: true, at: now(), updated: now(), _open: false });
+    // サーバーが受け付けないときは、端末に保管して表示し、あとで送る
+    const tempId = -Date.now(), res = await memoSaveOrQueue("POST", { qid: q.id, subject: q.subject, title, body: "", refs: [ref], shared: true }, tempId);
+    (S.mposts ||= []).unshift({ id: res.queued ? tempId : res.r.id, qid: q.id, subject: q.subject, title, body: "", refs: [ref], shared: true, mine: true, at: now(), updated: now(), _open: false, _pending: !!res.queued });
     const box = $("#memobox"); if (box && box.innerHTML && S.session?.qs?.[S.session.i]?.id === q.id) mountMemo(box, q);
-    toast(`メモに追加しました（みんなに共有）：「${title}」。問題の画面のメモ欄で編集できます`);
+    if (!res.queued) toast(`メモに追加しました（みんなに共有）：「${title}」。問題の画面のメモ欄で編集できます`);
   } catch (e) { toast("追加できません: " + e.message); }
   finally { btn.disabled = false; }
 }
