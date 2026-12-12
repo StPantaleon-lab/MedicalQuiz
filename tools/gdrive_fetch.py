@@ -168,6 +168,7 @@ def main() -> int:
 
     # 手元にあるファイルは Drive に問い合わせない
     real_download = gf.download
+    new_fail: set = set()
     stat = {"skip": 0, "get": 0}
 
     def fast_download(*a, **kw):
@@ -194,6 +195,7 @@ def main() -> int:
         try:
             got = real_download(*a, **kw)
         except Exception as e:  # noqa: BLE001
+            new_fail.add(rel or str(o))
             failed[rel or str(o)] = {"url": kw.get("url", ""), "err": str(e)[:300], "at": int(time.time()),
                                      "n": (failed.get(rel) or {}).get("n", 0) + 1}
             raise
@@ -226,11 +228,20 @@ def main() -> int:
         except OSError:
             pass
     if failed:
-        print(f"  ✗ 取得できなかったファイル {len(failed)} 件（サイトの設定画面で「取り直す」を指定するまで、次からは取りにいきません）:", file=sys.stderr)
-        for k, v in list(failed.items())[:30]:
-            print(f"     - {k}: {v.get('err', '')[:120]}", file=sys.stderr)
-        print("  ※ ファイルが「リンクを知っている全員」に共有されていないか、閲覧者のダウンロードが禁止されていると取得できません。"
-              "元ファイルの共有設定を確認してください", file=sys.stderr)
+        # 今回新しく失敗したものだけ並べる（前回までの分は取りに行っていないので、件数だけ）
+        old_n = len([k for k in failed if k not in new_fail])
+        nodl = [k for k in new_fail if "Only the owner and editors" in failed.get(k, {}).get("err", "")]
+        if new_fail:
+            print(f"  ✗ 今回取得できなかったファイル {len(new_fail)} 件:", file=sys.stderr)
+            for k in list(new_fail)[:30]:
+                e_ = failed.get(k, {}).get("err", "")
+                why = "ダウンロードできない（ショートカット、または閲覧者のダウンロード禁止）" if "Only the owner and editors" in e_ else e_[:120]
+                print(f"     - {k}: {why}", file=sys.stderr)
+        if old_n:
+            print(f"  （前回までに取得できなかった {old_n} 件は取りに行っていません。サイトの設定画面の「取り直す」で再挑戦できます）", file=sys.stderr)
+        if nodl:
+            print("  ※「ダウンロードできない」は、Drive のショートカットか、元ファイルで閲覧者のダウンロードが禁止されているものです。"
+                  "ショートカットなら元のファイルは元の場所から取れているので、そのままで構いません", file=sys.stderr)
     if err is not None and not failed:
         print(f"取得に失敗しました: {err}", file=sys.stderr)
         return 1

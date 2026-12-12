@@ -475,13 +475,24 @@ class GlobalIndex:
             for g, w in self.tf.vec(_grams(d[3])).items():
                 self.post.setdefault(g, []).append((di, w))
 
-    def search(self, text: str, subject: str = "", k: int = 1, need: float = 0.12):
+    def doc_keys(self) -> list:
+        """各ページの識別（科目:ファイル:ページ:本文のハッシュ）。前回からの増減を調べる用"""
+        import hashlib
+        return [f"{d[0]}:{d[1]}:{d[2]}:{hashlib.md5(d[3].encode()).hexdigest()[:6]}" for d in self.docs]
+
+    def sub_post(self, dis) -> dict:
+        """一部のページだけの転置索引（増えたページだけを調べる用）"""
+        dis = set(dis)
+        return {g: [x for x in lst if x[0] in dis] for g, lst in self.post.items() if any(x[0] in dis for x in lst)}
+
+    def search(self, text: str, subject: str = "", k: int = 1, need: float = 0.12, post: dict = None):
         qv = self.tf.vec(_grams(text))
         if not qv:
             return []
         acc: dict = {}
+        post = self.post if post is None else post
         for g, w in qv.items():
-            for di, dw in self.post.get(g, ()):
+            for di, dw in post.get(g, ()):
                 acc[di] = acc.get(di, 0.0) + w * dw
         out = []
         for di, sc in sorted(acc.items(), key=lambda x: -x[1] * (1.2 if self.docs[x[0]][0] == subject else 1)):

@@ -414,6 +414,41 @@ def main():
     qg = QG.QGen(ai, extra_dir / "generated", qcfg)
     materials_all = []
     gidx = SL.GlobalIndex({s: [f for f in v[1] if f.size <= SL.KV_MAX] for s, v in slide_pre.items()})
+    # 選択肢ごとの参考スライドは、資料が少し増えただけで全部を調べ直さない:
+    # 前回の結果を使い、増えたページだけを調べて、より近いページがあれば差し替える
+    _keys = gidx.doc_keys()
+    _prev_keys = set(memo_old.get(("gidx_keys",), ()))
+    memo_new[("gidx_keys",)] = _keys
+    _new_dis = [i for i, k_ in enumerate(_keys) if k_ not in _prev_keys]
+    _here = {(d[1], d[2]) for d in gidx.docs}
+    _full = not _prev_keys or len(_new_dis) > 0.3 * max(1, len(_keys))   # 大きく変わったときは全部やり直す
+    _new_post = gidx.sub_post(_new_dis) if (_new_dis and not _full) else {}
+    if _prev_keys and not _full and _new_dis:
+        print(f"  スライド索引: 前回から増えた・変わったページ {len(_new_dis)}（全 {len(_keys)}）→ 選択肢の参考スライドはその分だけ調べ直し")
+
+    def _wscore(h, subject):
+        return h[2] * (1.2 if h[0] in _subj_files.get(subject, ()) else 1) if h else 0
+
+    _subj_files = {}
+    for _d in gidx.docs:
+        _subj_files.setdefault(_d[0], set()).add(_d[1])
+
+    def opt_hit(subject, txt):
+        key = ("o2", subject, sha(txt, n=20))
+        if key in memo_new:
+            return memo_new[key]
+        if key in memo_old and not _full:
+            h = memo_old[key]
+            if h is None or (h[0], h[1]) in _here:      # 前回のページがまだある
+                if _new_post:
+                    n_ = (gidx.search(txt, subject, post=_new_post) or [None])[0]
+                    if n_ and _wscore(n_, subject) > _wscore(h, subject):
+                        h = n_
+                memo_new[key] = h
+                return h
+        h = (gidx.search(txt, subject) or [None])[0]
+        memo_new[key] = h
+        return h
     lap("全科目のスライド索引")
     if live:
         print(f"サイトから追加されたデータ {len(live)} 件（取り除き済み {sum(1 for b in batches if b.status == 'removed')} 件）")
@@ -1110,7 +1145,7 @@ def main():
                 # 選択肢ごとの参考スライド（全科目から一番近いページ。サイトで変更可）
                 os_ = {}
                 for oid, txt in SL.option_texts(d).items():
-                    hit = memo(("o", gidx.sig, subject, sha(txt, n=20)), lambda txt=txt: (gidx.search(txt, subject) or [None])[0])
+                    hit = opt_hit(subject, txt)
                     if hit:
                         os_[oid] = hit[:2]
                 if os_:
