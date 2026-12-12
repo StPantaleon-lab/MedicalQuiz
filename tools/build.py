@@ -1281,7 +1281,7 @@ def main():
             for k, v in extra_rows.items():
                 rows_by.setdefault(k, []).extend(v)
             for subj, rows in rows_by.items():
-                send_once(f"stext/{subj}", rows, lambda subj=subj, rows=rows: remote.put_cfg_json(f"stext/{subj}", rows))
+                send_once(f"stext2/{subj}", rows, lambda subj=subj, rows=rows: remote.put_stext(subj, rows))
             probs = [{"subject": s, "file": f, "why": why} for s, (fo, _) in slide_pre.items() for f, why in SL.PROBLEMS_BY.get(str(fo), [])]
             try:   # Worker に置けなかった資料も「取り直す」で指定できるように
                 for v_ in json.loads((cache_dir / "upload_failed.json").read_text("utf-8")).values():

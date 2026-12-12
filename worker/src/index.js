@@ -333,6 +333,14 @@ async function api(req, env, url) {
     const q = (url.searchParams.get("q") || "").trim().toLowerCase();
     if (q.length < 2) return json({ hits: [] });
     const words = q.split(/\s+/).filter(Boolean).slice(0, 5), hits = [];
+    // D1 に置いた文字から探す（大きな資料でも Worker の CPU・メモリの上限に当たらない）
+    try {
+      const esc_ = (w) => "%" + w.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
+      const { results } = await env.DB.prepare(`SELECT subject, f, p, substr(t, max(1, instr(lower(t), ?1) - 30), 90) AS s FROM stext_rows WHERE ${words.map((_, i) => `lower(t) LIKE ?${i + 2} ESCAPE '\\'`).join(" AND ")} LIMIT 200`)
+        .bind(words[0], ...words.map(esc_)).all();
+      const n = await env.DB.prepare("SELECT 1 FROM stext_rows LIMIT 1").first();
+      if (n) return json({ hits: results });
+    } catch (e) { /* まだ D1 に移していない（古い publish）→ 従来の方法 */ }
     for (const subj of JSON.parse((await kget(env, "cfg:stext_list")) || "[]")) {
       const rows = JSON.parse((await kget(env, "stext:" + subj)) || "[]");
       for (const r of rows) {
@@ -1012,6 +1020,16 @@ async function admin(req, env, url) {
       return json({ ok: true });
     }
     if (M === "POST" && q.get("abort")) { await env.R2.resumeMultipartUpload(key, q.get("abort")).abort().catch(() => {}); return json({ ok: true }); }
+  }
+  if (p.startsWith("/stext/") && M === "PUT") { // 全科目検索用の文字（科目ごとに入れ替え）
+    const subj = decodeURIComponent(p.slice(7));
+    const rows = await req.json();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS stext_rows (subject TEXT NOT NULL, f TEXT, p INTEGER, t TEXT)").run();
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS stext_rows_subj ON stext_rows (subject)").run();
+    const st = [env.DB.prepare("DELETE FROM stext_rows WHERE subject = ?").bind(subj)];
+    for (const r of rows) st.push(env.DB.prepare("INSERT INTO stext_rows (subject, f, p, t) VALUES (?,?,?,?)").bind(subj, String(r.f), Number(r.p) || 0, String(r.t || "").slice(0, 4000)));
+    for (let i = 0; i < st.length; i += 200) await env.DB.batch(st.slice(i, i + 200));
+    return json({ ok: true, n: rows.length });
   }
   if (p === "/site" && M === "GET") { // R2 に置いた科目データの一覧
     if (!env.R2) return json({ enabled: false, items: [] });

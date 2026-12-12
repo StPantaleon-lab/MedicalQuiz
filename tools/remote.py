@@ -94,6 +94,14 @@ class Remote:
             import urllib.parse
             self._req("PUT", "/admin/cfg/" + urllib.parse.quote(name, safe="/"), data, timeout=180)
 
+    def put_stext(self, subject: str, rows):
+        """全科目検索用の文字を D1 に置く。古い Worker なら従来の KV へ"""
+        import urllib.parse
+        try:
+            self._req("PUT", "/admin/stext/" + urllib.parse.quote(subject, safe=""), rows, timeout=600)
+        except Exception:  # noqa: BLE001
+            self.put_cfg_json(f"stext/{subject}", rows)
+
     def get_cfg_json(self, name: str, default=None):
         if not self.enabled:
             return default

@@ -1564,7 +1564,9 @@ function addRef(q, add, selfId) {
 }
 async function searchAllSlides(text) { // 全科目のスライド・資料の文字から探す（Worker 側で検索）
   const q = String(text || "").trim(); if (q.length < 2) return [];
-  try { return ((await call("GET", "/api/slidesearch?q=" + encodeURIComponent(q))).hits || []).filter((h) => fileInfo(h.f)); } catch { return []; }
+  // 失敗を「見つかりません」と区別する（エラーは画面に出す）
+  try { return ((await call("GET", "/api/slidesearch?q=" + encodeURIComponent(q))).hits || []).filter((h) => fileInfo(h.f)); }
+  catch (e) { toast("全科目検索に失敗しました: " + e.message); return []; }
 }
 
 // ---------------------------------------------------------------- AIの回答（保存済み）カード：科目ページの一覧と、回答後の問題ページで共通
