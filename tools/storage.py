@@ -9,7 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 from remote import Remote  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("SITE_ROOT") or Path(__file__).resolve().parent.parent)
 NAMES = {"kv": "Worker（KV）", "r2": "R2", "pages": "抜粋（必要なページだけ・KV）", "link": "リンクのみ（置かない）",
          "wait": "科目未定で置いていない", "failed": "置けなかった（取り直す待ち）"}
 

@@ -24,8 +24,11 @@
 #   --storage       資料をどこに置いたか（Worker・R2・抜粋）を表示する
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # sites/〔名前〕/publish.sh（リンク）から呼ばれたときは、そのサイトのフォルダ
 cd "$ROOT"
+export SITE_ROOT="$ROOT"       # Python 側も、このフォルダの notes/・slides/・.cache/ を使う
+MAIN="$ROOT"; [[ -f .site_parent ]] && MAIN="$(cat .site_parent)"   # 本体（コードの置き場所）
+export SITE_NAME="main"; [[ "$MAIN" != "$ROOT" ]] && SITE_NAME="$(basename "$ROOT")"
 
 c_ok() { printf '\033[32m%s\033[0m\n' "$*"; }
 c_warn() { printf '\033[33m%s\033[0m\n' "$*"; }
@@ -42,11 +45,16 @@ load_env() {
 
 # ---------------------------------------------------------------- 引数
 INIT=0 INITW=0 NOAI=0 NOPUSH=0 PREVIEW=0 NOWAIT=0 AUTO="" AUTOMIN=30 STORAGE=0
-REMOVE=() ARGS=() RESETPIN="" MEMOS=0 REFRESH_SLIDES="" IFPENDING=0 REFETCH=""
+REMOVE=() ARGS=() RESETPIN="" MEMOS=0 REFRESH_SLIDES="" IFPENDING=0 REFETCH="" NEWSITE="" NEWTITLE="" SITES=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --init) INIT=1 ;;
     --init-worker) INITW=1 ;;
+    --new-site) shift; NEWSITE="${1:?--new-site にはサイトの名前（英数字）が必要です}"; if [[ -n "${2:-}" && "${2:0:2}" != "--" ]]; then NEWTITLE="$2"; shift; fi ;;
+    --site) shift; s_="${1:?--site にはサイトの名前が必要です}"; shift
+            [[ -x "$MAIN/sites/$s_/publish.sh" ]] || die "サイト「$s_」がありません（./publish.sh --new-site $s_ で作れます）"
+            exec "$MAIN/sites/$s_/publish.sh" "$@" ;;
+    --sites) SITES=1 ;;
     --no-ai) NOAI=1 ;;
     -n|--no-push) NOPUSH=1 ;;
     --preview) PREVIEW=1; NOPUSH=1 ;;
@@ -335,8 +343,70 @@ resolve_file() {
     | sort -nr | head -n1 | cut -f2-
 }
 
+# ---------------------------------------------------------------- 複数のサイト（同じ仕組み・別の中身）
+# 本体のフォルダの sites/〔名前〕/ に、コードは本体へのリンク、中身（ノート・資料・.env・.cache）と公開用の docs/ は別に持つ。
+# GitHub リポジトリ・Worker・パスワードもサイトごとに別。各サイトの docs/sites.json に一覧を書き、サイト間を行き来できる
+new_site() {
+  local name="$1" title="${2:-$1}" d="$MAIN/sites/$1"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]{1,30}$ ]] || die "サイトの名前は英小文字・数字・ハイフン（2〜31文字）にしてください（例: pharm, kokushi-review）"
+  [[ -e "$d" ]] && die "sites/$name はもうあります"
+  mkdir -p "$d/docs/data" "$d/worker" "$d/notes" "$d/slides" "$d/resources"
+  ln -s "$MAIN/tools" "$d/tools"; ln -s "$MAIN/publish.sh" "$d/publish.sh"
+  for f in src schema.sql wrangler.toml.tmpl; do ln -s "$MAIN/worker/$f" "$d/worker/$f"; done
+  [[ -d "$MAIN/.venv" ]] && ln -s "$MAIN/.venv" "$d/.venv"
+  cp "$MAIN/docs/index.html" "$MAIN/docs/app.js" "$MAIN/docs/style.css" "$d/docs/"; touch "$d/docs/.nojekyll"
+  echo "$MAIN" > "$d/.site_parent"
+  cp "$MAIN/.gitignore" "$d/.gitignore"; printf 'tools\n.site_parent\n' >> "$d/.gitignore"
+  { cat "$MAIN/.env.example"; printf "\n# ---- このサイト（%s）\nSITE_TITLE='%s'\nWORKER_NAME=%s\n" "$name" "${title//\'/}" "${name}-quiz-api"; } > "$d/.env"
+  chmod 600 "$d/.env"
+  grep -qxF "sites/" "$MAIN/.gitignore" 2>/dev/null || echo "sites/" >> "$MAIN/.gitignore"
+  site_register "$name" "$title" ""
+  c_ok "サイト「$title」の箱を作りました: sites/$name/"
+  echo "次の手順:
+  1) sites/$name/.env の GITHUB_REPO（新しいリポジトリ名）と QUIZ_PASSWORD を書く
+  2) ./publish.sh --site $name --init          （リポジトリと GitHub Pages）
+  3) ./publish.sh --site $name --init-worker   （このサイト専用の Worker・D1・KV。名前は ${name}-quiz-api）
+  4) sites/$name/notes/ にノート（〔科目〕_学習ノート.xlsx）を置いて ./publish.sh --site $name"
+}
+site_register() {  # sites/sites.json（本体のフォルダ）に、名前・タイトル・URL を書く
+  python3 - "$MAIN/sites/sites.json" "$1" "$2" "$3" <<'PY'
+import json, sys, pathlib
+p = pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True)
+try: d = json.loads(p.read_text("utf-8"))
+except Exception: d = []
+name, title, url = sys.argv[2:5]
+e = next((x for x in d if x["name"] == name), None)
+if e is None: e = {"name": name}; d.append(e)
+if title: e["title"] = title
+if url: e["url"] = url
+d.sort(key=lambda x: (x["name"] != "main", x["name"]))
+p.write_text(json.dumps(d, ensure_ascii=False, indent=1), "utf-8")
+PY
+}
+site_sync() {  # 公開前: 本体と同じ画面のプログラムを使い、サイト一覧を docs/sites.json に書く
+  if [[ "$MAIN" != "$ROOT" ]]; then
+    cp "$MAIN/docs/index.html" "$MAIN/docs/app.js" "$MAIN/docs/style.css" docs/
+  fi
+  local me="$SITE_NAME"
+  site_register "$me" "${SITE_TITLE:-医学クイズ}" "${SITE_URL:-}"
+  [[ -f "$MAIN/sites/sites.json" ]] || return 0
+  python3 - "$MAIN/sites/sites.json" docs/sites.json "$me" <<'PY'
+import json, sys, pathlib
+d = json.loads(pathlib.Path(sys.argv[1]).read_text("utf-8"))
+out = [{"name": x["name"], "title": x.get("title") or x["name"], "url": x.get("url", ""), "me": x["name"] == sys.argv[3]} for x in d]
+p = pathlib.Path(sys.argv[2])
+if len(out) > 1: p.write_text(json.dumps(out, ensure_ascii=False, indent=1), "utf-8")
+elif p.exists(): p.unlink()
+PY
+}
+
 # ================================================================= 本体
 load_env
+if [[ -n "$NEWSITE" ]]; then new_site "$NEWSITE" "$NEWTITLE"; exit 0; fi
+if [[ $SITES -eq 1 ]]; then
+  [[ -f "$MAIN/sites/sites.json" ]] && python3 -c "import json,sys;[print(f\"{x['name']:16} {x.get('title','')}  {x.get('url','')}\") for x in json.load(open(sys.argv[1]))]" "$MAIN/sites/sites.json" || echo "（まだほかのサイトはありません。./publish.sh --new-site 名前 \"タイトル\" で作れます）"
+  exit 0
+fi
 [[ $INIT -eq 1 ]] && do_init
 if [[ $MEMOS -eq 1 ]]; then
   [[ -d ai_memos ]] || die "ai_memos/ がまだありません（AI が補修したときに作られます）"
@@ -438,6 +508,7 @@ echo "⏱ 講義資料の同期 $((SECONDS-T0)) 秒"
 BUILD_ARGS=()
 [[ $NOAI -eq 1 ]] && BUILD_ARGS+=(--no-ai)
 echo "ビルド中…"
+site_sync
 T0=$SECONDS; .venv/bin/python tools/build.py "${BUILD_ARGS[@]}"; echo "⏱ ビルド $((SECONDS-T0)) 秒"
 touch docs/.nojekyll
 
@@ -513,6 +584,7 @@ c_ok "push しました"
 
 if command -v gh >/dev/null && [[ -n "${GITHUB_REPO:-}" ]]; then
   URL="$(gh api "repos/$GITHUB_REPO/pages" --jq .html_url 2>/dev/null || true)"
+  if [[ -n "$URL" && -z "${SITE_URL:-}" ]]; then set_env SITE_URL "$URL"; site_register "$SITE_NAME" "" "$URL"; fi
   if [[ $NOWAIT -eq 0 && -n "$URL" ]]; then
     sha="$(git rev-parse HEAD)"
     printf "Pages の反映を待っています"

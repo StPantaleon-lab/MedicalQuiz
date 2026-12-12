@@ -312,3 +312,8 @@ table.tb td.act { outline: 2px solid #2563eb; outline-offset: -2px; }
 #slidepanel.tbmode .sp-view { padding: 0; }
 #slidepanel.tbmode #sp-pages { display: block; align-items: stretch; }
 #slidepanel.tbmode .tb-tabs { width: 100%; }
+
+/* スライド → 関連付けられた問題の一覧 */
+.list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.list-item { text-align: left; width: 100%; padding: 8px 10px; line-height: 1.45; white-space: normal; }
+#sitesel { margin-left: 8px; font-size: 13px; padding: 2px 4px; max-width: 40vw; }

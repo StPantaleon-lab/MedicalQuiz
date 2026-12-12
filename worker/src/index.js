@@ -454,6 +454,34 @@ async function api(req, env, url) {
     ).bind(qid, g, String(body.file).slice(0, 40), Math.max(1, Number(body.page) || 1), user, now()).run();
     return json({ ok: true });
   }
+  // ------------------------------------------------ 問題を他の科目にも登録（全員で共有）
+  if (p === "/qlinks" && M === "GET") {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS q_links (qid TEXT NOT NULL, subject TEXT NOT NULL, by TEXT, at INTEGER, PRIMARY KEY (qid, subject))").run();
+    const { results } = await env.DB.prepare("SELECT qid, subject, by, at FROM q_links").all();
+    return json({ links: results });
+  }
+  if (p === "/qlink" && M === "POST") {
+    const qid = String(body.qid || ""), subj = String(body.subject || "").slice(0, 80);
+    if (!qid || !subj) throw fail(400, "qid・subject がありません");
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS q_links (qid TEXT NOT NULL, subject TEXT NOT NULL, by TEXT, at INTEGER, PRIMARY KEY (qid, subject))").run();
+    if (body.on) await env.DB.prepare("INSERT OR REPLACE INTO q_links (qid, subject, by, at) VALUES (?,?,?,?)").bind(qid, subj, user, now()).run();
+    else await env.DB.prepare("DELETE FROM q_links WHERE qid = ? AND subject = ?").bind(qid, subj).run();
+    return json({ ok: true });
+  }
+  // ------------------------------------------------ 資料の表示名の変更（ファイル ID で区別。中身・ID は変えない）
+  if (p === "/fnames" && M === "GET") {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS file_names (fid TEXT PRIMARY KEY, name TEXT NOT NULL, orig TEXT, by TEXT, at INTEGER)").run();
+    const { results } = await env.DB.prepare("SELECT fid, name, orig, by, at FROM file_names").all();
+    return json({ names: results });
+  }
+  if (p === "/fname" && M === "POST") {
+    const fid = String(body.fid || "").slice(0, 40), name = String(body.name || "").trim().slice(0, 120);
+    if (!/^[0-9a-zA-Z_-]{6,40}$/.test(fid)) throw fail(400, "ファイル ID が不正です");
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS file_names (fid TEXT PRIMARY KEY, name TEXT NOT NULL, orig TEXT, by TEXT, at INTEGER)").run();
+    if (!name) await env.DB.prepare("DELETE FROM file_names WHERE fid = ?").bind(fid).run();
+    else await env.DB.prepare("INSERT OR REPLACE INTO file_names (fid, name, orig, by, at) VALUES (?,?,?,?,?)").bind(fid, name, String(body.orig || "").slice(0, 300), user, now()).run();
+    return json({ ok: true });
+  }
   if (p === "/slidepins" && M === "GET") {
     const { results } = await env.DB.prepare("SELECT qid, file, page, by, at FROM slide_pins").all();
     return json({ pins: results });

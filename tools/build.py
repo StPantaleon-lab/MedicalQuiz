@@ -66,7 +66,7 @@ def unseal(key: bytes, blob: dict):
 
 
 def root_dir() -> Path:
-    return Path(__file__).resolve().parent.parent
+    return Path(os.environ.get("SITE_ROOT") or Path(__file__).resolve().parent.parent)
 
 
 def apply_override(q, ov) -> bool:
@@ -139,7 +139,7 @@ def pick_latest(notes_dir: Path) -> dict[str, Path]:
 
 def main():
     ap = argparse.ArgumentParser()
-    root = Path(__file__).resolve().parent.parent
+    root = Path(os.environ.get("SITE_ROOT") or Path(__file__).resolve().parent.parent)
     ap.add_argument("--notes", default=str(root / "notes"))
     ap.add_argument("--out", default=str(root / "docs" / "data"))
     ap.add_argument("--cache", default=str(root / ".cache"))
@@ -317,7 +317,15 @@ def main():
         fl = remote.flush_blobs()
         if fl and (fl.get("moved") or fl.get("left")):
             print(f"一時保存の画像・添付: {fl.get('moved', 0)} 件を正式に反映" + (f"（まだ {fl['left']} 件は KV の上限のため次回へ）" if fl.get("left") else ""))
+    _t0 = time.time()
+    sub_t: dict = {}
+
+    def sub(name):   # 読み込み段階の内訳
+        sub_t[name] = sub_t.get(name, 0) + time.time() - _t0_[0]
+        _t0_[0] = time.time()
+    _t0_ = [_t0]
     batches = [] if args.no_remote else CB.fetch(remote, root_dir() / "contrib")
+    sub("追加データの取得")
     n_sl = CB.route_slides(batches, slides_root, find_slide_folder)
     if n_sl:
         print(f"追加データのうち {n_sl} 件を講義スライドとして登録しました")
@@ -335,7 +343,9 @@ def main():
         wb_, watch_found, watch_status = SW.collect(wcfg, cache_dir, owner)
         batches += wb_
         for st_ in watch_status:
-            print(f"スプレッドシート「{st_['name']}」: {st_['msg'] or '変更なし'}")
+            if not st_.get("ok", True):   # 読めたものは上の「監視シート」の行で出ているので、問題があったときだけ
+                print(f"スプレッドシート「{st_['name']}」: {st_['msg'] or '変更なし'}")
+    sub("監視シート")
     live = sorted([b for b in batches if b.status != "removed" and b.paths], key=lambda b: b.at)
     media = Media(cache_dir)
     subjects = sorted(set(notes) | {b.subject for b in live})
@@ -368,8 +378,14 @@ def main():
                     fixed_text[sub_dirs[top.name]] += " " + " ".join(f.pages)[:20000]
             else:
                 loose += fs
+    sub("講義資料の読み込み")
+
+    def auto_assign_m(fs_, subjects_, fixed_):  # 資料・科目・手がかりの文字が前回と同じなら、前回の自動割当を使う
+        k_ = ("auto", sha(json.dumps([sorted((f.full, f.id or sha("".join(f.pages), n=12)) for f in fs_), sorted(subjects_),
+                                       {a: sha(b, n=12) for a, b in sorted(fixed_.items())}], ensure_ascii=False), n=20))
+        return memo(k_, lambda: RS.auto_assign([_Rel(f.full, f.pages) for f in fs_], subjects_, fixed_))
     if loose:
-        auto = RS.auto_assign([_Rel(f.full, f.pages) for f in loose], subjects, fixed_text)
+        auto = auto_assign_m(loose, subjects, fixed_text)
         for f in loose:
             a = auto.get(f.full, ("", ""))
             cat_files.append([RS.SLIDES, f, a[0], a[1]])
@@ -381,7 +397,7 @@ def main():
         fs = SL.load_folder(g.dir, cache_dir / "slides_pdf")
         for f in fs:
             f.full = f.rel
-        auto = RS.auto_assign([_Rel(f.full, f.pages) for f in fs], subjects, fixed_text)
+        auto = auto_assign_m(fs, subjects, fixed_text)
         for f in fs:
             a = auto.get(f.full, ("", ""))
             cat_files.append([g.key, f, a[0], a[1]])
@@ -406,7 +422,9 @@ def main():
         print(f"  資料: {len(cat_files)} 個（" + "・".join(f"{g.name} {sum(1 for r in cat_files if r[0] == g.key)}" for g in groups_
                                                     if any(r[0] == g.key for r in cat_files))
               + (f"。科目が決まらない {n_un} 個はサイトの設定画面「資料の割当」で選べます" if n_un else "") + "）")
+    sub("資料の科目の自動割当など")
     lap("追加データ・監視シート・講義資料の読み込み")
+    print("    内訳: " + "、".join(f"{k} {v:.1f}秒" for k, v in sorted(sub_t.items(), key=lambda x: -x[1])))
     # オリジナル問題の自動生成（設定はサイトの設定画面の奥。分野ごとの数・優先する資料）
     qcfg = {} if args.no_remote else (remote.get_cfg_json("qgen", {}) or {})
     if os.environ.get("QGEN_N"):          # .env で全分野の既定数を決めることもできる
@@ -1296,7 +1314,8 @@ def main():
         for f, why in SL.PROBLEMS[:20]:
             print(f"   - {f}: {why}")
     meta = {"v": 1, "kdf": "PBKDF2-SHA256", "iter": ITER, "salt": b64(salt),
-            "check": seal(key, {"ok": True}), "index": seal(key, index), "build": sha(str(time.time()), n=8)}
+            "check": seal(key, {"ok": True}), "index": seal(key, index), "build": sha(str(time.time()), n=8),
+            "title": os.environ.get("SITE_TITLE", "") or "医学クイズ", "site": os.environ.get("SITE_NAME", "main")}
     (out / "meta.json").write_text(json.dumps(meta), "utf-8")
 
     if remote.enabled and not args.no_remote:

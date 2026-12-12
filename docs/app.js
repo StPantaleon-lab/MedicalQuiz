@@ -1,4 +1,11 @@
 // 医学クイズ — 暗号化された問題データをブラウザで復号して出題する。
+
+// 同じ github.io の下に複数のサイトを置くと、ブラウザの保存領域（パスワード・進捗など）が共有されてしまうので、
+// サイトごとに名前を分ける（本体のサイトは今までどおりの名前）。SITE_NS は data/meta.json を読んだあとに決まる
+let SITE_NS = "";
+const wrapStore = (st) => ({ getItem: (k) => st.getItem(SITE_NS + k), setItem: (k, v) => st.setItem(SITE_NS + k, v), removeItem: (k) => st.removeItem(SITE_NS + k) });
+const lsx = wrapStore(window.localStorage), ssx = wrapStore(window.sessionStorage);
+const siteTitle = () => S.meta?.title || "医学クイズ";
 // Worker（任意）があれば：ユーザー名で進捗を同期／不備報告とその場修正／AIに質問／AI補足。
 
 const KIND = { past: "定期試験過去問", kokushi: "国試過去問", cbt: "CBT過去問", original: "オリジナル", written: "記述", disease: "見取り図", exam: "検査", lecture: "AI講義", slide: "講義スライド問題" };
@@ -19,8 +26,8 @@ const S = {
 };
 
 // ---------------------------------------------------------------- utils
-function load(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }
-function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+function load(k, d) { try { return JSON.parse(lsx.getItem(k)) ?? d; } catch { return d; } }
+function save(k, v) { try { lsx.setItem(k, JSON.stringify(v)); } catch {} }
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -148,8 +155,11 @@ async function call(method, path, body, raw = false) {
 async function boot() {
   try { S.meta = await (async () => { for (let i = 0; ; i++) { try { const r = await fetch("data/meta.json", { cache: "no-store" }); if (!r.ok) throw 0; return await r.json(); } catch (e) { if (i >= 2) throw e; await new Promise((res) => setTimeout(res, 1500)); } } })(); }
   catch { app().innerHTML = `<div class="card">問題データ（data/meta.json）が見つかりません。publish.sh でビルドしてください。</div>`; return; }
-  const pw = localStorage.getItem(LS.pw) || sessionStorage.getItem(LS.pw);
-  const user = localStorage.getItem(LS.user);
+  SITE_NS = S.meta.site && S.meta.site !== "main" ? S.meta.site + ":" : "";
+  $("#title").textContent = siteTitle();
+  loadSites();
+  const pw = lsx.getItem(LS.pw) || ssx.getItem(LS.pw);
+  const user = lsx.getItem(LS.user);
   try {
     if (pw && user && (await unlock(pw, user, false))) return;
   } catch (e) { return bootError(e); }
@@ -161,7 +171,7 @@ function bootError(e) { // 「読み込み中…」のまま止まらないよ�
     <p class="small muted">サイトの更新（publish）の直後や、サーバーの一時的な不調のことがあります。数分待ってから再読み込みしてください。</p>
     <p><button id="be-retry">再読み込み</button> <button class="ghost" id="be-out">ログインし直す</button></p></div>`;
   $("#be-retry").onclick = () => location.reload();
-  $("#be-out").onclick = () => { localStorage.removeItem(LS.pw); sessionStorage.removeItem(LS.pw); location.reload(); };
+  $("#be-out").onclick = () => { lsx.removeItem(LS.pw); ssx.removeItem(LS.pw); location.reload(); };
 }
 
 // 科目データの読み込み。publish 直後の入れ替わり中は、新旧のファイルが混ざって読めないことがあるので、
@@ -191,8 +201,8 @@ async function unlock(pw, user, remember) {
     S.key = key;
   } catch { return false; }
   S.user = user.trim();
-  localStorage.setItem(LS.user, S.user);
-  if (remember) localStorage.setItem(LS.pw, pw); else sessionStorage.setItem(LS.pw, pw);
+  lsx.setItem(LS.user, S.user);
+  if (remember) lsx.setItem(LS.pw, pw); else ssx.setItem(LS.pw, pw);
   S.index = await open(S.meta.index);
   const v = S.meta.build;
   const failed = [];
@@ -211,7 +221,7 @@ async function unlock(pw, user, remember) {
   }));
   // 端末内の進捗（旧形式からの引き継ぎを含む）
   S.progress = load(progKey(), null);
-  if (!S.progress) { S.progress = load(LS.oldProg, {}); save(progKey(), S.progress); localStorage.removeItem(LS.oldProg); }
+  if (!S.progress) { S.progress = load(LS.oldProg, {}); save(progKey(), S.progress); lsx.removeItem(LS.oldProg); }
   S.allSubjects = S.index.subjects;
   S.index.subjects = S.index.subjects.filter((s) => S.subjects[s.name].questions.length);
   if (failed.length) setTimeout(() => toast(`読み込めなかった科目: ${failed.join("、")}（ほかの科目は使えます。publish の直後なら数分後に再読み込み）`), 500);
@@ -226,12 +236,12 @@ async function unlock(pw, user, remember) {
 
 async function connect() {
   try {
-    S.pin = localStorage.getItem("mq.pin:" + S.user) || "";
+    S.pin = lsx.getItem("mq.pin:" + S.user) || "";
     let st = (await call("GET", "/api/ping")).pin, msg = "";
     for (let i = 0; st !== "ok" && i < 5; i++) {
       const pin = await askPin(st === "none" ? "new" : "enter", msg);
       if (pin === null) {
-        if (st === "bad") { localStorage.removeItem(LS.pw); sessionStorage.removeItem(LS.pw); location.reload(); await new Promise(() => {}); }
+        if (st === "bad") { lsx.removeItem(LS.pw); ssx.removeItem(LS.pw); location.reload(); await new Promise(() => {}); }
         throw new Error("PIN が未設定です");
       }
       S.pin = await pinToken(pin, S.user);
@@ -240,10 +250,11 @@ async function connect() {
       msg = st === "ok" ? "" : "PIN が違います。";
     }
     if (st !== "ok") throw new Error("PIN が確認できません");
-    localStorage.setItem("mq.pin:" + S.user, S.pin);
+    lsx.setItem("mq.pin:" + S.user, S.pin);
     S.online = true;
     await Promise.all([pullProgress(), pullOverrides(), pullSups(), pullQa(), pullPins(), pullContrib(), pullOptPins().catch(() => {}), pullMemoPosts().catch(() => {}),
-      pullRes().catch(() => {}), pullResPins().catch(() => {})]);
+      pullRes().catch(() => {}), pullResPins().catch(() => {}), pullFnames().catch(() => {}), pullLinks().catch(() => {})]);
+    applyRes(); applyLinks();
     await pushProgress(true);
   } catch (e) {
     S.online = false;
@@ -252,17 +263,17 @@ async function connect() {
 }
 
 function renderLock() {
-  setTitle("医学クイズ");
+  setTitle(siteTitle());
   app().innerHTML = `<form class="card lock" id="f">
     <h2 style="margin-top:0">ログイン</h2>
     <label class="field">ユーザー名（進捗はユーザーごと。別の端末でも同じ名前で）</label>
-    <input id="user" autocomplete="username" value="${esc(localStorage.getItem(LS.user) || "")}" maxlength="32" required>
+    <input id="user" autocomplete="username" value="${esc(lsx.getItem(LS.user) || "")}" maxlength="32" required>
     <label class="field">パスワード</label>
     <input type="password" id="pw" autocomplete="current-password" required>
     <label class="small"><input type="checkbox" id="rem" checked> この端末で記憶する</label>
     <div class="row end" style="margin-top:10px"><button class="primary">開く</button></div>
     <p class="small muted" id="msg"></p></form>`;
-  (localStorage.getItem(LS.user) ? $("#pw") : $("#user")).focus();
+  (lsx.getItem(LS.user) ? $("#pw") : $("#user")).focus();
   $("#f").onsubmit = async (e) => {
     e.preventDefault();
     $("#msg").textContent = "確認中…";
@@ -420,6 +431,34 @@ function openSplit(q, rerender) {
   };
 }
 function revertLocal(qid) { if (S.ovs) delete S.ovs[qid]; if (S.orig[qid]) Object.assign(S.byId[qid], JSON.parse(JSON.stringify(S.orig[qid]))); }
+// ---------------------------------------------------------------- 問題を他の科目にも登録（同じ問題・同じ進捗のまま、別の科目にも並ぶ）
+async function pullLinks() { S.qlinks = (await call("GET", "/api/qlinks")).links || []; }
+function applyLinks() {
+  for (const [n, ids] of Object.entries(S.linkAdded || {})) { const b = S.subjects[n]; if (b) b.questions = b.questions.filter((q) => !ids.has(q.id)); }
+  S.linkAdded = {};
+  for (const l of S.qlinks || []) {
+    const q = S.byId[l.qid], b = S.subjects[l.subject];
+    if (!q || !b || q.subject === l.subject || b.questions.includes(q)) continue;
+    b.questions.push(q); (S.linkAdded[l.subject] ||= new Set()).add(q.id);
+  }
+}
+const linkedTo = (q) => (S.qlinks || []).filter((l) => l.qid === q.id).map((l) => l.subject);
+function openLinks(q, rerender) {
+  const names = Object.keys(S.subjects).filter((n) => n !== q.subject), on = new Set(linkedTo(q));
+  const d = dialog(`<h3>他の科目にも登録</h3>
+    <p class="small muted">この問題（${esc(q.subject)}・${esc(q.label || "")}）を、選んだ科目の問題集にも入れます。問題そのもの・進捗・メモは1つのままで共有です（全員に反映）。</p>
+    <div class="list" style="max-height:50vh;overflow:auto">${names.map((n) => `<label class="row small" style="gap:6px"><input type="checkbox" value="${esc(n)}" ${on.has(n) ? "checked" : ""}> ${esc(n)}</label>`).join("")}</div>
+    <div class="row" style="margin-top:10px"><button class="primary" id="save">保存</button><span class="grow"></span><button id="close">閉じる</button></div><p class="small" id="st"></p>`);
+  $("#close", d).onclick = () => d.close();
+  $("#save", d).onclick = async () => {
+    const want = new Set([...d.querySelectorAll("input[type=checkbox]:checked")].map((x) => x.value));
+    try {
+      for (const n of names) if (want.has(n) !== on.has(n)) await call("POST", "/api/qlink", { qid: q.id, subject: n, on: want.has(n) });
+      S.qlinks = (S.qlinks || []).filter((l) => l.qid !== q.id).concat([...want].map((n) => ({ qid: q.id, subject: n, by: S.user })));
+      applyLinks(); d.close(); toast(want.size ? `${[...want].join("、")} にも登録しました` : "他の科目への登録を外しました"); rerender();
+    } catch (e) { $("#st", d).textContent = "保存できません: " + e.message; }
+  };
+}
 async function pullPins() { S.pins = {}; for (const x of (await call("GET", "/api/slidepins")).pins || []) S.pins[x.qid] = x; }
 async function pullOptPins() { S.optpins = {}; for (const x of (await call("GET", "/api/optpins")).pins || []) S.optpins[x.qid + "|" + x.opt] = x; }
 async function pullQa() { S.qa = (await call("GET", "/api/qa")).qa || []; }
@@ -429,12 +468,13 @@ const supsFor = (q) => S.sups.filter((s) => s.qid === q.id);
 // ---------------------------------------------------------------- selection
 const RULE_KINDS = new Set(["disease", "exam"]); // 見取り図・検査からのルール出題（既定では問題集に入れない。設定で切替）
 const ruleOk = (q) => S.settings.ruleQs || !RULE_KINDS.has(q.kind);
+const LINK_UNIT = "他科目から"; // 「他の科目にも登録」で入った問題の単元
 function pool(subject) {
   const qs = (subject ? S.subjects[subject].questions : Object.values(S.byId)).filter(ruleOk);
   const st = S.settings, key = subject || "*";
   const kinds = st.kinds[key], units = st.units[key];
   return qs.filter((q) => (!kinds || !kinds.length || kinds.includes(q.kind)) &&
-    (!units || !units.length || !subject || units.includes(q.unit)));
+    (!units || !units.length || !subject || units.includes(q.subject !== subject ? LINK_UNIT : q.unit)));
 }
 function mixOptions() {
   const cur = Math.round(Number(S.settings.newPct ?? 70) / 10) * 10;
@@ -477,10 +517,19 @@ function pick(qs, n, mode) {
 }
 
 // ---------------------------------------------------------------- views
-function setTitle(t) { $("#title").textContent = t; document.title = t + " | 医学クイズ"; }
+function setTitle(t) { $("#title").textContent = t; document.title = t === siteTitle() ? t : t + " | " + siteTitle(); }
+// ほかのサイト（同じ仕組みで中身が違うもの）への行き来。docs/sites.json は publish が書く（ほかにサイトがなければ無い）
+async function loadSites() {
+  try { const r = await fetch("sites.json", { cache: "no-store" }); if (!r.ok) return; S.sites = (await r.json()).filter((x) => x.url || x.me); } catch { return; }
+  if (!S.sites || S.sites.length < 2) return;
+  const nav = document.createElement("select"); nav.id = "sitesel"; nav.title = "ほかのサイトへ";
+  nav.innerHTML = S.sites.map((x) => `<option value="${esc(x.url)}" ${x.me ? "selected" : ""}>${esc(x.title)}</option>`).join("");
+  nav.onchange = () => { const u = nav.value; if (u) location.href = u; };
+  $("#title").after(nav);
+}
 
 function renderHome() {
-  S.view = "home"; setTitle("医学クイズ");
+  S.view = "home"; setTitle(siteTitle());
   const sAll = summarize(Object.values(S.byId));
   let html = `<div class="card"><div class="row"><div class="grow"><b>${esc(S.user)}</b> さん ${S.api ? (S.online ? '<span class="tag">同期中</span>' : '<span class="tag warn">オフライン</span>') : ""}
     ${statsLine(sAll)}
@@ -519,8 +568,10 @@ function renderSubject(name) {
   const kinds = [...new Set(b.questions.filter(ruleOk).map((q) => q.kind))];
   const selK = S.settings.kinds[key] || [], selU = S.settings.units[key] || [];
   const sp = summarize(pool(name)), spAll = summarize(b.questions), nEver = pool(name).filter(everNg).length;
-  const unitRows = b.units.map((u) => {
-    const s = summarize(b.questions.filter((q) => q.unit === u.id));
+  const nLink = b.questions.filter((q) => q.subject !== name).length;
+  const units = nLink ? [...b.units, { id: LINK_UNIT, title: `他の科目から登録した問題（${nLink}）` }] : b.units;
+  const unitRows = units.map((u) => {
+    const s = summarize(b.questions.filter((q) => (q.subject !== name ? LINK_UNIT : q.unit) === u.id));
     return `<tr class="urow" data-ur="${esc(u.id)}" title="押すと、この単元の問題を1問ずつ選べます"><td>${esc(u.id)}</td><td>${esc(u.title)}</td><td class="num">${s.done}/${s.total}</td>
       <td class="num">${s.done ? Math.round((100 * (s.done - s.ng)) / s.done) : "-"}%</td><td class="num">${s.ng || ""}</td></tr>`;
   }).join("");
@@ -530,7 +581,7 @@ function renderSubject(name) {
     <label class="field">種別（未選択＝すべて）</label>
     <div class="chips">${kinds.map((k) => `<button class="chip ${selK.includes(k) ? "on" : ""}" data-k="${k}">${KIND[k] || k}（${b.questions.filter((q) => q.kind === k).length}）</button>`).join("")}</div>
     <label class="field">単元（未選択＝すべて）</label>
-    <div class="chips">${b.units.map((u) => `<button class="chip ${selU.includes(u.id) ? "on" : ""}" data-u="${esc(u.id)}" title="${esc(u.title)}">${esc(u.id)}</button>`).join("")}</div>
+    <div class="chips">${units.map((u) => `<button class="chip ${selU.includes(u.id) ? "on" : ""}" data-u="${esc(u.id)}" title="${esc(u.title)}">${esc(u.id)}</button>`).join("")}</div>
     <label class="field">1回の問題数</label>
     <select id="n">${[3, 5, 10, 20].map((x) => `<option ${x === S.settings.n ? "selected" : ""}>${x}</option>`).join("")}</select>
     <label class="field">出題の割合（未着手：復習）</label>
@@ -1023,6 +1074,7 @@ function renderQuestion() {
   }
   app().innerHTML = `
     <div class="row" style="margin-bottom:10px">${dots()}<span class="grow"></span>
+      ${S.online ? `<button class="ghost small" id="qlink" title="この問題を他の科目の問題集にも入れる">📂 他の科目にも${linkedTo(q).length ? `（${linkedTo(q).length}）` : ""}</button>` : ""}
       <button class="ghost small" id="report">不備を報告・修正</button></div>
     <div class="card">
       <div class="qhead">${tags(q)}</div>
@@ -1049,6 +1101,7 @@ function renderQuestion() {
   $("#next") && ($("#next").onclick = next);
   $("#reveal") && ($("#reveal").onclick = () => { s.answered = true; renderQuestion(); });
   $("#report").onclick = () => openReport(q, renderQuestion);
+  $("#qlink") && ($("#qlink").onclick = () => openLinks(q, renderQuestion));
   $("#askb") && ($("#askb").onclick = () => mountChat($("#askbox"), q.subject, q));
   $("#slb") && ($("#slb").onclick = () => { SV.g = "slides"; openSlides(q.subject, q); });
   bindResButtons(q);
@@ -1284,7 +1337,7 @@ function openManual(q, rerender) {
 
 // ---------------------------------------------------------------- AIに質問
 function openUnitPicker(subject, unit) { // 単元の問題を一覧から1問選んで、出題→解説（「N問ずつ」の設定は使わない）
-  const qs = S.subjects[subject].questions.filter((q) => q.unit === unit);
+  const qs = S.subjects[subject].questions.filter((q) => (q.subject !== subject ? LINK_UNIT : q.unit) === unit);
   const d = dialog(`<div class="row"><b class="grow">${esc(unit)} の問題（${qs.length}問）</b><button class="ghost" id="ux">閉じる</button></div>
     <div class="glist">${qs.map((q, i) => { const st = status(q);
       return `<button class="gitem" data-ui="${i}"><span class="gnum">${esc(q.label || "")}</span><span class="small grow">${esc(q.stem.slice(0, 60))}${q.stem.length > 60 ? "…" : ""}</span>
@@ -1364,7 +1417,7 @@ function mountChat(box, subject, q) {
 const subjOfFile = (fid) => fileInfo(fid)?.subject;
 const fileInfo = (fid) => {
   if (S.fileById) return S.fileById[fid] || null;
-  for (const n of Object.keys(S.subjects)) { const f = (S.subjects[n].slides || []).find((x) => x.id === fid); if (f) return { ...f, subject: n, g: "slides" }; }
+  for (const n of Object.keys(S.subjects)) { const f = (S.subjects[n].slides || []).find((x) => x.id === fid); if (f) return { ...f, subject: n, g: "slides", name: S.fnames?.[fid] || f.name, orig: f.name }; }
   return null;
 };
 function openSlideAt(fid, page, q) { // 科目をまたいでも、そのファイルのそのページを開く
@@ -1606,6 +1659,42 @@ function bindQaCards(box, redraw) {
     catch (e) { toast("削除できません: " + e.message); }
   }));
 }
+// ---------------------------------------------------------------- スライド → 関連付けられた問題の一覧
+function slideQs(fid, page) { // page が null ならファイル全体。→ { rep: [{q, why, page}], opt: [...] }
+  const hit = (f, p) => f === fid && (page == null || +p === +page);
+  const rep = [], opt = [], seen = new Set();
+  for (const q of Object.values(S.byId)) {
+    if (!ruleOk(q)) continue;
+    let r = null;
+    const pin = S.pins[q.id];
+    if (pin && hit(pin.file, pin.page)) r = { why: "📌", page: pin.page };
+    for (const [k, v] of Object.entries(S.rpins || {})) if (!r && k.startsWith(q.id + "|") && hit(v.file, v.page)) r = { why: "📌", page: v.page };
+    if (!r) for (const [fi, p] of q.sl || []) {
+      const f_ = typeof fi === "string" ? fi : S.subjects[q.subject]?.slides?.[fi]?.id;
+      if (hit(f_, p)) { r = { why: "", page: p }; break; }
+    }
+    if (!r) for (const l of Object.values(q.rs || {})) { const x = l.find(([f_, p]) => hit(f_, p)); if (x) { r = { why: "", page: x[1] }; break; } }
+    if (r) { rep.push({ q, ...r }); seen.add(q.id); continue; }
+    const os = (q.options || []).map((o) => ({ o, s: optSlide(q, o.id) })).filter((x) => x.s && hit(x.s.fid, x.s.page));
+    if (os.length) opt.push({ q, why: os.some((x) => x.s.manual) ? "📌" : "", page: os[0].s.page, opts: os.map((x) => x.o.id) });
+  }
+  const ord = (a, b) => (b.why === "📌") - (a.why === "📌") || a.page - b.page || String(a.q.label).localeCompare(String(b.q.label), "ja");
+  return { rep: rep.sort(ord), opt: opt.sort(ord) };
+}
+function renderSlideQs(fid, page, whole) {
+  const f = fileInfo(fid); if (!f) return;
+  const { rep, opt } = slideQs(fid, whole ? null : page);
+  S.view = "slideqs"; setTitle("関連付けられた問題");
+  const row = (x) => `<button class="list-item" data-sq="${esc(x.q.id)}"><span class="small muted">${esc(x.q.subject)}・${esc(x.q.label || "")}${whole ? `・${esc(pl(fid, x.page))}` : ""}${x.why ? " 📌" : ""}${x.opts ? `・選択肢 ${esc(x.opts.join(","))}` : ""}</span><br>${esc(String(x.q.stem || "").replace(/\s+/g, " ").slice(0, 90))}</button>`;
+  app().innerHTML = `<div class="card"><b>${esc(f.name)}</b> <span class="muted small">${whole ? "（資料全体）" : esc(pl(fid, page))}</span>
+    <div class="row" style="margin-top:6px;gap:6px"><button class="chip small ${whole ? "" : "on"}" id="sq-page">このページ</button><button class="chip small ${whole ? "on" : ""}" id="sq-all">この資料全体</button></div></div>
+    <div class="card"><b>代表スライドとして関連付けられた問題（${rep.length}）</b>${rep.length ? `<div class="list">${rep.map(row).join("")}</div>` : `<p class="small muted">ありません</p>`}</div>
+    <div class="card"><b>選択肢の参考としてだけ関連付けられた問題（${opt.length}）</b>${opt.length ? `<div class="list">${opt.map(row).join("")}</div>` : `<p class="small muted">ありません</p>`}</div>`;
+  $("#sq-page").onclick = () => renderSlideQs(fid, page, false);
+  $("#sq-all").onclick = () => renderSlideQs(fid, page, true);
+  app().querySelectorAll("[data-sq]").forEach((b) => (b.onclick = () => openQuestion(b.dataset.sq)));
+  window.scrollTo(0, 0);
+}
 function openQuestion(qid) { // 一覧から元の問題へ（1問だけの出題。回答すると保存済みのAI回答・メモが出る）
   const q = S.byId[qid]; if (!q) return toast("その問題は見つかりません（削除・非表示の可能性）");
   startQuiz([q], q.subject, { single: true });
@@ -1642,11 +1731,32 @@ function applyRes() {
     let sj = resEff(f.g, f.path, f.auto);
     if (sj === "-") continue;                       // 「使わない」
     if (!sj || !S.subjects[sj]) sj = UNASSIGNED;
-    const x = { ...f, subject: sj, lec: sj === f.auto ? f.lec : "" };
+    const x = { ...f, subject: sj, lec: sj === f.auto ? f.lec : "", name: S.fnames?.[f.id] || f.name, orig: f.name };
     if (!S.fileById[f.id] || (f.g === "slides" && S.fileById[f.id].g !== "slides")) S.fileById[f.id] = x;
     ((S.resBy[f.g] ||= {})[sj] ||= []).push(x);
   }
   for (const n of Object.keys(S.subjects)) S.subjects[n].slides = S.resBy.slides?.[n] || [];
+}
+// ---------------------------------------------------------------- 資料の表示名の変更（ファイル ID で区別するので、名前を変えても取り違えない）
+async function pullFnames() { S.fnames = {}; for (const x of (await call("GET", "/api/fnames")).names || []) S.fnames[x.fid] = x.name; }
+function openRename(fid) {
+  const f = fileInfo(fid); if (!f) return;
+  const orig = f.orig || f.name;
+  const d = dialog(`<h3>資料の表示名を変える</h3>
+    <p class="small muted">サイトでの表示名だけを変えます。ファイルそのもの・ドライブ上の名前・関連付けは変わりません（ファイル ID で区別しています）。</p>
+    <p class="small">元の名前: <b>${esc(orig)}</b><br>場所: ${esc(f.path || "")}<br>ファイル ID: <code>${esc(fid)}</code></p>
+    <label class="field">表示名（空にすると元の名前に戻ります）</label><input id="fn" value="${esc(S.fnames?.[fid] || "")}" placeholder="${esc(orig)}">
+    <div class="row" style="margin-top:10px"><button class="primary" id="save">保存（全員に反映）</button><span class="grow"></span><button id="close">閉じる</button></div><p class="small" id="st"></p>`);
+  $("#close", d).onclick = () => d.close();
+  $("#save", d).onclick = async () => {
+    const name = $("#fn", d).value.trim();
+    try {
+      await call("POST", "/api/fname", { fid, name, orig: f.path || orig });
+      if (name) (S.fnames ||= {})[fid] = name; else delete S.fnames[fid];
+      applyRes(); d.close(); toast(name ? "表示名を変えました" : "元の名前に戻しました");
+      if (SV.open) openSlides(SV.subject, SV.q, true, SV.fid, SV.page);
+    } catch (e) { $("#st", d).textContent = "保存できません: " + e.message; }
+  };
 }
 function resCands(q, g) { // 資料群（スライド参照以外）の、この問題の関連ページ：📌（全員で共有）＞ publish 時の自動
   if (!q) return [];
@@ -1668,7 +1778,7 @@ function bindResButtons(q) {
 
 // ---------------------------------------------------------------- slides viewer（画面下部）
 const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/";
-const SV = { g: "slides", layout: localStorage.getItem("mq.sp.layout") || (matchMedia("(min-width: 900px)").matches ? "side" : "bottom"), open: false, subject: "", q: null, files: [], fid: "", page: 1, cands: [], docs: new Map(), fit: matchMedia("(max-width: 600px)").matches ? "width" : "page", busy: 0, target: null, optQ: null, optEdit: false, query: "", texts: new Map(), tables: new Map(), tsheet: 0, tsel: null, tdrag: false, hidden: localStorage.getItem("mq.sp.hid") !== "0" };
+const SV = { g: "slides", layout: lsx.getItem("mq.sp.layout") || (matchMedia("(min-width: 900px)").matches ? "side" : "bottom"), open: false, subject: "", q: null, files: [], fid: "", page: 1, cands: [], docs: new Map(), fit: matchMedia("(max-width: 600px)").matches ? "width" : "page", busy: 0, target: null, optQ: null, optEdit: false, query: "", texts: new Map(), tables: new Map(), tsheet: 0, tsel: null, tdrag: false, hidden: lsx.getItem("mq.sp.hid") !== "0" };
 const unitKey = (u) => { const m = String(u || "").match(/\d+/); return m ? +m[0] : 999; };
 function slideFiles(subject, g = "slides") {
   if (g === "slides" && !S.resBy) return S.subjects[subject]?.slides || [];
@@ -1856,6 +1966,8 @@ function panel() {
       <button class="ghost small" id="sp-find" title="このスライド内を文字検索">🔍 検索</button>
       <button class="ghost small" id="sp-hid" title="背景と同じ色で見えない文字を灰色で表示"></button>
       <button class="ghost small" id="sp-pin" title="いま表示しているページを、この問題の関連ページとして登録（全員に反映）">📌 このページを関連付け</button>
+      <button class="ghost small" id="sp-ren" title="この資料のサイトでの表示名を変える（ファイル ID で区別するので取り違えません）">✏ 表示名を変更</button>
+      <button class="ghost small" id="sp-qs" title="このページ（またはこの資料）に関連付けられた問題を一覧で表示">📋 このページの問題</button>
       <button class="ghost small" id="sp-memo" title="このページへの参照つきのメモを、この問題に投稿（タイトルはページの文字から。あとで編集できます）">📝 このページをメモに追加</button>
       <button class="ghost small" id="sp-layout" title="スライドの表示位置を切り替え"></button>
       <button class="ghost small" id="sp-fit" title="ページ全体／幅に合わせる"></button>
@@ -1872,7 +1984,7 @@ function panel() {
   $("#sp-close").onclick = closeSlides;
   $("#sp-more").onclick = () => el.classList.toggle("more");
   $(".sp-extra", el).addEventListener("click", () => el.classList.remove("more"));
-  $("#sp-layout").onclick = () => { SV.layout = SV.layout === "side" ? "bottom" : "side"; localStorage.setItem("mq.sp.layout", SV.layout); applyLayout(); drawPage(); };
+  $("#sp-layout").onclick = () => { SV.layout = SV.layout === "side" ? "bottom" : "side"; lsx.setItem("mq.sp.layout", SV.layout); applyLayout(); drawPage(); };
   $("#sp-prev").onclick = () => goPage(SV.page - 1);
   $("#sp-next").onclick = () => goPage(SV.page + 1);
   $("#sp-page").onchange = (e) => goPage(parseInt(e.target.value, 10) || 1);
@@ -1881,6 +1993,8 @@ function panel() {
   $("#sp-tab").onclick = openSlideTab;
   $("#sp-pin").onclick = pinSlide;
   $("#sp-memo").onclick = memoFromPage;
+  $("#sp-qs").onclick = () => renderSlideQs(SV.fid, SV.page, false);
+  $("#sp-ren").onclick = () => (S.online ? openRename(SV.fid) : toast("オンラインのときだけ変えられます"));
   $("#sp-subj").onchange = (e) => { const sj = e.target.value; openSlides(sj, SV.q || SV.optQ, false, slideFiles(sj, SV.g)[0]?.id, 1); };
   $("#sp-grp").onchange = (e) => {
     SV.g = e.target.value; const q = SV.q || SV.optQ;
@@ -1892,7 +2006,7 @@ function panel() {
   $("#sp-qx").onclick = () => findToggle(false);
   $("#sp-q").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); $("#sp-qall").checked ? searchAllUi() : searchSlides(e.shiftKey ? -1 : 1, true); } };
   $("#sp-qn").onclick = () => searchSlides(1, false); $("#sp-qp").onclick = () => searchSlides(-1, false);
-  $("#sp-hid").onclick = () => { SV.hidden = !SV.hidden; localStorage.setItem("mq.sp.hid", SV.hidden ? "1" : "0"); drawPage(); };
+  $("#sp-hid").onclick = () => { SV.hidden = !SV.hidden; lsx.setItem("mq.sp.hid", SV.hidden ? "1" : "0"); drawPage(); };
   // 大きさの変更（ドラッグ）: 下表示なら高さ、右表示なら幅
   const grip = $(".sp-grip", el);
   grip.onpointerdown = (e) => {
@@ -1905,7 +2019,7 @@ function panel() {
     };
     grip.onpointerup = () => {
       grip.onpointermove = null;
-      localStorage.setItem(SV.layout === "side" ? "mq.sp.w" : "mq.sp.h", SV.layout === "side" ? el.offsetWidth : el.offsetHeight);
+      lsx.setItem(SV.layout === "side" ? "mq.sp.w" : "mq.sp.h", SV.layout === "side" ? el.offsetWidth : el.offsetHeight);
       drawPage();
     };
   };
@@ -1929,8 +2043,8 @@ function applyLayout() {
   const el = panel(), side = SV.layout === "side";
   el.classList.toggle("side", side);
   document.body.classList.toggle("sp-side", SV.open && side);
-  if (side) { el.style.height = ""; el.style.setProperty("--spw", (Math.min(Number(localStorage.getItem("mq.sp.w")) || Math.round(window.innerWidth * 0.46), window.innerWidth - 260)) + "px"); }
-  else { el.style.removeProperty("--spw"); el.style.height = (Number(localStorage.getItem("mq.sp.h")) || Math.round(window.innerHeight * (window.innerWidth <= 600 ? 0.5 : 0.45))) + "px"; }
+  if (side) { el.style.height = ""; el.style.setProperty("--spw", (Math.min(Number(lsx.getItem("mq.sp.w")) || Math.round(window.innerWidth * 0.46), window.innerWidth - 260)) + "px"); }
+  else { el.style.removeProperty("--spw"); el.style.height = (Number(lsx.getItem("mq.sp.h")) || Math.round(window.innerHeight * (window.innerWidth <= 600 ? 0.5 : 0.45))) + "px"; }
   $("#sp-layout").textContent = side ? "▭ 下に表示" : "◫ 右に並べる";
   padBody();
 }
@@ -1959,7 +2073,7 @@ function openSlides0(subject, q, keepPage, fid, page) {
   if (!SV.files.length) { toast(SV.g === "slides" ? "この科目の講義スライドはありません" : `この科目の「${groupName(SV.g)}」の資料はありません`); return; }
   SV.open = true; el.hidden = false; applyLayout();
   $("#sp-file").innerHTML = SV.files.map((f) => `<option value="${f.id}">${esc((f.lec ? f.lec + " " : "") + f.name)}</option>`).join("");
-  $("#sp-pin").hidden = !q; $("#sp-memo").hidden = !memoQ();
+  $("#sp-pin").hidden = !memoQ(); $("#sp-memo").hidden = !memoQ();
   const subs = [...Object.keys(S.subjects).filter((n) => slideFiles(n, SV.g).length), ...(S.resBy?.[SV.g]?.[UNASSIGNED] ? [UNASSIGNED] : [])];
   $("#sp-subj").hidden = subs.length < 2; $("#sp-subj").innerHTML = subs.map((n) => `<option ${n === subject ? "selected" : ""}>${esc(n)}</option>`).join("");
   const gs = resGroups().filter((g) => Object.keys(S.subjects).some((n) => slideFiles(n, g.key).length) || (S.resBy?.[g.key]?.[UNASSIGNED] || []).length);
@@ -1994,7 +2108,7 @@ function slidesNeutral(subject) { // 未回答の問題に移ったとき：前�
   if (!slideFiles(subject, SV.g).length) { if (SV.g === "slides") return; SV.g = "slides"; if (!slideFiles(subject).length) return; }
   if (SV.subject !== subject) { openSlides(subject, null); return; }
   SV.q = null; SV.cands = []; SV.target = null; SV.optQ = S.session?.qs?.[S.session.i] || null; SV.optEdit = false; drawOptBar();
-  $("#sp-cands").innerHTML = `<span class="small muted">回答すると関連ページが出ます</span>`; $("#sp-pin").hidden = true; $("#sp-memo").hidden = !memoQ();
+  $("#sp-cands").innerHTML = `<span class="small muted">回答すると関連ページが出ます</span>`; $("#sp-pin").hidden = !memoQ(); $("#sp-memo").hidden = !memoQ();
 }
 function closeSlides() { SV.open = false; SV.target = null; SV.optEdit = false; $("#slidepanel").hidden = true; document.body.classList.remove("sp-side"); padBody(); }
 async function showSlide(fid, page) {
@@ -2225,7 +2339,9 @@ async function memoFromPage() {
   finally { btn.disabled = false; }
 }
 async function pinSlide() {
-  const q = SV.target?.q || SV.q; if (!q) return;
+  // 回答前の問題にも関連付けられる（その場合は候補を出し直さない＝答えのネタばれ防止）
+  const q = memoQ(); if (!q) return toast("関連付ける問題がありません（問題を表示してから押してください）");
+  const reopen = () => (SV.q && SV.q.id === q.id ? openSlides(SV.subject, q, true) : null);
   if (isTable(fileInfo(SV.fid)) && !isCell(SV.page)) return toast("表のセルを選んでから押してください");
   if (SV.target) { // 選択肢ごとの参考スライド（他科目のスライドもOK）
     const t = SV.target;
@@ -2241,7 +2357,7 @@ async function pinSlide() {
       await call("POST", "/api/respin", { qid: q.id, g: SV.g, file: SV.fid, page: SV.page });
       (S.rpins ||= {})[q.id + "|" + SV.g] = { qid: q.id, g: SV.g, file: SV.fid, page: SV.page, by: S.user };
       toast(`この問題の「${groupName(SV.g)}」の関連ページを ${pl(SV.fid, SV.page)} にしました` + (fileInfo(SV.fid)?.st === "pages" && !inApp(fileInfo(SV.fid), SV.page) ? "（次の publish でアプリに取り込みます）" : ""));
-      openSlides(SV.subject, q, true);
+      reopen();
     } catch (e) { toast("登録できません: " + e.message); }
     return;
   }
@@ -2249,7 +2365,7 @@ async function pinSlide() {
     await call("POST", "/api/slidepin", { qid: q.id, file: SV.fid, page: SV.page });
     S.pins[q.id] = { qid: q.id, file: SV.fid, page: SV.page, by: S.user };
     toast(`この問題の関連ページを ${pl(SV.fid, SV.page)} にしました` + (fileInfo(SV.fid)?.st === "pages" && !inApp(fileInfo(SV.fid), SV.page) ? "（次の publish でアプリに取り込みます）" : ""));
-    openSlides(SV.subject, q, true);
+    reopen();
   } catch (e) { toast("登録できません: " + e.message); }
 }
 
@@ -2334,7 +2450,7 @@ function renderSettings() {
     <div class="card"><b>その他</b><div class="row" style="margin-top:8px"><button id="reset">この端末の進捗を消去</button></div></div>
     ${S.online ? `<div class="card">${advancedHtml()}</div>` : ""}
     <p class="small muted">データ更新: ${esc(S.index.built)}</p>`;
-  $("#switch").onclick = () => { localStorage.removeItem(LS.pw); sessionStorage.removeItem(LS.pw); location.reload(); };
+  $("#switch").onclick = () => { lsx.removeItem(LS.pw); ssx.removeItem(LS.pw); location.reload(); };
   app().querySelectorAll("[data-exm]").forEach((b) => (b.onclick = () => { S.settings.exMode = b.dataset.exm; save(LS.set, S.settings); renderSettings(); }));
   $("#npct2").onchange = (e) => { S.settings.newPct = +e.target.value; save(LS.set, S.settings); };
   $("#ruleqs").onchange = (e) => { S.settings.ruleQs = e.target.checked; save(LS.set, S.settings); };
@@ -2343,7 +2459,7 @@ function renderSettings() {
   if (S.online) { S._watch = null; renderWatch(); bindAdvanced(renderSettings); const det = app().querySelector("details.adv"); if (S._advOpen) det.open = true; det.ontoggle = () => (S._advOpen = det.open); }
   $("#chpin") && ($("#chpin").onclick = async () => {
     const pin = await askPin("change");
-    if (pin !== null) { try { const t = await pinToken(pin, S.user); await call("POST", "/api/pin", { pin: t }); S.pin = t; localStorage.setItem("mq.pin:" + S.user, t); toast("PIN を変更しました"); } catch (e) { toast("変更できません: " + e.message); } }
+    if (pin !== null) { try { const t = await pinToken(pin, S.user); await call("POST", "/api/pin", { pin: t }); S.pin = t; lsx.setItem("mq.pin:" + S.user, t); toast("PIN を変更しました"); } catch (e) { toast("変更できません: " + e.message); } }
     renderSettings();
   });
   $("#resync") && ($("#resync").onclick = async () => { await connect(); toast(S.online ? "同期しました" : "接続できません"); renderSettings(); });

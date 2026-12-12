@@ -10,9 +10,10 @@ import hashlib
 import shutil
 import subprocess
 import tempfile
+import os
 from pathlib import Path
 
-CACHE = Path(__file__).resolve().parent.parent / ".cache" / "ocr"
+CACHE = Path(os.environ.get("SITE_ROOT") or Path(__file__).resolve().parent.parent) / ".cache" / "ocr"
 _warned = False
 
 

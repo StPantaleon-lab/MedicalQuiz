@@ -18,6 +18,7 @@ import re
 import unicodedata
 import os
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -297,6 +298,28 @@ def _download(url: str, cache: Path) -> bytes | None:
 
 
 def read_sheet(path: Path, cache: Path, only: str = "", kind: str = "cbt", exclude=()):
+    """中身・読み方・このプログラムが前回と同じなら、前回読んだ結果を使う（openpyxl で大きな表を読むのに時間がかかるため）"""
+    import pickle
+    key = hashlib.sha1(json.dumps([file_hash(path), only, kind, sorted(exclude), hashlib.sha1(Path(__file__).read_bytes()).hexdigest()],
+                                  ensure_ascii=False).encode()).hexdigest()[:20]
+    pc = cache / f"parsed_{key}.pkl"
+    try:
+        return pickle.loads(pc.read_bytes())
+    except Exception:  # noqa: BLE001
+        pass
+    qs, info = _read_sheet(path, cache, only, kind, exclude)
+    try:
+        for old in cache.glob("parsed_*.pkl"):   # 古い控えは消す（同じ表の分だけ残すと増えるので、7日より古いもの）
+            if old != pc and time.time() - old.stat().st_mtime > 7 * 86400:
+                old.unlink()
+        if not info.get("fig_fail"):   # 図が取れなかった問題があるときは控えない（次回また取りにいく）
+            pc.write_bytes(pickle.dumps((qs, info)))
+    except Exception:  # noqa: BLE001
+        pass
+    return qs, info
+
+
+def _read_sheet(path: Path, cache: Path, only: str = "", kind: str = "cbt", exclude=()):
     """→ (questions, 統計 dict)。見出しに「問題文」「選択肢」がある表を読む。
     only: このシートだけ読む（gid で決めたシート名）。exclude: 読まないシート（同じブックの別の監視先が読むシート）。"""
     import openpyxl
@@ -440,4 +463,4 @@ if __name__ == "__main__":
     if "--check" in sys.argv:
         rem = Remote(os.environ.get("WORKER_URL", ""), os.environ.get("WORKER_ADMIN_TOKEN", ""))
         cfg = rem.watch_get() if rem.enabled else {}
-        print(check_changed(cfg, Path(__file__).resolve().parent.parent / ".cache" / "watch"))
+        print(check_changed(cfg, Path(os.environ.get("SITE_ROOT") or Path(__file__).resolve().parent.parent) / ".cache" / "watch"))

@@ -15,6 +15,7 @@ import json
 import re
 import sys
 import time
+import os
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -81,7 +82,7 @@ def main():
         mark = args[i + 1]
         del args[i:i + 2]
     args = [a for a in args if not a.startswith("--")]
-    root = Path(args[0]) if args else Path(__file__).resolve().parent.parent / "ai_memos"
+    root = Path(args[0]) if args else Path(os.environ.get("SITE_ROOT") or Path(__file__).resolve().parent.parent) / "ai_memos"
     rows = []
     for p in sorted(root.rglob("*.md")):
         first = p.read_text("utf-8", errors="ignore").split("\n", 1)[0]
