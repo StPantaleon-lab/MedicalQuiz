@@ -35,8 +35,15 @@ export default {
 const SITE_RE = /^s_[0-9a-f]{12}(?:\.\d+)?_[0-9a-f]{10}\.json$/;
 async function siteData(env, name) {
   if (!env.R2 || !SITE_RE.test(name)) throw fail(404, "見つかりません");
-  const o = await env.R2.get("site/" + name);
-  if (!o) throw fail(404, "科目データが見つかりません: " + name);
+  let o = await env.R2.get("site/" + name);
+  if (!o) { // 目次と食い違ったとき（消えた・入れ替わり中）は、同じ科目の一番新しいファイルを返す（鍵は共通なので読める）
+    const stem = name.replace(/_[0-9a-f]{10}\.json$/, "_");
+    const r = await env.R2.list({ prefix: "site/" + stem, include: ["httpMetadata"] });
+    const best = r.objects.sort((a, b) => b.uploaded - a.uploaded)[0];
+    if (best) o = await env.R2.get(best.key);
+    if (!o) throw fail(404, "科目データが見つかりません: " + name);
+    return new Response(o.body, { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  }
   return new Response(o.body, { headers: { "content-type": "application/json", "cache-control": "public, max-age=31536000, immutable" } });
 }
 function corsHeaders(req, env) {
@@ -1009,7 +1016,7 @@ async function admin(req, env, url) {
   if (p === "/site" && M === "GET") { // R2 に置いた科目データの一覧
     if (!env.R2) return json({ enabled: false, items: [] });
     const items = []; let cursor;
-    do { const r = await env.R2.list({ prefix: "site/", cursor, limit: 1000 }); items.push(...r.objects.map((o) => ({ name: o.key.slice(5), size: o.size }))); cursor = r.truncated ? r.cursor : null; } while (cursor);
+    do { const r = await env.R2.list({ prefix: "site/", cursor, limit: 1000 }); items.push(...r.objects.map((o) => ({ name: o.key.slice(5), size: o.size, at: o.uploaded.getTime() }))); cursor = r.truncated ? r.cursor : null; } while (cursor);
     return json({ enabled: true, items });
   }
   if (p.startsWith("/site/")) {

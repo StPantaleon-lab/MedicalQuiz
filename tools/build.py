@@ -60,6 +60,11 @@ def seal(key: bytes, obj) -> dict:
     return {"iv": b64(iv), "ct": b64(AESGCM(key).encrypt(iv, data, None))}
 
 
+def unseal(key: bytes, blob: dict):
+    data = AESGCM(key).decrypt(base64.b64decode(blob["iv"]), base64.b64decode(blob["ct"]), None)
+    return json.loads(gzip.decompress(data).decode("utf-8"))
+
+
 def root_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
@@ -861,298 +866,328 @@ def main():
             _pdfs.append(remote.list_pdfs())      # Worker に置いてある PDF の一覧は最初の1回だけ取る
         return _pdfs[0]
 
+    # 前回の目次（科目が作れなかったとき、その科目は前回のデータのまま公開するため）
+    prev_index, failed_subjects = {}, []
+    try:
+        _pm = json.loads((out / "meta.json").read_text("utf-8"))
+        if _pm.get("salt") == b64(salt):
+            prev_index = unseal(key, _pm["index"])
+    except Exception:  # noqa: BLE001
+        pass
     for subject in subjects:
-        path = notes.get(subject)
-        mg = Merger(subject)
-        units, lectures, ctx_parts = {}, [], []
-        n_drop = 0
-        nb = None
-        if path:
-            _t = time.time()
-            nb = load_notebook(path)
-            spent[(subject, "ノートの読み込み")] += time.time() - _t
-            # 列が見つからないシート → AIで列対応を推定して読み直す
-            if nb.sheet_problems:
-                col_map = {}
-                for kind, title, samples in nb.sheet_problems:
-                    m = ai.map_columns(kind, title, SHEETS[kind][1], samples)
-                    if m:
-                        col_map[kind] = m
-                        memos.columns(subject, kind, title, SHEETS[kind][1], samples, m, sha(kind, title, n=16))
-                    else:
-                        report_lines.append(f"[{subject}] シート「{title}」の列を特定できず読み飛ばしました")
-                if col_map:
-                    nb = load_notebook(path, col_map)
-            qs = nb.questions
-            # 資料からオリジナル問題を作る（ためた分も毎回出題に加える）
-            mats = QG.sheet_materials(subject, path, "ノート") + QG.file_materials(subject, slide_pre[subject][1])
-            materials_all += qg.material_list(mats)
-            try:
-                with step(subject, "オリジナル問題（資料の確認・生成）"):
-                    qg.run(subject, mats, [q for q in qs if q.kind in ("disease", "exam")])
-            except Exception as e:  # noqa: BLE001
-                report_lines.append(f"[{subject}] オリジナル問題の自動生成に失敗: {e}")
-            qs = qs + qg.load(subject)
-            if lecture_n > 0:
-                for lec in nb.lectures:
-                    qs.extend(ai.gen_lecture(subject, lec, lecture_n))
-            with step(subject, "講義スライド内の問題（図の切り出し）"):
-                qs = qs + slide_quiz(subject, nb, "")
-            with step(subject, "ノートの問題の整理・AI補修"):
-                kept, dropped = refine(qs, subject, "")
-            n_drop += len(dropped)
-            for q in kept:
-                mg.add(q, owner, "notes", 0)
-            nb_dropped = dropped        # 図の付け先が見つからないときに「ノートにはあるが出題から外れている」と説明するため
-            units.update(nb.units)
-            lectures += nb.lectures
-            ctx_parts.append(f"# 科目「{subject}」の学習ノート\n{notebook_text(path)}")
-        if not path:
-            mats = QG.file_materials(subject, slide_pre[subject][1])
-            materials_all += qg.material_list(mats)
-            try:
-                qg.run(subject, mats, [])
-            except Exception as e:  # noqa: BLE001
-                report_lines.append(f"[{subject}] オリジナル問題の自動生成に失敗: {e}")
-            gq, _ = refine(qg.load(subject), subject, "（AI生成）")
-            for q in gq:
-                mg.add(q, owner, "gen", 0)
-        n_add = n_mer = 0
-        if not path:
-            nb_dropped = []
-        for bt in [b for b in live if b.subject == subject]:
-            with step(subject, "追加データの読み込み（PDF など）"):
-                nbs, pqs = CB.load_batch(bt, cache_dir)
-            qs = [q for x in nbs for q in x.questions] + pqs + [q for x in nbs for q in slide_quiz(subject, x, f"（追加: {bt.user}）")]
-            for q in qs:
-                if bt.user != owner:
-                    q.seed = ""          # xlsx の演習記録はノートの持ち主の分だけ使う
-            with step(subject, "追加データの問題の整理・AI補修"):
-                kept, dropped = refine(qs, subject, f"（追加: {bt.user}）")
-            n_drop += len(dropped)
-            d0 = getattr(mg, "dups", 0)
-            _t = time.time()
-            for q in kept:
-                r = mg.add(q, bt.user, bt.id, bt.at)
-                bt.n_q += 1
-                bt.n_new += r == "new"
-                bt.n_merged += r == "merged"
-            spent[(subject, "統合（重複の判定）")] += time.time() - _t
-            # 答えが無いなどで使えない PDF の問題でも、画像は対応する既存の問題に付ける（図だけ補う目的の追加）
-            n_img = 0
-            got, miss = [], []
-            for q in dropped:
-                if getattr(q, "_from_pdf", False) and getattr(q, "_imgs", None):
-                    base = mg.find_similar(q, bt.id)
-                    if base is not None:
-                        mg.attach_images(q, [media.add(*(x if isinstance(x, tuple) else (x, ""))) for x in q._imgs], bt.id)
-                        n_img += 1
-                        got.append(f"問{q.source.rsplit('問', 1)[-1]}→{base.label or base.source}")
-                    elif "no_answer" in q.issues:
-                        miss.append(f"問{q.source.rsplit('問', 1)[-1]}")
-                        hid = mg.find_similar(q, bt.id, pool=nb_dropped) if nb_dropped else None
-                        if hid is not None:
-                            why = f"ノートの「{hid.label}」に当たりますが、その問題は出題から外れています（{', '.join(hid.issues) or '除外'}）。正答を補えば図も付きます"
+        try:
+            path = notes.get(subject)
+            mg = Merger(subject)
+            units, lectures, ctx_parts = {}, [], []
+            n_drop = 0
+            nb = None
+            if path:
+                _t = time.time()
+                nb = load_notebook(path)
+                spent[(subject, "ノートの読み込み")] += time.time() - _t
+                # 列が見つからないシート → AIで列対応を推定して読み直す
+                if nb.sheet_problems:
+                    col_map = {}
+                    for kind, title, samples in nb.sheet_problems:
+                        m = ai.map_columns(kind, title, SHEETS[kind][1], samples)
+                        if m:
+                            col_map[kind] = m
+                            memos.columns(subject, kind, title, SHEETS[kind][1], samples, m, sha(kind, title, n=16))
                         else:
-                            near, v = mg.closest(q, mg.qs)
-                            why = "同じ年度・問番号／似た文の既存の問題が見つかりませんでした" + (f"（一番近い: {near.label} 一致度 {v:.0%}）" if near is not None and v >= 0.15 else "")
-                        report_lines.append(f"[{subject}] 図の付け先なし（追加: {bt.user}） {q.label}: {why} | {getattr(q, '_ox_text', q.stem)[:50]!r}")
-            if got:
-                report_lines.append(f"[{subject}] 図を付けた（追加: {bt.user}） " + "、".join(got))
-            if n_img or miss:
-                bt.n_img = n_img
-                bt.report.append(f"既存の問題に図を付けた {n_img} 問" + (f"（付け先が見つからない {len(miss)} 問: {'・'.join(miss[:12])}{' ほか' if len(miss) > 12 else ''}）" if miss else ""))
-                n_drop -= n_img + len(miss)
-            n_add += bt.n_new
-            n_mer += bt.n_merged
-            n_dup = getattr(mg, "dups", 0) - d0
-            if n_dup:
-                bt.report.append(f"解説が既存と同じためまとめた {n_dup} 問"
-                                 + ("（ほぼ全問が既存と同じ＝同じノートの写しの可能性）" if n_dup >= 0.8 * max(bt.n_q, 1) else ""))
-            n_fig_only = len(got) + len(miss)
-            if len(dropped) - n_fig_only > 0:
-                bt.report.append(f"読み取れず除外 {len(dropped) - n_fig_only} 問")
-            if pqs and not getattr(bt, "watch", False):
-                ctx_parts.append(f"# 追加データ（{bt.user}・PDFの試験問題）\n" + "\n".join(
-                    f"- {q.source}: {q.stem} " + " ".join(f"{o.id}. {o.text}" for o in q.options) + (f" 【正解】{','.join(q.answer)}" if q.answer else "")
-                    for q in pqs))
-            for x in nbs:
-                for u, t in x.units.items():
-                    units.setdefault(u, t)
-                lectures += [l for l in x.lectures if l["unit"] not in {y["unit"] for y in lectures}]
-                ctx_parts.append(f"# 追加データ（{bt.user}）\n{notebook_text(x.path)}")
-            report_lines.append(f"[{subject}] 追加データ {bt.id}（{bt.user}）: {bt.n_q} 問（新規 {bt.n_new}・統合 {bt.n_merged}）"
-                                + (" / " + " / ".join(bt.report) if bt.report else ""))
-        for c in mg.conflicts:
-            report_lines.append(f"[{subject}] 要確認 {c}")
-        kept = mg.result()
+                            report_lines.append(f"[{subject}] シート「{title}」の列を特定できず読み飛ばしました")
+                    if col_map:
+                        nb = load_notebook(path, col_map)
+                qs = nb.questions
+                # 資料からオリジナル問題を作る（ためた分も毎回出題に加える）
+                mats = QG.sheet_materials(subject, path, "ノート") + QG.file_materials(subject, slide_pre[subject][1])
+                materials_all += qg.material_list(mats)
+                try:
+                    with step(subject, "オリジナル問題（資料の確認・生成）"):
+                        qg.run(subject, mats, [q for q in qs if q.kind in ("disease", "exam")])
+                except Exception as e:  # noqa: BLE001
+                    report_lines.append(f"[{subject}] オリジナル問題の自動生成に失敗: {e}")
+                qs = qs + qg.load(subject)
+                if lecture_n > 0:
+                    for lec in nb.lectures:
+                        qs.extend(ai.gen_lecture(subject, lec, lecture_n))
+                with step(subject, "講義スライド内の問題（図の切り出し）"):
+                    qs = qs + slide_quiz(subject, nb, "")
+                with step(subject, "ノートの問題の整理・AI補修"):
+                    kept, dropped = refine(qs, subject, "")
+                n_drop += len(dropped)
+                for q in kept:
+                    mg.add(q, owner, "notes", 0)
+                nb_dropped = dropped        # 図の付け先が見つからないときに「ノートにはあるが出題から外れている」と説明するため
+                units.update(nb.units)
+                lectures += nb.lectures
+                ctx_parts.append(f"# 科目「{subject}」の学習ノート\n{notebook_text(path)}")
+            if not path:
+                mats = QG.file_materials(subject, slide_pre[subject][1])
+                materials_all += qg.material_list(mats)
+                try:
+                    qg.run(subject, mats, [])
+                except Exception as e:  # noqa: BLE001
+                    report_lines.append(f"[{subject}] オリジナル問題の自動生成に失敗: {e}")
+                gq, _ = refine(qg.load(subject), subject, "（AI生成）")
+                for q in gq:
+                    mg.add(q, owner, "gen", 0)
+            n_add = n_mer = 0
+            if not path:
+                nb_dropped = []
+            for bt in [b for b in live if b.subject == subject]:
+                with step(subject, "追加データの読み込み（PDF など）"):
+                    nbs, pqs = CB.load_batch(bt, cache_dir)
+                qs = [q for x in nbs for q in x.questions] + pqs + [q for x in nbs for q in slide_quiz(subject, x, f"（追加: {bt.user}）")]
+                for q in qs:
+                    if bt.user != owner:
+                        q.seed = ""          # xlsx の演習記録はノートの持ち主の分だけ使う
+                with step(subject, "追加データの問題の整理・AI補修"):
+                    kept, dropped = refine(qs, subject, f"（追加: {bt.user}）")
+                n_drop += len(dropped)
+                d0 = getattr(mg, "dups", 0)
+                _t = time.time()
+                for q in kept:
+                    r = mg.add(q, bt.user, bt.id, bt.at)
+                    bt.n_q += 1
+                    bt.n_new += r == "new"
+                    bt.n_merged += r == "merged"
+                spent[(subject, "統合（重複の判定）")] += time.time() - _t
+                # 答えが無いなどで使えない PDF の問題でも、画像は対応する既存の問題に付ける（図だけ補う目的の追加）
+                n_img = 0
+                got, miss = [], []
+                for q in dropped:
+                    if getattr(q, "_from_pdf", False) and getattr(q, "_imgs", None):
+                        base = mg.find_similar(q, bt.id)
+                        if base is not None:
+                            mg.attach_images(q, [media.add(*(x if isinstance(x, tuple) else (x, ""))) for x in q._imgs], bt.id)
+                            n_img += 1
+                            got.append(f"問{q.source.rsplit('問', 1)[-1]}→{base.label or base.source}")
+                        elif "no_answer" in q.issues:
+                            miss.append(f"問{q.source.rsplit('問', 1)[-1]}")
+                            hid = mg.find_similar(q, bt.id, pool=nb_dropped) if nb_dropped else None
+                            if hid is not None:
+                                why = f"ノートの「{hid.label}」に当たりますが、その問題は出題から外れています（{', '.join(hid.issues) or '除外'}）。正答を補えば図も付きます"
+                            else:
+                                near, v = mg.closest(q, mg.qs)
+                                why = "同じ年度・問番号／似た文の既存の問題が見つかりませんでした" + (f"（一番近い: {near.label} 一致度 {v:.0%}）" if near is not None and v >= 0.15 else "")
+                            report_lines.append(f"[{subject}] 図の付け先なし（追加: {bt.user}） {q.label}: {why} | {getattr(q, '_ox_text', q.stem)[:50]!r}")
+                if got:
+                    report_lines.append(f"[{subject}] 図を付けた（追加: {bt.user}） " + "、".join(got))
+                if n_img or miss:
+                    bt.n_img = n_img
+                    bt.report.append(f"既存の問題に図を付けた {n_img} 問" + (f"（付け先が見つからない {len(miss)} 問: {'・'.join(miss[:12])}{' ほか' if len(miss) > 12 else ''}）" if miss else ""))
+                    n_drop -= n_img + len(miss)
+                n_add += bt.n_new
+                n_mer += bt.n_merged
+                n_dup = getattr(mg, "dups", 0) - d0
+                if n_dup:
+                    bt.report.append(f"解説が既存と同じためまとめた {n_dup} 問"
+                                     + ("（ほぼ全問が既存と同じ＝同じノートの写しの可能性）" if n_dup >= 0.8 * max(bt.n_q, 1) else ""))
+                n_fig_only = len(got) + len(miss)
+                if len(dropped) - n_fig_only > 0:
+                    bt.report.append(f"読み取れず除外 {len(dropped) - n_fig_only} 問")
+                if pqs and not getattr(bt, "watch", False):
+                    ctx_parts.append(f"# 追加データ（{bt.user}・PDFの試験問題）\n" + "\n".join(
+                        f"- {q.source}: {q.stem} " + " ".join(f"{o.id}. {o.text}" for o in q.options) + (f" 【正解】{','.join(q.answer)}" if q.answer else "")
+                        for q in pqs))
+                for x in nbs:
+                    for u, t in x.units.items():
+                        units.setdefault(u, t)
+                    lectures += [l for l in x.lectures if l["unit"] not in {y["unit"] for y in lectures}]
+                    ctx_parts.append(f"# 追加データ（{bt.user}）\n{notebook_text(x.path)}")
+                report_lines.append(f"[{subject}] 追加データ {bt.id}（{bt.user}）: {bt.n_q} 問（新規 {bt.n_new}・統合 {bt.n_merged}）"
+                                    + (" / " + " / ".join(bt.report) if bt.report else ""))
+            for c in mg.conflicts:
+                report_lines.append(f"[{subject}] 要確認 {c}")
+            kept = mg.result()
 
-        c = Counter(q.kind for q in kept)
-        by = Counter(q.fixed_by for q in kept if q.kind in ("past", "original", "written"))
-        print(f"{subject:<14}{c['past'] + c['kokushi'] + c['cbt']:>6}{c['original']:>7}{c['written']:>5}{c['disease']:>6}{c['exam']:>5}{c['lecture']:>6} | "
-              f"{by['rule']:>5}{by['ai']:>6}{n_drop:>5}{n_add:>5}{n_mer:>5}")
-        nb_units, nb_lectures = units, lectures
-        ctx_note = "\n\n".join(ctx_parts)
+            c = Counter(q.kind for q in kept)
+            by = Counter(q.fixed_by for q in kept if q.kind in ("past", "original", "written"))
+            print(f"{subject:<14}{c['past'] + c['kokushi'] + c['cbt']:>6}{c['original']:>7}{c['written']:>5}{c['disease']:>6}{c['exam']:>5}{c['lecture']:>6} | "
+                  f"{by['rule']:>5}{by['ai']:>6}{n_drop:>5}{n_add:>5}{n_mer:>5}")
+            nb_units, nb_lectures = units, lectures
+            ctx_note = "\n\n".join(ctx_parts)
 
-        # AI質問用の文脈（ノート全文＋講義資料）を Worker に置く
-        sfolder, sfiles = slide_pre[subject]
-        SL.assign_lectures(sfolder, sfiles, nb_lectures, nb_units)
-        ctx_slides = SL.context_text(sfiles)
-        slide_meta, slide_match = [], {}
-        if sfiles:
-            viewable = [f for f in sfiles if f.pdf]
-            slides_only = [f for f in viewable if not (f.rel.startswith("追加データ") or f.path.suffix.lower() in SL.DOCS)]
-            _t = time.time()
-            tf = SL.index_pages(slides_only)
-            spent[(subject, "スライドの索引")] += time.time() - _t
-            # 表示用 PDF を Worker に置く（内容が同じものは送らない）
-            uploaded = ensure_uploaded(viewable, subject)
-            shown = [f for f in viewable if f.id in uploaded or args.no_remote]
-            slide_meta = [{"id": f.id, "name": f.rel, "lec": f.lec, "pages": len(f.pages),
-                           **({"ref": 1} if f.rel.startswith("追加データ") or f.path.suffix.lower() in SL.DOCS else {})} for f in shown]
-            _ids = {id(g) for g in slides_only}
-            sl_shown = [f for f in shown if id(f) in _ids]   # 代表の関連ページは講義スライドから（参考資料は選択肢ごと・メモで使う）
-            _t = time.time()
-            msig = sha(subject, json.dumps(sorted([f.id, f.lec or ""] for f in sl_shown)), n=16)
-            for q in kept:
-                d_ = q.public()
-
-                def calc(d_=d_):
-                    # ファイルは ID で持つ（サイトで科目を付け替えても、どのファイルのどのページかは変わらない）
-                    return [[sl_shown[fi].id, p_, s_] for fi, p_, s_ in SL.match_question(d_, sl_shown, tf)]
-                m = memo(("m2", msig, sha(SL.question_text(d_), d_.get("unit") or "", n=20)), calc)
-                if m:
-                    slide_match[q.id] = m
-                    note_pages(m)
-            spent[(subject, "問題ごとの関連スライドページ")] += time.time() - _t
-        # ほかの資料群（家のサーバーなど）：この科目に割り当たった資料の中から、問題ごとの関連ページ
-        res_match: dict = defaultdict(dict)
-        for g in groups_[1:]:
-            gfs = [f for f in res_pre[g.key].get(subject, []) if f.pdf]
-            if not gfs:
-                continue
-            _t = time.time()
-            up = ensure_uploaded(gfs, subject, g.key)
-            gfs = [f for f in gfs if f.id in up or args.no_remote]
-            if gfs:
-                gtf = SL.index_pages(gfs)
-                gsig = sha(g.key, json.dumps(sorted(f.id for f in gfs)), n=16)
+            # AI質問用の文脈（ノート全文＋講義資料）を Worker に置く
+            sfolder, sfiles = slide_pre[subject]
+            SL.assign_lectures(sfolder, sfiles, nb_lectures, nb_units)
+            ctx_slides = SL.context_text(sfiles)
+            slide_meta, slide_match = [], {}
+            if sfiles:
+                viewable = [f for f in sfiles if f.pdf]
+                slides_only = [f for f in viewable if not (f.rel.startswith("追加データ") or f.path.suffix.lower() in SL.DOCS)]
+                _t = time.time()
+                tf = SL.index_pages(slides_only)
+                spent[(subject, "スライドの索引")] += time.time() - _t
+                # 表示用 PDF を Worker に置く（内容が同じものは送らない）
+                uploaded = ensure_uploaded(viewable, subject)
+                shown = [f for f in viewable if f.id in uploaded or args.no_remote]
+                slide_meta = [{"id": f.id, "name": f.rel, "lec": f.lec, "pages": len(f.pages),
+                               **({"ref": 1} if f.rel.startswith("追加データ") or f.path.suffix.lower() in SL.DOCS else {})} for f in shown]
+                _ids = {id(g) for g in slides_only}
+                sl_shown = [f for f in shown if id(f) in _ids]   # 代表の関連ページは講義スライドから（参考資料は選択肢ごと・メモで使う）
+                _t = time.time()
+                msig = sha(subject, json.dumps(sorted([f.id, f.lec or ""] for f in sl_shown)), n=16)
                 for q in kept:
                     d_ = q.public()
 
                     def calc(d_=d_):
-                        return [[gfs[fi].id, p_, s_] for fi, p_, s_ in SL.match_question(dict(d_, unit=""), gfs, gtf)]
-                    m = memo(("r", gsig, sha(SL.question_text(d_), n=20)), calc)
+                        # ファイルは ID で持つ（サイトで科目を付け替えても、どのファイルのどのページかは変わらない）
+                        return [[sl_shown[fi].id, p_, s_] for fi, p_, s_ in SL.match_question(d_, sl_shown, tf)]
+                    m = memo(("m2", msig, sha(SL.question_text(d_), d_.get("unit") or "", n=20)), calc)
                     if m:
-                        res_match[q.id][g.key] = m
+                        slide_match[q.id] = m
                         note_pages(m)
-            spent[(subject, f"資料群「{g.name}」の関連ページ")] += time.time() - _t
-            for f in sfiles:
-                report_lines.append(f"[{subject}] スライド {f.rel} → {f.lec or '講義不明'}"
-                                    f"{'（' + f.how + '）' if f.how else ''}{'' if f.pdf else '［文字のみ・表示なし］'}")
-            print(f"  講義スライド {len(sfiles)} ファイル（表示 {len(shown)}）、関連ページ付き {len(slide_match)} 問")
-        if remote.enabled and not args.no_remote:
-            ctx = ctx_note
-            if ctx_slides:
-                ctx += f"\n\n# 講義資料（スライド等の元ファイルから抽出）\n{ctx_slides}"
-            try:
-                with step(subject, "AI質問用の文脈の送信"):
-                    send_once(f"ctx/{subject}", ctx, lambda: remote.push_context(subject, ctx))
-                ctx_info[subject] = (len(ctx_note), len(ctx_slides))
-            except Exception as e:  # noqa: BLE001
-                report_lines.append(f"[{subject}] AI質問用の文脈を送れませんでした: {e}")
+                spent[(subject, "問題ごとの関連スライドページ")] += time.time() - _t
+            # ほかの資料群（家のサーバーなど）：この科目に割り当たった資料の中から、問題ごとの関連ページ
+            res_match: dict = defaultdict(dict)
+            for g in groups_[1:]:
+                gfs = [f for f in res_pre[g.key].get(subject, []) if f.pdf]
+                if not gfs:
+                    continue
+                _t = time.time()
+                up = ensure_uploaded(gfs, subject, g.key)
+                gfs = [f for f in gfs if f.id in up or args.no_remote]
+                if gfs:
+                    gtf = SL.index_pages(gfs)
+                    gsig = sha(g.key, json.dumps(sorted(f.id for f in gfs)), n=16)
+                    for q in kept:
+                        d_ = q.public()
 
-        # AI補足：本体に取り込まれたものを検出し、別ファイルに書き出す
-        sups = [x for x in sups_all if x.get("subject") == subject]
-        if sups:
-            normed = norm_for_match(ctx_note)
-            merged = {x["id"] for x in sups if len(norm_for_match(x.get("body", ""))) >= 20
-                      and norm_for_match(x["body"])[:40] in normed}
-            byid = {q.id: q for q in kept}
-            for x in sups:
-                q = byid.get(x.get("qid"))
-                x["label"] = q.label if q else ""
-            write_supplements(extra_dir / f"{subject}_AI補足.xlsx", subject, sups, merged)
-            newly = [i for i in merged if not next((x for x in sups if x["id"] == i), {}).get("merged")]
-            try:
-                remote.mark_merged(newly)
-            except Exception:  # noqa: BLE001
+                        def calc(d_=d_):
+                            return [[gfs[fi].id, p_, s_] for fi, p_, s_ in SL.match_question(dict(d_, unit=""), gfs, gtf)]
+                        m = memo(("r", gsig, sha(SL.question_text(d_), n=20)), calc)
+                        if m:
+                            res_match[q.id][g.key] = m
+                            note_pages(m)
+                spent[(subject, f"資料群「{g.name}」の関連ページ")] += time.time() - _t
+                for f in sfiles:
+                    report_lines.append(f"[{subject}] スライド {f.rel} → {f.lec or '講義不明'}"
+                                        f"{'（' + f.how + '）' if f.how else ''}{'' if f.pdf else '［文字のみ・表示なし］'}")
+                print(f"  講義スライド {len(sfiles)} ファイル（表示 {len(shown)}）、関連ページ付き {len(slide_match)} 問")
+            if remote.enabled and not args.no_remote:
+                ctx = ctx_note
+                if ctx_slides:
+                    ctx += f"\n\n# 講義資料（スライド等の元ファイルから抽出）\n{ctx_slides}"
+                try:
+                    with step(subject, "AI質問用の文脈の送信"):
+                        send_once(f"ctx/{subject}", ctx, lambda: remote.push_context(subject, ctx))
+                    ctx_info[subject] = (len(ctx_note), len(ctx_slides))
+                except Exception as e:  # noqa: BLE001
+                    report_lines.append(f"[{subject}] AI質問用の文脈を送れませんでした: {e}")
+
+            # AI補足：本体に取り込まれたものを検出し、別ファイルに書き出す
+            sups = [x for x in sups_all if x.get("subject") == subject]
+            if sups:
+                normed = norm_for_match(ctx_note)
+                merged = {x["id"] for x in sups if len(norm_for_match(x.get("body", ""))) >= 20
+                          and norm_for_match(x["body"])[:40] in normed}
+                byid = {q.id: q for q in kept}
+                for x in sups:
+                    q = byid.get(x.get("qid"))
+                    x["label"] = q.label if q else ""
+                write_supplements(extra_dir / f"{subject}_AI補足.xlsx", subject, sups, merged)
+                newly = [i for i in merged if not next((x for x in sups if x["id"] == i), {}).get("merged")]
+                try:
+                    remote.mark_merged(newly)
+                except Exception:  # noqa: BLE001
+                    pass
+                report_lines.append(f"[{subject}] AI補足 {len(sups)} 件（取り込み済 {len(merged)}）→ {extra_dir / (subject + '_AI補足.xlsx')}")
+
+            units = defaultdict(int)
+            for q in kept:
+                units[q.unit] += 1
+            unit_list = [{"id": u, "title": nb_units.get(u, ""), "count": units[u]} for u in sorted(units, key=unit_sort_key)]
+            pub = []
+            n_os = 0
+            _t = time.time()
+            for q in kept:
+                d = q.public()
+                if q.id in slide_match:
+                    d["sl"] = slide_match[q.id]
+                if res_match.get(q.id):
+                    d["rs"] = res_match[q.id]
+                # 選択肢ごとの参考スライド（全科目から一番近いページ。サイトで変更可）
+                os_ = {}
+                for oid, txt in SL.option_texts(d).items():
+                    hit = memo(("o", gidx.sig, subject, sha(txt, n=20)), lambda txt=txt: (gidx.search(txt, subject) or [None])[0])
+                    if hit:
+                        os_[oid] = hit[:2]
+                if os_:
+                    d["os"] = os_
+                    n_os += 1
+                bt_ = [x for x in getattr(q, "_bt", []) if x != "notes"]
+                if bt_:
+                    d["bt"] = bt_ + (["notes"] if "notes" in getattr(q, "_bt", []) else [])
+                pub.append(d)
+            spent[(subject, "選択肢ごとの参考スライド")] += time.time() - _t
+            if n_os:
+                print(f"  選択肢ごとの参考スライドを自動で割り当て: {n_os} 問")
+            _t = time.time()
+            bundle = {"subject": subject, "units": unit_list, "questions": pub, "slides": slide_meta}
+            fname = f"s_{sha(subject, n=12)}.json"
+            # GitHub は 100MB を超えるファイルを受け付けないので、大きい科目は約 40MB ごとに分ける
+            sizes = [len(json.dumps(d, ensure_ascii=False).encode()) for d in pub]
+            chunks, cur, tot = [], [], 0
+            for d, n in zip(pub, sizes):
+                if cur and tot + n > SPLIT_BYTES:
+                    chunks.append(cur); cur, tot = [], 0
+                cur.append(d); tot += n
+            chunks.append(cur)
+            stem = f"s_{sha(subject, n=12)}"
+            more, wh = [], set()
+            for i in range(1, len(chunks)):
+                f_, w_ = write_bundle(f"{stem}.{i}", {"subject": subject, "questions": chunks[i]})
+                more.append(f_); wh.add(w_)
+            main_b = {**bundle, "questions": chunks[0]} | ({"more": more} if more else {})
+            fname, w_ = write_bundle(stem, main_b)
+            wh.add(w_)
+            if wh == {"r2"}:   # 一部だけ R2 に置けなかったときは、まとめて GitHub 側へ
                 pass
-            report_lines.append(f"[{subject}] AI補足 {len(sups)} 件（取り込み済 {len(merged)}）→ {extra_dir / (subject + '_AI補足.xlsx')}")
+            elif "r2" in wh:
+                more = [write_bundle_gh(f"{stem}.{i}", {"subject": subject, "questions": chunks[i]}) for i in range(1, len(chunks))]
+                fname = write_bundle_gh(stem, {**bundle, "questions": chunks[0]} | ({"more": more} if more else {}))
+                wh = {"gh"}
+            if more:
+                print(f"  データが大きいので {len(chunks)} 個のファイルに分けました")
+            index["subjects"].append({"name": subject, "file": fname, "count": len(kept), "units": unit_list,
+                                      "source": path.name if path else "サイトから追加"} | ({"r2": 1} if wh == {"r2"} else {}))
+            if args.plain:
+                pd = cache_dir / "plain"
+                pd.mkdir(parents=True, exist_ok=True)
+                (pd / f"{subject}.json").write_text(json.dumps(bundle, ensure_ascii=False, indent=1), "utf-8")
+            spent[(subject, "暗号化・書き出し")] += time.time() - _t
 
-        units = defaultdict(int)
-        for q in kept:
-            units[q.unit] += 1
-        unit_list = [{"id": u, "title": nb_units.get(u, ""), "count": units[u]} for u in sorted(units, key=unit_sort_key)]
-        pub = []
-        n_os = 0
-        _t = time.time()
-        for q in kept:
-            d = q.public()
-            if q.id in slide_match:
-                d["sl"] = slide_match[q.id]
-            if res_match.get(q.id):
-                d["rs"] = res_match[q.id]
-            # 選択肢ごとの参考スライド（全科目から一番近いページ。サイトで変更可）
-            os_ = {}
-            for oid, txt in SL.option_texts(d).items():
-                hit = memo(("o", gidx.sig, subject, sha(txt, n=20)), lambda txt=txt: (gidx.search(txt, subject) or [None])[0])
-                if hit:
-                    os_[oid] = hit[:2]
-            if os_:
-                d["os"] = os_
-                n_os += 1
-            bt_ = [x for x in getattr(q, "_bt", []) if x != "notes"]
-            if bt_:
-                d["bt"] = bt_ + (["notes"] if "notes" in getattr(q, "_bt", []) else [])
-            pub.append(d)
-        spent[(subject, "選択肢ごとの参考スライド")] += time.time() - _t
-        if n_os:
-            print(f"  選択肢ごとの参考スライドを自動で割り当て: {n_os} 問")
-        _t = time.time()
-        bundle = {"subject": subject, "units": unit_list, "questions": pub, "slides": slide_meta}
-        fname = f"s_{sha(subject, n=12)}.json"
-        # GitHub は 100MB を超えるファイルを受け付けないので、大きい科目は約 40MB ごとに分ける
-        sizes = [len(json.dumps(d, ensure_ascii=False).encode()) for d in pub]
-        chunks, cur, tot = [], [], 0
-        for d, n in zip(pub, sizes):
-            if cur and tot + n > SPLIT_BYTES:
-                chunks.append(cur); cur, tot = [], 0
-            cur.append(d); tot += n
-        chunks.append(cur)
-        stem = f"s_{sha(subject, n=12)}"
-        more, wh = [], set()
-        for i in range(1, len(chunks)):
-            f_, w_ = write_bundle(f"{stem}.{i}", {"subject": subject, "questions": chunks[i]})
-            more.append(f_); wh.add(w_)
-        main_b = {**bundle, "questions": chunks[0]} | ({"more": more} if more else {})
-        fname, w_ = write_bundle(stem, main_b)
-        wh.add(w_)
-        if wh == {"r2"}:   # 一部だけ R2 に置けなかったときは、まとめて GitHub 側へ
-            pass
-        elif "r2" in wh:
-            more = [write_bundle_gh(f"{stem}.{i}", {"subject": subject, "questions": chunks[i]}) for i in range(1, len(chunks))]
-            fname = write_bundle_gh(stem, {**bundle, "questions": chunks[0]} | ({"more": more} if more else {}))
-            wh = {"gh"}
-        if more:
-            print(f"  データが大きいので {len(chunks)} 個のファイルに分けました")
-        index["subjects"].append({"name": subject, "file": fname, "count": len(kept), "units": unit_list,
-                                  "source": path.name if path else "サイトから追加"} | ({"r2": 1} if wh == {"r2"} else {}))
-        if args.plain:
-            pd = cache_dir / "plain"
-            pd.mkdir(parents=True, exist_ok=True)
-            (pd / f"{subject}.json").write_text(json.dumps(bundle, ensure_ascii=False, indent=1), "utf-8")
-        spent[(subject, "暗号化・書き出し")] += time.time() - _t
-
+        except Exception as e:  # noqa: BLE001  1つの科目の不具合で全体を止めない
+            import traceback
+            tb = traceback.format_exc().strip().splitlines()
+            index["subjects"] = [x for x in index["subjects"] if x.get("name") != subject]
+            prev = next((x for x in prev_index.get("subjects", []) if x.get("name") == subject), None)
+            stem = f"s_{sha(subject, n=12)}"
+            if prev:
+                index["subjects"].append(prev)
+                for f_ in out.glob(stem + "*.json"):
+                    files_written.add(f_.name)
+                for k_, v_ in site_map.items():
+                    if k_ == stem or k_.startswith(stem + "."):
+                        site_used.add(v_[1]); site_new[k_] = v_
+            msg = f"[{subject}] ※ 作れませんでした（{type(e).__name__}: {e}）" + ("→ 前回のデータのまま公開します" if prev else "→ この科目は今回は載りません")
+            print("  " + msg); print("    " + (tb[-3] if len(tb) >= 3 else "").strip())
+            report_lines.append(msg + " / " + " | ".join(t.strip() for t in tb[-4:]))
+            failed_subjects.append(subject)
+    if failed_subjects:
+        print(f"※ 作れなかった科目: {'、'.join(failed_subjects)}（ほかの科目は公開します。詳しくは build_report.txt）")
     # 古いファイルを掃除（分割ファイル s_xxx.N.json も）
     for p in out.glob("s_*.json"):
         if p.name not in files_written:
             p.unlink()
     if site_have is not None:
         index["data"] = remote.url.rstrip("/") + "/data/"
-        # R2 の古い科目データを消す。公開の入れ替わり中に古い目次から読まれることがあるので、前回の分は1回だけ残す
+        # R2 の古い科目データを消す。publish が重なったり push に失敗したりしても、公開中の目次が指すファイルを
+        # 消さないよう、置いてから SITE_KEEP_DAYS 日（既定 3 日）たったものだけ消す
         keep = site_used | {v[1] for v in site_map.values()}
-        gone = [n for n in site_have if n not in keep]
+        old_ms = (time.time() - float(os.environ.get("SITE_KEEP_DAYS", "3")) * 86400) * 1000
+        gone = [n for n, at in site_have.items() if n not in keep and at and at < old_ms]
         for n in gone:
             try:
                 remote.del_site(n)
