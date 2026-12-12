@@ -317,3 +317,9 @@ table.tb td.act { outline: 2px solid #2563eb; outline-offset: -2px; }
 .list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .list-item { text-align: left; width: 100%; padding: 8px 10px; line-height: 1.45; white-space: normal; }
 #sitesel { margin-left: 8px; font-size: 13px; padding: 2px 4px; max-width: 40vw; }
+
+/* メモの画像 */
+.mimgs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.mimg { max-width: 220px; max-height: 180px; border-radius: 6px; border: 1px solid var(--line, #ddd); cursor: zoom-in; object-fit: contain; background: #fff; }
+.mimg.pending { outline: 2px dashed #e0a000; outline-offset: 1px; }
+label.button { display: inline-flex; align-items: center; padding: 4px 10px; border: 1px solid var(--line, #ccc); border-radius: 8px; cursor: pointer; }

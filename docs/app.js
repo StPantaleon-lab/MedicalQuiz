@@ -145,9 +145,9 @@ async function call(method, path, body, raw = false) {
     method, body: body ? JSON.stringify(body) : undefined,
     headers: { "content-type": "application/json", "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "" },
   });
-  if (raw) { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status); return r; }
+  if (raw) { if (!r.ok) throw Object.assign(new Error((await r.json().catch(() => ({}))).error || r.status), { status: r.status }); return r; }
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(d.error || `HTTP ${r.status}`), { status: r.status });
   return d;
 }
 
@@ -636,11 +636,13 @@ function drawMemoLog(name, filter) { // 科目ページのメモ一覧（自分�
     ${list.map((m) => `<details class="qa memo-post"><summary><span class="muted small">${dt(m.updated || m.at)}${S.byId[m.qid]?.label ? " ・" + esc(S.byId[m.qid].label) : ""}</span>
       ${tab === "mine" ? (m.shared ? `<span class="tag">共有中</span>` : `<span class="tag gray">自分だけ</span>`) : ""} ${esc(memoTitle(m))}</summary>
       <div class="pre md" style="margin-top:6px">${md(m.body || "")}</div>
-      ${(m.refs || []).length ? `<div class="mrefs">${m.refs.map((r, i) => `<button class="chip small" data-mlref="${m.id}:${i}">${refIcon(r)} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
+      ${memoImgsHtml(m.refs)}
+      ${(m.refs || []).filter((r) => !isImgRef(r)).length ? `<div class="mrefs">${m.refs.map((r, i) => isImgRef(r) ? "" : `<button class="chip small" data-mlref="${m.id}:${i}">${refIcon(r)} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
       <div class="row end">${S.byId[m.qid] ? `<button class="ghost small" data-qaopen="${esc(m.qid)}">この問題を開く ›</button>` : `<span class="small muted">（問題が見つかりません）</span>`}</div></details>`).join("")}`;
   box.querySelectorAll("[data-mltab]").forEach((b) => (b.onclick = () => { S.memoTab = b.dataset.mltab; drawMemoLog(name, ""); }));
   const mf = $("#mlf", box);
   if (mf) mf.oninput = () => { const pos = mf.selectionStart; drawMemoLog(name, mf.value); const n = $("#mlf"); n.focus(); n.setSelectionRange(pos, pos); };
+  hydrateImgs(box);
   box.querySelectorAll("[data-mlref]").forEach((b) => (b.onclick = () => { const [id, i] = b.dataset.mlref.split(":"); const m = S.mposts.find((x) => x.id === +id); showRef(m?.refs[+i], S.byId[m.qid]); }));
   box.querySelectorAll("[data-qaopen]").forEach((b) => (b.onclick = () => openQuestion(b.dataset.qaopen)));
 }
@@ -1467,20 +1469,138 @@ function drawOptBar() { // スライド欄の上段：代表の参考スライ�
 }
 
 // ---------------------------------------------------------------- メモ（投稿形式。既定で全員に共有＝匿名。自分専用にも切り替えられる）
-async function pullMemoPosts() { S.mposts = (await call("GET", "/api/memoposts")).posts || []; }
+async function pullMemoPosts() { S.mposts = (await call("GET", "/api/memoposts")).posts || []; await mergePendingMemos(); flushOutbox(); }
 const memoTitle = (m) => m.title || (m.body || "").replace(/^[#>*\-\s]+/, "").split("\n")[0].slice(0, 40) || "（参照のみのメモ）";
 function memoCardHtml(m) {
   const d = new Date(m.updated || m.at).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
   return `<details class="qa memo-post${m.archived ? " arch" : ""}" data-mp="${m.id}" ${m._open ? "open" : ""}><summary><span class="muted small">${d}</span>
       ${m.mine ? (m.shared ? `<span class="tag">共有中</span>` : `<span class="tag gray">自分だけ</span>`) : `<span class="tag gray">みんな</span>`}
-      ${esc(memoTitle(m))}</summary>
+      ${m._pending ? `<span class="tag warn">未送信</span>` : ""} ${esc(memoTitle(m))}</summary>
     <div class="pre md" style="margin-top:6px">${md(m.body || "")}</div>
-    ${(m.refs || []).length ? `<div class="mrefs">${m.refs.map((r, i) => `<button class="chip small" data-mref="${m.id}:${i}">${refIcon(r)} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
+    ${memoImgsHtml(m.refs)}
+    ${(m.refs || []).filter((r) => !isImgRef(r)).length ? `<div class="mrefs">${m.refs.map((r, i) => isImgRef(r) ? "" : `<button class="chip small" data-mref="${m.id}:${i}">${refIcon(r)} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
     ${m.mine ? `<div class="row end" style="gap:6px">
       <button class="ghost small" data-mpe="${m.id}">編集</button>
       <button class="ghost small" data-mps="${m.id}">${m.shared ? "自分だけにする" : "みんなに共有"}</button>
       <button class="ghost small" data-mpd="${m.id}">削除</button></div>` : ""}</details>`;
 }
+// ---------------------------------------------------------------- 送れなかったメモ・画像の保管（端末の IndexedDB）
+// サーバーが上限・不調・オフラインで受け付けないときは、端末に保管して画面にはすぐ出し、あとで自動で送る
+const canRetry = (e) => !e.status || e.status === 429 || e.status >= 500;
+const OB = {
+  db: null,
+  async open() {
+    if (this.db) return this.db;
+    this.db = await new Promise((ok, ng) => { const r = indexedDB.open(SITE_NS + "mq-outbox", 1); r.onupgradeneeded = () => r.result.createObjectStore("items", { keyPath: "k" }); r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error); });
+    return this.db;
+  },
+  async tx(mode, f) { const db = await this.open(); return new Promise((ok, ng) => { const t = db.transaction("items", mode), st = t.objectStore("items"); const r = f(st); t.oncomplete = () => ok(r?.result); t.onerror = () => ng(t.error); }); },
+  put(x) { return this.tx("readwrite", (st) => st.put({ ...x, user: S.user })); },
+  del(k) { return this.tx("readwrite", (st) => st.delete(k)); },
+  async all() { return ((await this.tx("readonly", (st) => st.getAll())) || []).filter((x) => x.user === S.user).sort((a, b) => a.at - b.at); },
+};
+const isImgRef = (r) => r && r.t === "file" && /^image\//.test(r.type || "");
+async function shrinkMemoImage(file) { // 長辺 1600px・JPEG にして軽くする（GIF・小さい画像はそのまま）
+  if (!/^image\/(jpeg|png|webp|heic|heif)/.test(file.type) || file.size < 300 * 1024) return file;
+  try {
+    const bm = await createImageBitmap(file), k = Math.min(1, 1600 / Math.max(bm.width, bm.height));
+    const c = document.createElement("canvas"); c.width = Math.round(bm.width * k); c.height = Math.round(bm.height * k);
+    c.getContext("2d").drawImage(bm, 0, 0, c.width, c.height);
+    const b = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.85));
+    return b && b.size < file.size ? new File([b], file.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" }) : file;
+  } catch { return file; }
+}
+async function putMemoFile(f) {
+  const r = await fetch(`${S.api}/api/memofile`, { method: "PUT", body: f, headers: { "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "", "x-name": encodeURIComponent(f.name), "content-type": f.type || "application/octet-stream" } });
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || r.status), { status: r.status });
+  return j;
+}
+async function uploadMemoImage(file) { // → 参照（送れなければ端末に保管した「local:」の参照）
+  const f = await shrinkMemoImage(file);
+  if (f.size > 20 * 1048576) throw new Error(`${file.name} は 20MB を超えています`);
+  try { if (!S.online) throw new TypeError("offline"); const j = await putMemoFile(f); return { t: "file", id: j.id, title: f.name, type: f.type || j.type }; }
+  catch (e) {
+    if (!canRetry(e)) throw e;
+    const lid = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    await OB.put({ k: "img:" + lid, kind: "img", blob: f, name: f.name, type: f.type, at: Date.now() });
+    (S.mimgUrl ||= {})["local:" + lid] = URL.createObjectURL(f);
+    obNote();
+    return { t: "file", id: "local:" + lid, title: f.name, type: f.type };
+  }
+}
+function obNote() { toast("サーバーに送れないため、端末に保管しました（表示はされます）。送れるようになったら自動で送ります"); }
+async function memoImgUrl(id) { // メモの画像の表示用 URL
+  S.mimgUrl ||= {};
+  if (S.mimgUrl[id]) return S.mimgUrl[id];
+  if (id.startsWith("local:")) { const x = (await OB.all()).find((y) => y.k === "img:" + id.slice(6)); return x ? (S.mimgUrl[id] = URL.createObjectURL(x.blob)) : ""; }
+  const res = await call("GET", "/api/memofile/" + id, null, true);
+  return (S.mimgUrl[id] = URL.createObjectURL(await res.blob()));
+}
+const memoImgsHtml = (refs) => { const xs = (refs || []).filter(isImgRef); return xs.length ? `<div class="mimgs">${xs.map((r) => `<img class="mimg" data-mimg="${esc(r.id)}" alt="${esc(r.title || "")}" title="${esc(r.title || "")}${r.id.startsWith("local:") ? "（未送信）" : ""}">`).join("")}</div>` : ""; };
+function hydrateImgs(box) {
+  box.querySelectorAll("img[data-mimg]:not([src])").forEach(async (im) => {
+    try { im.src = await memoImgUrl(im.dataset.mimg); } catch { im.alt = "（画像を読めません）"; }
+    im.classList.toggle("pending", im.dataset.mimg.startsWith("local:"));
+    im.onclick = () => window.open(im.src, "_blank");
+  });
+}
+async function memoSaveOrQueue(op, payload, tempId) { // メモの保存。送れなければ端末に保管 → true（保管した）
+  try { if (!S.online) throw new TypeError("offline"); return { r: await call(op, "/api/memopost", payload) }; }
+  catch (e) {
+    if (!canRetry(e)) throw e;
+    await OB.put({ k: "memo:" + (op === "POST" ? tempId : payload.id), kind: "memo", op, payload, tempId, at: Date.now() });
+    return { queued: true };
+  }
+}
+let obBusy = false;
+async function flushOutbox() { // 保管しておいた画像 → メモの順に送る。送れなければ次の機会に
+  if (obBusy || !S.online || !S.user) return; obBusy = true;
+  let sent = 0;
+  try {
+    for (const x of [...(await OB.all()).filter((y) => y.kind === "img"), ...[0].map(() => null)]) {
+      if (x === null) { // 画像を送り終えたら、差し替え済みのメモを読み直して送る
+        for (const y of (await OB.all()).filter((z) => z.kind === "memo")) {
+          if (y.payload.refs?.some((r) => String(r.id).startsWith("local:"))) continue;
+          const r = await call(y.op, "/api/memopost", y.payload);
+          const m = (S.mposts || []).find((z) => z.id === (y.op === "POST" ? y.tempId : y.payload.id));
+          if (m) { if (y.op === "POST") m.id = r.id; delete m._pending; }
+          await OB.del(y.k); sent++;
+        }
+        continue;
+      }
+      if (x.kind === "img") {
+        const lid = "local:" + x.k.slice(4);
+        const j = await putMemoFile(new File([x.blob], x.name, { type: x.type }));
+        const fix = (refs) => { let ch = false; (refs || []).forEach((r) => { if (r.id === lid) { r.id = j.id; ch = true; } }); return ch; };
+        for (const y of await OB.all()) if (y.kind === "memo" && fix(y.payload.refs)) await OB.put(y);
+        for (const m of S.mposts || []) if (m.mine && fix(m.refs) && m.id > 0) await call("PUT", "/api/memopost", { id: m.id, refs: m.refs });
+        S.mimgUrl && (S.mimgUrl[j.id] = S.mimgUrl[lid]);
+        await OB.del(x.k); sent++;
+      } else if (x.kind === "memo") {
+        if (x.payload.refs?.some((r) => String(r.id).startsWith("local:"))) continue; // 画像がまだ
+        const r = await call(x.op, "/api/memopost", x.payload);
+        const m = (S.mposts || []).find((y) => y.id === (x.op === "POST" ? x.tempId : x.payload.id));
+        if (m) { if (x.op === "POST") m.id = r.id; delete m._pending; }
+        await OB.del(x.k); sent++;
+      }
+    }
+  } catch (e) { /* まだ送れない → 次の機会に */ }
+  finally { obBusy = false; }
+  if (sent) { toast(`保管していたメモ・画像を ${sent} 件送りました`); if (S.view === "quiz") try { renderQuestion(); } catch {} }
+}
+async function mergePendingMemos() { // サーバーから読み直したあとも、未送信のメモを表示に残す
+  try {
+    for (const x of await OB.all()) {
+      if (x.kind !== "memo") continue;
+      const p = x.payload, id = x.op === "POST" ? x.tempId : p.id, m = (S.mposts || []).find((y) => y.id === id);
+      if (m) Object.assign(m, { title: p.title ?? m.title, body: p.body ?? m.body, refs: p.refs ?? m.refs, shared: p.shared ?? m.shared, _pending: true });
+      else if (x.op === "POST") (S.mposts ||= []).unshift({ id, qid: p.qid, subject: p.subject, title: p.title || "", body: p.body || "", refs: p.refs || [], shared: p.shared, mine: true, at: x.at, updated: x.at, _pending: true });
+    }
+  } catch {}
+}
+setInterval(() => flushOutbox(), 60000);
+window.addEventListener("online", () => flushOutbox());
+
 const refIcon = (r) => ({ slide: "📎", qa: "💬", memo: "📝", sup: "🤖", file: "📄" })[r.t] || "📎";
 function mountMemo(box, q) {
   let edit = null; // { id?, title, body, refs, shared }
@@ -1492,10 +1612,12 @@ function mountMemo(box, q) {
       ${edit ? `<div class="medit">
         <input id="mtitle" placeholder="タイトル（なければ本文の冒頭がタイトルになります）" value="${esc(edit.title || "")}">
         <textarea id="mtext" rows="5" placeholder="本文（Markdown も使えます：# 見出し、- 箇条書き、**太字**、表 など）">${esc(edit.body || "")}</textarea>
-        <div class="mrefs">${edit.refs.map((r, i) => `<span class="mref"><button class="chip small" data-erf="${i}">${refIcon(r)} ${esc(r.title || r.t)}</button><button class="ghost small" data-erx="${i}" title="外す">✕</button></span>`).join("")}</div>
-        <div class="row" style="flex-wrap:wrap;gap:6px"><button class="small" id="madd">＋ 引用・参照・ファイル</button>
+        <div class="mimgs">${edit.refs.map((r, i) => isImgRef(r) ? `<span class="mref"><img class="mimg" data-mimg="${esc(r.id)}" alt="${esc(r.title || "")}"><button class="ghost small" data-erx="${i}" title="外す">✕</button></span>` : "").join("")}</div>
+        <div class="mrefs">${edit.refs.map((r, i) => isImgRef(r) ? "" : `<span class="mref"><button class="chip small" data-erf="${i}">${refIcon(r)} ${esc(r.title || r.t)}</button><button class="ghost small" data-erx="${i}" title="外す">✕</button></span>`).join("")}</div>
+        <div class="row" style="flex-wrap:wrap;gap:6px"><label class="small button" id="mimgl" title="端末の写真・画像を追加（文字欄への貼り付けでも追加できます）">🖼 画像を追加<input type="file" id="mimgf" accept="image/*" multiple hidden></label><button class="small" id="madd">＋ 引用・参照・ファイル</button>
           <label class="small"><input type="checkbox" id="mshared" ${edit.shared ? "checked" : ""}> みんなに共有（匿名）</label><span class="grow"></span>
           <button class="small" id="mcancel">やめる</button><button class="primary small" id="msave">保存</button></div></div>` : ""}</div>`;
+    hydrateImgs(box);
     const keep = () => { if (!edit) return; edit.title = $("#mtitle", box).value; edit.body = $("#mtext", box).value; edit.shared = $("#mshared", box).checked; };
     $("#mnew", box) && ($("#mnew", box).onclick = () => { edit = { title: "", body: "", refs: [], shared: true }; draw(); $("#mtext", box).focus(); });
     box.querySelectorAll("details[data-mp]").forEach((d) => (d.ontoggle = () => { const m = S.mposts.find((x) => x.id === +d.dataset.mp); if (m) m._open = d.open; }));
@@ -1503,29 +1625,48 @@ function mountMemo(box, q) {
     box.querySelectorAll("[data-mpe]").forEach((b) => (b.onclick = () => { const m = S.mposts.find((x) => x.id === +b.dataset.mpe); edit = { id: m.id, title: m.title || "", body: m.body || "", refs: [...(m.refs || [])], shared: m.shared }; draw(); }));
     box.querySelectorAll("[data-mps]").forEach((b) => (b.onclick = async () => {
       const m = S.mposts.find((x) => x.id === +b.dataset.mps);
+      if (m.id < 0) { m.shared = !m.shared; const it = (await OB.all()).find((y) => y.k === "memo:" + m.id); if (it) { it.payload.shared = m.shared; await OB.put(it); } return draw(); }
       try { await call("PUT", "/api/memopost", { id: m.id, shared: !m.shared }); m.shared = !m.shared; toast(m.shared ? "みんなに共有しました（匿名）" : "自分だけのメモにしました"); draw(); } catch (e) { toast("変更できません: " + e.message); }
     }));
     box.querySelectorAll("[data-mpd]").forEach((b) => (b.onclick = async () => {
       if (!confirm("このメモを削除しますか？")) return;
+      if (+b.dataset.mpd < 0) { await OB.del("memo:" + b.dataset.mpd); S.mposts = S.mposts.filter((x) => x.id !== +b.dataset.mpd); return draw(); } // 未送信のメモ
       try { await call("DELETE", "/api/memopost?id=" + b.dataset.mpd); S.mposts = S.mposts.filter((x) => x.id !== +b.dataset.mpd); draw(); } catch (e) { toast("削除できません: " + e.message); }
     }));
     if (!edit) return;
     box.querySelectorAll("[data-erx]").forEach((b) => (b.onclick = () => { keep(); edit.refs.splice(+b.dataset.erx, 1); draw(); }));
     box.querySelectorAll("[data-erf]").forEach((b) => (b.onclick = () => showRef(edit.refs[+b.dataset.erf], q)));
+    const addImgs = async (files) => {
+      keep();
+      for (const f of files) {
+        if (!/^image\//.test(f.type)) continue;
+        try { toast("画像を追加中…"); edit.refs.push(await uploadMemoImage(f)); } catch (e) { toast("追加できません: " + e.message); }
+      }
+      draw(); hydrateImgs(box);
+    };
+    $("#mimgf", box).onchange = (e) => addImgs([...e.target.files]);
+    $("#mtext", box).onpaste = (e) => { const fs = [...(e.clipboardData?.files || [])].filter((f) => /^image\//.test(f.type)); if (fs.length) { e.preventDefault(); addImgs(fs); } };
     $("#madd", box).onclick = () => { keep(); addRef(q, (r) => { if (!edit.refs.some((x) => x.t === r.t && x.id === r.id && x.file === r.file && x.page === r.page)) edit.refs.push(r); draw(); }, edit.id); };
     $("#mcancel", box).onclick = () => { edit = null; draw(); };
     $("#msave", box).onclick = async () => {
       keep();
       if (!edit.body.trim() && !edit.refs.length) return toast("メモが空です");
       try {
-        if (edit.id) {
-          await call("PUT", "/api/memopost", { id: edit.id, title: edit.title, body: edit.body, refs: edit.refs, shared: edit.shared });
-          Object.assign(S.mposts.find((x) => x.id === edit.id), { title: edit.title.trim(), body: edit.body, refs: edit.refs, shared: edit.shared, updated: now() });
+        // 画像が端末に保管中のときや、サーバーが受け付けないときは、メモも端末に保管して後で送る
+        const localImg = edit.refs.some((r) => String(r.id).startsWith("local:"));
+        let res;
+        if (edit.id && edit.id > 0) {
+          const pl_ = { id: edit.id, title: edit.title, body: edit.body, refs: edit.refs, shared: edit.shared };
+          res = localImg ? (await OB.put({ k: "memo:" + edit.id, kind: "memo", op: "PUT", payload: pl_, at: Date.now() }), { queued: true }) : await memoSaveOrQueue("PUT", pl_);
+          Object.assign(S.mposts.find((x) => x.id === edit.id), { title: edit.title.trim(), body: edit.body, refs: edit.refs, shared: edit.shared, updated: now(), _pending: !!res.queued });
         } else {
-          const r = await call("POST", "/api/memopost", { qid: q.id, subject: q.subject, title: edit.title, body: edit.body, refs: edit.refs, shared: edit.shared });
-          S.mposts.unshift({ id: r.id, qid: q.id, subject: q.subject, title: edit.title.trim(), body: edit.body, refs: edit.refs, shared: edit.shared, mine: true, at: now(), updated: now(), _open: true });
+          const tempId = edit.id || -Date.now(), pl_ = { qid: q.id, subject: q.subject, title: edit.title, body: edit.body, refs: edit.refs, shared: edit.shared };
+          res = localImg ? (await OB.put({ k: "memo:" + tempId, kind: "memo", op: "POST", payload: pl_, tempId, at: Date.now() }), { queued: true }) : await memoSaveOrQueue("POST", pl_, tempId);
+          S.mposts = (S.mposts || []).filter((x) => x.id !== tempId);
+          S.mposts.unshift({ id: res.queued ? tempId : res.r.id, qid: q.id, subject: q.subject, title: edit.title.trim(), body: edit.body, refs: edit.refs, shared: edit.shared, mine: true, at: now(), updated: now(), _open: true, _pending: !!res.queued });
         }
-        edit = null; draw(); toast("メモを保存しました");
+        edit = null; draw(); toast(res.queued ? "メモを端末に保管しました（表示されます）。送れるようになったら自動で送ります" : "メモを保存しました");
+        if (res.queued) flushOutbox();
       } catch (e) { toast("保存できません: " + e.message); }
     };
   };
