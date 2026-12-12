@@ -16,6 +16,7 @@ gdown のフォルダ取得は、一度辿ったフォルダを覚えていな�
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -122,6 +123,7 @@ def main() -> int:
 
     # フォルダ一覧で gdown が拾わない形のリンク（ショートカットの open?id= など）も拾い、
     # それでも分からないリンクは名前を表示する（黙って抜け落ちないように）
+    shortcuts: list = []
     parse = getattr(gf, "_parse_embedded_folder_view", None)
     if parse is not None:
         import re
@@ -148,6 +150,12 @@ def main() -> int:
                 if cid in have or cid == fid:
                     continue
                 label = t.get_text(strip=True)
+                # gdown が拾わない「open?id=」の形はショートカット。ショートカット自体はダウンロードできず
+                # （「Only the owner and editors can download」になる）、リンク先は元の場所から取っているので飛ばす
+                if "open?id=" in href and os.environ.get("GDRIVE_SHORTCUTS", "0") != "1":
+                    shortcuts.append(label)
+                    have.add(cid)
+                    continue
                 if "/folders/" in href or "folderview" in href:
                     children.append((cid, label, File.TYPE_FOLDER))
                 else:
@@ -207,6 +215,10 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001
         err = e
     finally:
+        if shortcuts:  # 以前ショートカットを取りに行って失敗した記録は消す（もう取りに行かない）
+            sc = set(shortcuts)
+            for k in [k for k in failed if Path(k).name in sc or Path(k).stem in sc]:
+                failed.pop(k)
         status["failed"] = failed
         status["at"] = int(time.time())
         try:
@@ -217,8 +229,8 @@ def main() -> int:
         print(f"  ✗ 取得できなかったファイル {len(failed)} 件（サイトの設定画面で「取り直す」を指定するまで、次からは取りにいきません）:", file=sys.stderr)
         for k, v in list(failed.items())[:30]:
             print(f"     - {k}: {v.get('err', '')[:120]}", file=sys.stderr)
-        print("  ※ ショートカットの元ファイルが「リンクを知っている全員」に共有されていないと取得できません。"
-              "続くときは元ファイルの共有設定を確認するか、ファイルをコピーしてフォルダに置いてください", file=sys.stderr)
+        print("  ※ ファイルが「リンクを知っている全員」に共有されていないか、閲覧者のダウンロードが禁止されていると取得できません。"
+              "元ファイルの共有設定を確認してください", file=sys.stderr)
     if err is not None and not failed:
         print(f"取得に失敗しました: {err}", file=sys.stderr)
         return 1
@@ -228,7 +240,8 @@ def main() -> int:
             p.rmdir()
         except OSError:
             pass
-    print(f"  取得 {stat['get']} 件／手元にあるためスキップ {stat['skip']} 件（フォルダ {len(seen)} 個）")
+    print(f"  取得 {stat['get']} 件／手元にあるためスキップ {stat['skip']} 件（フォルダ {len(seen)} 個）"
+          + (f"／ショートカット {len(shortcuts)} 件は飛ばしました（リンク先は元の場所から取得。取りに行くなら GDRIVE_SHORTCUTS=1）" if shortcuts else ""))
     return 0 if (res is not None or failed) else 1
 
 
