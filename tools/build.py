@@ -1298,8 +1298,20 @@ def main():
             rows_by = gidx.texts_by_subject()
             for k, v in extra_rows.items():
                 rows_by.setdefault(k, []).extend(v)
+            st_add = st_del = 0
             for subj, rows in rows_by.items():
-                send_once(f"stext2/{subj}", rows, lambda subj=subj, rows=rows: remote.put_stext(subj, rows))
+                def _put(subj=subj, rows=rows):
+                    nonlocal st_add, st_del
+                    a, d = remote.put_stext(subj, rows)
+                    st_add += a; st_del += d
+                try:
+                    send_once(f"stext3/{subj}", rows, _put)
+                except Exception as e:  # noqa: BLE001  D1 の上限など。次回また差分を送る
+                    print(f"  ※ 全科目検索用の文字を送れませんでした（{subj}）: {str(e)[:160]}")
+                    if "limit" in str(e).lower():
+                        break
+            if st_add or st_del:
+                print(f"全科目検索用の文字: 入れ替え {st_add} まとまり・削除 {st_del}（D1）")
             probs = [{"subject": s, "file": f, "why": why} for s, (fo, _) in slide_pre.items() for f, why in SL.PROBLEMS_BY.get(str(fo), [])]
             try:   # Worker に置けなかった資料も「取り直す」で指定できるように
                 for v_ in json.loads((cache_dir / "upload_failed.json").read_text("utf-8")).values():

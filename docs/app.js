@@ -140,11 +140,22 @@ async function open(blob, key = S.key) {
 }
 
 // ---------------------------------------------------------------- API
-async function call(method, path, body, raw = false) {
-  const r = await fetch(S.api + path, {
-    method, body: body ? JSON.stringify(body) : undefined,
-    headers: { "content-type": "application/json", "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "" },
-  });
+// サーバーに書き込めない（D1・KV の上限、不調、オフライン）ときに、端末に保管してあとで送れる操作
+const QUEUE_OK = (m, p) => m !== "GET" && /^\/api\/(override|fname|optpin|slidepin|respin|qlink|resassign|watch|refetch|aicfg|qgen|memopost|qa|supplement)(\?|$)/.test(p)
+  && !(m === "POST" && /^\/api\/(memopost|qa|supplement)(\?|$)/.test(p)); // 新規作成（ID が要る）は別の仕組み
+async function call(method, path, body, raw = false, opt = {}) {
+  let r;
+  try {
+    r = await fetch(S.api + path, {
+      method, body: body ? JSON.stringify(body) : undefined,
+      headers: { "content-type": "application/json", "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "" },
+    });
+  } catch (e) {
+    if (!opt.noQueue && QUEUE_OK(method, path)) return queueApi(method, path, body, "offline");
+    throw e;
+  }
+  if (!r.ok && !raw && !opt.noQueue && QUEUE_OK(method, path) && (r.status === 429 || r.status >= 500))
+    return queueApi(method, path, body, (await r.clone().json().catch(() => ({}))).error || `HTTP ${r.status}`);
   if (raw) { if (!r.ok) throw Object.assign(new Error((await r.json().catch(() => ({}))).error || r.status), { status: r.status }); return r; }
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(d.error || `HTTP ${r.status}`), { status: r.status });
@@ -254,7 +265,7 @@ async function connect() {
     S.online = true;
     await Promise.all([pullProgress(), pullOverrides(), pullSups(), pullQa(), pullPins(), pullContrib(), pullOptPins().catch(() => {}), pullMemoPosts().catch(() => {}),
       pullRes().catch(() => {}), pullResPins().catch(() => {}), pullFnames().catch(() => {}), pullLinks().catch(() => {})]);
-    applyRes(); applyLinks();
+    await replayQueued(); applyRes(); applyLinks(); flushOutbox();
     await pushProgress(true);
   } catch (e) {
     S.online = false;
@@ -636,8 +647,8 @@ function drawMemoLog(name, filter) { // 科目ページのメモ一覧（自分�
     ${list.map((m) => `<details class="qa memo-post"><summary><span class="muted small">${dt(m.updated || m.at)}${S.byId[m.qid]?.label ? " ・" + esc(S.byId[m.qid].label) : ""}</span>
       ${tab === "mine" ? (m.shared ? `<span class="tag">共有中</span>` : `<span class="tag gray">自分だけ</span>`) : ""} ${esc(memoTitle(m))}</summary>
       <div class="pre md" style="margin-top:6px">${md(m.body || "")}</div>
-      ${memoImgsHtml(m.refs)}
-      ${(m.refs || []).filter((r) => !isImgRef(r)).length ? `<div class="mrefs">${m.refs.map((r, i) => isImgRef(r) ? "" : `<button class="chip small" data-mlref="${m.id}:${i}">${refIcon(r)} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
+      ${memoImgsHtml(m.refs)}${linkCardsHtml(m.refs, "view")}
+      ${(m.refs || []).filter((r) => !isCardRef(r)).length ? `<div class="mrefs">${m.refs.map((r, i) => isCardRef(r) ? "" : `<button class="chip small" data-mlref="${m.id}:${i}">${refIcon(r)} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
       <div class="row end">${S.byId[m.qid] ? `<button class="ghost small" data-qaopen="${esc(m.qid)}">この問題を開く ›</button>` : `<span class="small muted">（問題が見つかりません）</span>`}</div></details>`).join("")}`;
   box.querySelectorAll("[data-mltab]").forEach((b) => (b.onclick = () => { S.memoTab = b.dataset.mltab; drawMemoLog(name, ""); }));
   const mf = $("#mlf", box);
@@ -1477,8 +1488,8 @@ function memoCardHtml(m) {
       ${m.mine ? (m.shared ? `<span class="tag">共有中</span>` : `<span class="tag gray">自分だけ</span>`) : `<span class="tag gray">みんな</span>`}
       ${m._pending ? `<span class="tag warn">未送信</span>` : ""} ${esc(memoTitle(m))}</summary>
     <div class="pre md" style="margin-top:6px">${md(m.body || "")}</div>
-    ${memoImgsHtml(m.refs)}
-    ${(m.refs || []).filter((r) => !isImgRef(r)).length ? `<div class="mrefs">${m.refs.map((r, i) => isImgRef(r) ? "" : `<button class="chip small" data-mref="${m.id}:${i}">${refIcon(r)} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
+    ${memoImgsHtml(m.refs)}${linkCardsHtml(m.refs, m.mine ? "mine" : "view", m.id)}
+    ${(m.refs || []).filter((r) => !isCardRef(r)).length ? `<div class="mrefs">${m.refs.map((r, i) => isCardRef(r) ? "" : `<button class="chip small" data-mref="${m.id}:${i}">${refIcon(r)} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
     ${m.mine ? `<div class="row end" style="gap:6px">
       <button class="ghost small" data-mpe="${m.id}">編集</button>
       <button class="ghost small" data-mps="${m.id}">${m.shared ? "自分だけにする" : "みんなに共有"}</button>
@@ -1524,11 +1535,36 @@ async function uploadMemoImage(file) { // → 参照（送れなければ端末�
     const lid = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     await OB.put({ k: "img:" + lid, kind: "img", blob: f, name: f.name, type: f.type, at: Date.now() });
     (S.mimgUrl ||= {})["local:" + lid] = URL.createObjectURL(f);
-    obNote();
+    obNote(e);
     return { t: "file", id: "local:" + lid, title: f.name, type: f.type };
   }
 }
-function obNote() { toast("サーバーに送れないため、端末に保管しました（表示はされます）。送れるようになったら自動で送ります"); }
+// 送れなかった理由と、いつ送られるかを伝える
+function obReason(e) {
+  const m = String(e?.message || e || "");
+  if (/D1|row write limit|rows? written/i.test(m)) return { kind: "limit", why: "サーバーのデータベース（D1）が、無料枠の「1日に書き込める量」の上限に達しています。" };
+  if (/KV|limit exceeded|put\(\) limit/i.test(m)) return { kind: "limit", why: "サーバーの保存領域（KV）が、無料枠の「1日に書き込める回数」の上限に達しています。" };
+  if (/offline|Failed to fetch|NetworkError|TypeError|Load failed/i.test(m) || (e && e.name === "TypeError")) return { kind: "net", why: "インターネットにつながっていないか、サーバーに届きません。" };
+  return { kind: "other", why: `サーバーが一時的に受け付けていません（${m.slice(0, 120)}）。` };
+}
+const OB_WHEN = {
+  limit: "上限は毎日 日本時間の朝9時（UTC 0時）に戻ります。9時以降にこのサイトを開くと自動で送られます（タイトル横の「⏳ 未送信」を押しても送れます）。",
+  net: "つながったら自動で送ります（タイトル横の「⏳ 未送信」を押しても送れます）。",
+  other: "少し時間をおいて自動で送り直します（タイトル横の「⏳ 未送信」を押しても送れます）。",
+};
+let obShown = {};
+function obNote(e) {
+  const r = obReason(e); S.obLast = r;
+  const msg = `${r.why}変更はこの端末に保管して、画面には反映しました。${OB_WHEN[r.kind]}`;
+  if (obShown[r.kind]) return setTimeout(() => toast("サーバーに送れないため端末に保管しました（" + (r.kind === "limit" ? "朝9時以降に自動で送ります" : "あとで自動で送ります") + "）"), 1200);
+  obShown[r.kind] = true; // その理由での1回目は、きちんと読める形で出す
+  setTimeout(() => {
+    const d = dialog(`<h3>⏳ まだサーバーに送れていません</h3><p>${esc(msg)}</p>
+      <p class="small muted">保管した変更は、この端末・このブラウザにだけあります。送られるまでは、ほかの人やほかの端末には見えません。ブラウザのデータ（履歴・サイトデータ）を消すと、送る前の変更も消えます。</p>
+      <div class="row end"><button class="primary" id="ok">わかりました</button></div>`);
+    $("#ok", d).onclick = () => d.close();
+  }, 600);
+}
 async function memoImgUrl(id) { // メモの画像の表示用 URL
   S.mimgUrl ||= {};
   if (S.mimgUrl[id]) return S.mimgUrl[id];
@@ -1549,12 +1585,51 @@ async function memoSaveOrQueue(op, payload, tempId) { // メモの保存。送�
   catch (e) {
     if (!canRetry(e)) throw e;
     await OB.put({ k: "memo:" + (op === "POST" ? tempId : payload.id), kind: "memo", op, payload, tempId, at: Date.now() });
+    obNote(e); obUpdate();
     return { queued: true };
   }
 }
+async function queueApi(method, path, body, reason) { // 同じ相手への操作は最後のものだけ残す
+  const who = body ? (body.qid || "") + "|" + (body.opt || body.g || "") + "|" + (body.fid || body.key || body.id || body.subject || "") : "";
+  await OB.put({ k: `api:${method} ${path}|${who}`, kind: "api", method, path, body, at: Date.now() });
+  replayApi({ method, path, body }); // 画面にはすぐ反映
+  obUpdate(); obNote(reason);
+  return { ok: true, queued: true };
+}
+function replayApi(x) { // 保管中の操作を、サーバーから読み直したデータに重ねる（再読み込みしても反映が消えないように）
+  const b = x.body || {}, path = x.path.split("?")[0], qs = new URLSearchParams(x.path.split("?")[1] || "");
+  try {
+    if (path === "/api/override") { if (x.method === "DELETE") revertLocal(qs.get("qid")); else applyOverride({ qid: b.qid, data: b.data, raw_hash: b.raw_hash }); }
+    else if (path === "/api/slidepin") { if (b.file) S.pins[b.qid] = b; else delete S.pins[b.qid]; }
+    else if (path === "/api/optpin") { if (b.file) S.optpins[b.qid + "|" + b.opt] = b; else delete S.optpins[b.qid + "|" + b.opt]; }
+    else if (path === "/api/respin") { if (b.file) (S.rpins ||= {})[b.qid + "|" + b.g] = b; else delete S.rpins?.[b.qid + "|" + b.g]; }
+    else if (path === "/api/qlink") { S.qlinks = (S.qlinks || []).filter((l) => !(l.qid === b.qid && l.subject === b.subject)); if (b.on) S.qlinks.push({ qid: b.qid, subject: b.subject }); }
+    else if (path === "/api/fname") { S.fnames ||= {}; if (b.name) S.fnames[b.fid] = b.name; else delete S.fnames[b.fid]; }
+    else if (path === "/api/resassign" && S.res) { S.res.assign ||= {}; if (b.subject === "") delete S.res.assign[b.key]; else S.res.assign[b.key] = b.subject; }
+    else if (path === "/api/memopost") {
+      const id = Number(b.id || qs.get("id")), m = (S.mposts || []).find((y) => y.id === id);
+      if (x.method === "DELETE") S.mposts = (S.mposts || []).filter((y) => y.id !== id);
+      else if (m) { for (const k of ["title", "body", "refs", "shared", "archived"]) if (b[k] !== undefined) m[k] = b[k]; m._pending = true; }
+    }
+    else if (path === "/api/qa") {
+      const id = Number(b.id || qs.get("id"));
+      if (x.method === "DELETE") S.qa = (S.qa || []).filter((y) => y.id !== id);
+      else { const a = (S.qa || []).find((y) => y.id === id); if (a) for (const k of ["title", "shared", "archived"]) if (b[k] !== undefined) a[k] = b[k]; }
+    }
+    else if (path === "/api/supplement" && x.method === "DELETE") S.sups = (S.sups || []).filter((y) => String(y.id) !== qs.get("id"));
+  } catch (e) { console.warn("replay", e); }
+}
+async function replayQueued() { try { for (const x of await OB.all()) if (x.kind === "api") replayApi(x); } catch {} obUpdate(); }
+async function obUpdate() { // タイトルの横に未送信の件数
+  let n = 0; try { n = (await OB.all()).length; } catch {}
+  let el = $("#obcount");
+  if (!el) { el = document.createElement("button"); el.id = "obcount"; el.className = "ghost small"; el.title = "サーバーに送れていない変更（送れるようになったら自動で送ります。押すと今すぐ試します）"; el.onclick = () => flushOutbox(true); $("#title").after(el); }
+  el.hidden = !n; el.textContent = `⏳ 未送信 ${n}`;
+  if (S.obLast) el.title = S.obLast.why + OB_WHEN[S.obLast.kind];
+}
 let obBusy = false;
-async function flushOutbox() { // 保管しておいた画像 → メモの順に送る。送れなければ次の機会に
-  if (obBusy || !S.online || !S.user) return; obBusy = true;
+async function flushOutbox(manual) { // 保管しておいた画像 → メモ → そのほかの操作の順に送る。送れなければ次の機会に
+  if (obBusy || !S.user || !S.api) return; obBusy = true;
   let sent = 0;
   try {
     for (const x of [...(await OB.all()).filter((y) => y.kind === "img"), ...[0].map(() => null)]) {
@@ -1564,6 +1639,11 @@ async function flushOutbox() { // 保管しておいた画像 → メモの順�
           const r = await call(y.op, "/api/memopost", y.payload);
           const m = (S.mposts || []).find((z) => z.id === (y.op === "POST" ? y.tempId : y.payload.id));
           if (m) { if (y.op === "POST") m.id = r.id; delete m._pending; }
+          await OB.del(y.k); sent++;
+        }
+        for (const y of (await OB.all()).filter((z) => z.kind === "api")) { // そのほかの操作（古い順）
+          try { await call(y.method, y.path, y.body, false, { noQueue: true }); }
+          catch (e) { if (canRetry(e)) throw e; toast(`送れなかった変更を取り消しました（${y.path}）: ${e.message}`); }
           await OB.del(y.k); sent++;
         }
         continue;
@@ -1584,9 +1664,9 @@ async function flushOutbox() { // 保管しておいた画像 → メモの順�
         await OB.del(x.k); sent++;
       }
     }
-  } catch (e) { /* まだ送れない → 次の機会に */ }
-  finally { obBusy = false; }
-  if (sent) { toast(`保管していたメモ・画像を ${sent} 件送りました`); if (S.view === "quiz") try { renderQuestion(); } catch {} }
+  } catch (e) { const r = obReason(e); S.obLast = r; if (manual) toast("まだ送れません。" + r.why + (r.kind === "limit" ? "朝9時以降にもう一度お試しください。" : "")); }
+  finally { obBusy = false; obUpdate(); }
+  if (sent) { toast(`保管していた変更を ${sent} 件サーバーに送りました`); if (S.view === "quiz") try { renderQuestion(); } catch {} }
 }
 async function mergePendingMemos() { // サーバーから読み直したあとも、未送信のメモを表示に残す
   try {
@@ -1601,7 +1681,29 @@ async function mergePendingMemos() { // サーバーから読み直したあと�
 setInterval(() => flushOutbox(), 60000);
 window.addEventListener("online", () => flushOutbox());
 
-const refIcon = (r) => ({ slide: "📎", qa: "💬", memo: "📝", sup: "🤖", file: "📄" })[r.t] || "📎";
+const refIcon = (r) => ({ slide: "📎", qa: "💬", memo: "📝", sup: "🤖", file: "📄", link: "🔗" })[r.t] || "📎";
+// ---------------------------------------------------------------- メモのリンク（画像のあるページはサムネイル付き）
+const isLinkRef = (r) => r && r.t === "link";
+const isCardRef = (r) => isImgRef(r) || isLinkRef(r); // チップではなく、絵・カードで出すもの
+async function makeLinkRef(raw) {
+  let u = String(raw || "").trim(); if (!u) return null;
+  if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+  try { u = new URL(u).href; } catch { throw new Error("URL が正しくありません"); }
+  let info = {};
+  try { info = await call("GET", "/api/linkinfo?url=" + encodeURIComponent(u)); } catch (e) { /* 読めなくてもリンクとしては残す */ }
+  const host = new URL(u).hostname.replace(/^www\./, "");
+  return { t: "link", id: u, url: u, title: info.title || decodeURIComponent(u.replace(/^https?:\/\/(www\.)?/, "")).slice(0, 120), thumb: info.thumb || "", site: info.site || host };
+}
+function linkCardsHtml(refs, mode, mid) { // mode: "view"（自分のメモなら画像を外せる） / "edit"
+  const xs = (refs || []).map((r, i) => [r, i]).filter(([r]) => isLinkRef(r));
+  if (!xs.length) return "";
+  return `<div class="mlinks">${xs.map(([r, i]) => `<div class="mlink">
+    <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">
+      ${r.thumb ? `<img src="${esc(r.thumb)}" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="this.remove()">` : ""}
+      <span class="mlt"><span class="mltt">${esc(r.title || r.url)}</span><span class="small muted">🔗 ${esc(r.site || "")}</span></span></a>
+    ${mode === "edit" ? `<span class="row" style="gap:4px">${r.thumb ? `<button class="ghost small" data-elt="${i}" title="サムネイルを消して、リンクだけにする">画像を外す</button>` : ""}<button class="ghost small" data-erx="${i}" title="外す">✕</button></span>`
+      : mode === "mine" && r.thumb ? `<button class="ghost small" data-mlt="${mid}:${i}" title="サムネイルを消して、リンクだけにする">画像を外す</button>` : ""}</div>`).join("")}</div>`;
+}
 function mountMemo(box, q) {
   let edit = null; // { id?, title, body, refs, shared }
   const posts = () => (S.mposts || []).filter((m) => m.qid === q.id);
@@ -1613,8 +1715,9 @@ function mountMemo(box, q) {
         <input id="mtitle" placeholder="タイトル（なければ本文の冒頭がタイトルになります）" value="${esc(edit.title || "")}">
         <textarea id="mtext" rows="5" placeholder="本文（Markdown も使えます：# 見出し、- 箇条書き、**太字**、表 など）">${esc(edit.body || "")}</textarea>
         <div class="mimgs">${edit.refs.map((r, i) => isImgRef(r) ? `<span class="mref"><img class="mimg" data-mimg="${esc(r.id)}" alt="${esc(r.title || "")}"><button class="ghost small" data-erx="${i}" title="外す">✕</button></span>` : "").join("")}</div>
-        <div class="mrefs">${edit.refs.map((r, i) => isImgRef(r) ? "" : `<span class="mref"><button class="chip small" data-erf="${i}">${refIcon(r)} ${esc(r.title || r.t)}</button><button class="ghost small" data-erx="${i}" title="外す">✕</button></span>`).join("")}</div>
-        <div class="row" style="flex-wrap:wrap;gap:6px"><label class="small button" id="mimgl" title="端末の写真・画像を追加（文字欄への貼り付けでも追加できます）">🖼 画像を追加<input type="file" id="mimgf" accept="image/*" multiple hidden></label><button class="small" id="madd">＋ 引用・参照・ファイル</button>
+        ${linkCardsHtml(edit.refs, "edit")}
+        <div class="mrefs">${edit.refs.map((r, i) => isCardRef(r) ? "" : `<span class="mref"><button class="chip small" data-erf="${i}">${refIcon(r)} ${esc(r.title || r.t)}</button><button class="ghost small" data-erx="${i}" title="外す">✕</button></span>`).join("")}</div>
+        <div class="row" style="flex-wrap:wrap;gap:6px"><label class="small button" id="mimgl" title="端末の写真・画像を追加（文字欄への貼り付けでも追加できます）">🖼 画像を追加<input type="file" id="mimgf" accept="image/*" multiple hidden></label><button class="small" id="mlink" title="ウェブページのリンク（Wikimedia Commons など画像のあるページはサムネイル付き）。文字欄に URL を貼っても追加できます">🔗 リンク</button><button class="small" id="madd">＋ 引用・参照・ファイル</button>
           <label class="small"><input type="checkbox" id="mshared" ${edit.shared ? "checked" : ""}> みんなに共有（匿名）</label><span class="grow"></span>
           <button class="small" id="mcancel">やめる</button><button class="primary small" id="msave">保存</button></div></div>` : ""}</div>`;
     hydrateImgs(box);
@@ -1622,6 +1725,15 @@ function mountMemo(box, q) {
     $("#mnew", box) && ($("#mnew", box).onclick = () => { edit = { title: "", body: "", refs: [], shared: true }; draw(); $("#mtext", box).focus(); });
     box.querySelectorAll("details[data-mp]").forEach((d) => (d.ontoggle = () => { const m = S.mposts.find((x) => x.id === +d.dataset.mp); if (m) m._open = d.open; }));
     box.querySelectorAll("[data-mref]").forEach((b) => (b.onclick = () => { const [id, i] = b.dataset.mref.split(":"); showRef(S.mposts.find((x) => x.id === +id)?.refs[+i], q); }));
+    box.querySelectorAll("[data-mlt]").forEach((b) => (b.onclick = async () => {
+      const [id, i] = b.dataset.mlt.split(":"), m = S.mposts.find((x) => x.id === +id); if (!m) return;
+      const refs = m.refs.map((r, j) => (j === +i ? { ...r, thumb: "" } : r));
+      try {
+        if (m.id < 0) { const it = (await OB.all()).find((y) => y.k === "memo:" + m.id); if (it) { it.payload.refs = refs; await OB.put(it); } }
+        else { const res = await memoSaveOrQueue("PUT", { id: m.id, refs }); if (res.queued) m._pending = true; }
+        m.refs = refs; draw(); toast("サムネイルを外して、リンクだけにしました");
+      } catch (e) { toast("変更できません: " + e.message); }
+    }));
     box.querySelectorAll("[data-mpe]").forEach((b) => (b.onclick = () => { const m = S.mposts.find((x) => x.id === +b.dataset.mpe); edit = { id: m.id, title: m.title || "", body: m.body || "", refs: [...(m.refs || [])], shared: m.shared }; draw(); }));
     box.querySelectorAll("[data-mps]").forEach((b) => (b.onclick = async () => {
       const m = S.mposts.find((x) => x.id === +b.dataset.mps);
@@ -1645,7 +1757,29 @@ function mountMemo(box, q) {
       draw(); hydrateImgs(box);
     };
     $("#mimgf", box).onchange = (e) => addImgs([...e.target.files]);
-    $("#mtext", box).onpaste = (e) => { const fs = [...(e.clipboardData?.files || [])].filter((f) => /^image\//.test(f.type)); if (fs.length) { e.preventDefault(); addImgs(fs); } };
+    const addLink = async (u) => {
+      keep(); toast("リンクの情報を読んでいます…");
+      try {
+        const r = await makeLinkRef(u); if (!r) return;
+        if (edit.refs.some((x) => isLinkRef(x) && x.url === r.url)) return toast("同じリンクがもうあります");
+        edit.refs.push(r); draw(); toast(r.thumb ? "リンクを追加しました（サムネイル付き）" : "リンクを追加しました");
+      } catch (e) { toast("追加できません: " + e.message); }
+    };
+    $("#mtext", box).onpaste = (e) => {
+      const fs = [...(e.clipboardData?.files || [])].filter((f) => /^image\//.test(f.type));
+      if (fs.length) { e.preventDefault(); return addImgs(fs); }
+      const t = (e.clipboardData?.getData("text") || "").trim(); // URL だけを貼ったらリンクとして追加
+      if (/^https?:\/\/\S+$/.test(t)) { e.preventDefault(); addLink(t); }
+    };
+    $("#mlink", box).onclick = () => {
+      const d = dialog(`<h3>リンクを追加</h3><p class="small muted">画像のあるページ（Wikimedia Commons・Wikipedia など）はサムネイルが付きます。要らなければあとで「画像を外す」でリンクだけにできます。</p>
+        <input id="lu" placeholder="https://commons.wikimedia.org/wiki/File:..." style="width:100%"><div class="row end" style="margin-top:8px;gap:6px"><button id="lc">やめる</button><button class="primary" id="lok">追加</button></div>`);
+      $("#lc", d).onclick = () => d.close();
+      $("#lok", d).onclick = () => { const u = $("#lu", d).value; d.close(); addLink(u); };
+      $("#lu", d).onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) $("#lok", d).click(); };
+      $("#lu", d).focus();
+    };
+    box.querySelectorAll("[data-elt]").forEach((b) => (b.onclick = () => { keep(); edit.refs[+b.dataset.elt].thumb = ""; draw(); }));
     $("#madd", box).onclick = () => { keep(); addRef(q, (r) => { if (!edit.refs.some((x) => x.t === r.t && x.id === r.id && x.file === r.file && x.page === r.page)) edit.refs.push(r); draw(); }, edit.id); };
     $("#mcancel", box).onclick = () => { edit = null; draw(); };
     $("#msave", box).onclick = async () => {
@@ -1665,7 +1799,7 @@ function mountMemo(box, q) {
           S.mposts = (S.mposts || []).filter((x) => x.id !== tempId);
           S.mposts.unshift({ id: res.queued ? tempId : res.r.id, qid: q.id, subject: q.subject, title: edit.title.trim(), body: edit.body, refs: edit.refs, shared: edit.shared, mine: true, at: now(), updated: now(), _open: true, _pending: !!res.queued });
         }
-        edit = null; draw(); toast(res.queued ? "メモを端末に保管しました（表示されます）。送れるようになったら自動で送ります" : "メモを保存しました");
+        edit = null; draw(); if (!res.queued) toast("メモを保存しました");
         if (res.queued) flushOutbox();
       } catch (e) { toast("保存できません: " + e.message); }
     };

@@ -95,12 +95,31 @@ class Remote:
             self._req("PUT", "/admin/cfg/" + urllib.parse.quote(name, safe="/"), data, timeout=180)
 
     def put_stext(self, subject: str, rows):
-        """全科目検索用の文字を D1 に置く。古い Worker なら従来の KV へ"""
+        """全科目検索用の文字を D1 に置く。1つの資料を最大40ページずつにまとめ、Worker にあるものと比べて
+        変わったまとまりだけを入れ替える（D1 の書き込みは1日10万行までなので）。→ (追加, 削除) の数"""
+        import hashlib
         import urllib.parse
-        try:
-            self._req("PUT", "/admin/stext/" + urllib.parse.quote(subject, safe=""), rows, timeout=600)
-        except Exception:  # noqa: BLE001
-            self.put_cfg_json(f"stext/{subject}", rows)
+        by_f: dict = {}
+        for r in rows:
+            by_f.setdefault(str(r["f"]), []).append((int(r.get("p") or 1), str(r.get("t") or "")))
+        chunks = {}
+        for f, ps in by_f.items():
+            ps.sort()
+            pages = {p: t for p, t in ps}
+            last = max(pages)
+            for p0 in range(1, last + 1, 40):
+                t = "\f".join(pages.get(p, "") for p in range(p0, min(last, p0 + 39) + 1))
+                if not t.replace("\f", "").strip():
+                    continue
+                cid = hashlib.sha1(f"{subject}|{f}|{p0}|{t}".encode("utf-8")).hexdigest()[:20]
+                chunks[cid] = {"cid": cid, "f": f, "p": p0, "t": t}
+        path = "/admin/stext2/" + urllib.parse.quote(subject, safe="")
+        have = set(self._req("GET", path).get("cids", []))
+        add = [c for k, c in chunks.items() if k not in have]
+        dele = [k for k in have if k not in chunks]
+        for i in range(0, max(len(add), len(dele)), 200):   # 1回の量を抑えて送る
+            self._req("POST", path, {"add": add[i:i + 200], "del": dele[i:i + 200]}, timeout=600)
+        return len(add), len(dele)
 
     def get_cfg_json(self, name: str, default=None):
         if not self.enabled:

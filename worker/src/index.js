@@ -31,6 +31,43 @@ export default {
   },
 };
 
+async function linkInfo(u) {
+  let target;
+  try { target = new URL(u); } catch { throw fail(400, "URL が正しくありません"); }
+  if (!/^https?:$/.test(target.protocol)) throw fail(400, "http(s) の URL だけです");
+  const host = target.hostname;
+  if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(host) || host.endsWith(".internal") || host.endsWith(".local")) throw fail(400, "このアドレスは使えません");
+  const out = { url: target.href, title: "", thumb: "", site: host.replace(/^www\./, "") };
+  if (!/\/wiki\//.test(target.pathname) && /\.(jpe?g|png|gif|webp|svg)(\?|$)/i.test(target.pathname)) { out.thumb = target.href; out.title = decodeURIComponent(target.pathname.split("/").pop()); return out; }
+  // Wikimedia Commons のファイルページは API で確実に画像を取る
+  const cm = host.endsWith("wikimedia.org") && target.pathname.match(/\/wiki\/(File:.+)$/);
+  if (cm) {
+    try {
+      const api = `https://commons.wikimedia.org/w/api.php?action=query&format=json&prop=imageinfo&iiprop=url&iiurlwidth=640&titles=${encodeURIComponent(decodeURIComponent(cm[1]))}`;
+      const j = await (await fetch(api, { headers: { "user-agent": "med-quiz-memo/1.0" } })).json();
+      const pg = Object.values(j?.query?.pages || {})[0];
+      out.thumb = pg?.imageinfo?.[0]?.thumburl || pg?.imageinfo?.[0]?.url || "";
+      out.title = (pg?.title || decodeURIComponent(cm[1])).replace(/^File:/, "");
+      if (out.thumb) return out;
+    } catch (e) {}
+  }
+  try {
+    const r = await fetch(target.href, { headers: { "user-agent": "Mozilla/5.0 (compatible; med-quiz-memo/1.0)", accept: "text/html,*/*" }, redirect: "follow" });
+    const ct = r.headers.get("content-type") || "";
+    if (ct.startsWith("image/")) { out.thumb = r.url; return out; }
+    if (!ct.includes("html")) return out;
+    const reader = r.body.getReader(); let html = "", n = 0; const dec = new TextDecoder();
+    while (n < 400000) { const { done, value } = await reader.read(); if (done) break; n += value.length; html += dec.decode(value, { stream: true }); if (/<\/head>/i.test(html)) break; }
+    reader.cancel().catch(() => {});
+    const meta = (k) => { const m = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${k}["'][^>]*>`, "i")); const c = m && m[0].match(/content=["']([^"']+)["']/i); return c ? c[1] : ""; };
+    const unesc = (t) => t.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;|&#039;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+    out.title = unesc(meta("og:title") || meta("twitter:title") || (html.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || "").trim().slice(0, 200);
+    const img = meta("og:image") || meta("og:image:url") || meta("twitter:image") || meta("twitter:image:src");
+    if (img) { try { out.thumb = new URL(unesc(img), r.url).href; } catch (e) {} }
+    out.site = unesc(meta("og:site_name")) || out.site;
+  } catch (e) { out.error = "ページを読めませんでした"; }
+  return out;
+}
 // 科目データ（暗号化済み）を R2 から配る。名前に中身のハッシュが入っているので、ずっとキャッシュしてよい
 const SITE_RE = /^s_[0-9a-f]{12}(?:\.\d+)?_[0-9a-f]{10}\.json$/;
 async function siteData(env, name) {
@@ -329,17 +366,31 @@ async function api(req, env, url) {
   }
 
   // ------------------------------------------------ 全科目のスライド・資料から文字検索
+  // メモに付けるリンクの情報（タイトル・サムネイル画像）。ブラウザからは他のサイトを直接読めないので Worker が代わりに読む
+  if (p === "/linkinfo" && M === "GET") return json(await linkInfo(String(url.searchParams.get("url") || "")));
   if (p === "/slidesearch" && M === "GET") {
     const q = (url.searchParams.get("q") || "").trim().toLowerCase();
     if (q.length < 2) return json({ hits: [] });
     const words = q.split(/\s+/).filter(Boolean).slice(0, 5), hits = [];
-    // D1 に置いた文字から探す（大きな資料でも Worker の CPU・メモリの上限に当たらない）
+    // D1 に置いた文字から探す。1行＝1つの資料の最大40ページ分（行数を減らして、D1 の読み書きの無料枠を節約）
     try {
       const esc_ = (w) => "%" + w.replace(/[\\%_]/g, (c) => "\\" + c) + "%";
-      const { results } = await env.DB.prepare(`SELECT subject, f, p, substr(t, max(1, instr(lower(t), ?1) - 30), 90) AS s FROM stext_rows WHERE ${words.map((_, i) => `lower(t) LIKE ?${i + 2} ESCAPE '\\'`).join(" AND ")} LIMIT 200`)
-        .bind(words[0], ...words.map(esc_)).all();
-      const n = await env.DB.prepare("SELECT 1 FROM stext_rows LIMIT 1").first();
-      if (n) return json({ hits: results });
+      const { results } = await env.DB.prepare(`SELECT subject, f, p, t FROM stext_chunks WHERE ${words.map((_, i) => `lower(t) LIKE ?${i + 1} ESCAPE '\\'`).join(" AND ")} LIMIT 300`)
+        .bind(...words.map(esc_)).all();
+      const n = results.length || (await env.DB.prepare("SELECT 1 FROM stext_chunks LIMIT 1").first());
+      if (n) {
+        for (const r of results) { // 当たった資料の中で、ページごとに探す
+          r.t.split("\f").forEach((pg, k) => {
+            if (hits.length >= 200) return;
+            const t = pg.toLowerCase();
+            if (!words.every((w) => t.includes(w))) return;
+            const i = t.indexOf(words[0]);
+            hits.push({ subject: r.subject, f: r.f, p: r.p + k, s: pg.slice(Math.max(0, i - 30), i + 60) });
+          });
+          if (hits.length >= 200) break;
+        }
+        return json({ hits });
+      }
     } catch (e) { /* まだ D1 に移していない（古い publish）→ 従来の方法 */ }
     for (const subj of JSON.parse((await kget(env, "cfg:stext_list")) || "[]")) {
       const rows = JSON.parse((await kget(env, "stext:" + subj)) || "[]");
@@ -507,7 +558,8 @@ async function api(req, env, url) {
   if (p === "/memopost" && (M === "POST" || M === "PUT")) {
     await extraMigrate(env);
     const refs = (r) => (Array.isArray(r) ? r : []).slice(0, 40).map((x) => ({
-      t: ["slide", "qa", "memo", "sup", "file"].includes(x.t) ? x.t : "slide",
+      t: ["slide", "qa", "memo", "sup", "file", "link"].includes(x.t) ? x.t : "slide",
+      ...(x.t === "link" ? { url: /^https?:\/\//.test(x.url || "") ? String(x.url).slice(0, 1000) : "", thumb: /^https?:\/\//.test(x.thumb || "") ? String(x.thumb).slice(0, 1000) : "", site: String(x.site || "").slice(0, 100) } : {}),
       id: String(x.id ?? "").slice(0, 200), file: String(x.file || "").slice(0, 100), page: Number(x.page) || 1,
       subject: String(x.subject || "").slice(0, 100), title: String(x.title || "").slice(0, 200), type: String(x.type || "").slice(0, 80) }));
     if (M === "POST") {
@@ -1049,15 +1101,23 @@ async function admin(req, env, url) {
     }
     if (M === "POST" && q.get("abort")) { await env.R2.resumeMultipartUpload(key, q.get("abort")).abort().catch(() => {}); return json({ ok: true }); }
   }
-  if (p.startsWith("/stext/") && M === "PUT") { // 全科目検索用の文字（科目ごとに入れ替え）
-    const subj = decodeURIComponent(p.slice(7));
-    const rows = await req.json();
-    await env.DB.prepare("CREATE TABLE IF NOT EXISTS stext_rows (subject TEXT NOT NULL, f TEXT, p INTEGER, t TEXT)").run();
-    await env.DB.prepare("CREATE INDEX IF NOT EXISTS stext_rows_subj ON stext_rows (subject)").run();
-    const st = [env.DB.prepare("DELETE FROM stext_rows WHERE subject = ?").bind(subj)];
-    for (const r of rows) st.push(env.DB.prepare("INSERT INTO stext_rows (subject, f, p, t) VALUES (?,?,?,?)").bind(subj, String(r.f), Number(r.p) || 0, String(r.t || "").slice(0, 4000)));
-    for (let i = 0; i < st.length; i += 200) await env.DB.batch(st.slice(i, i + 200));
-    return json({ ok: true, n: rows.length });
+  // 全科目検索用の文字。変わったまとまり（チャンク）だけを入れ替える（D1 の書き込みは1日10万行まで）
+  if (p.startsWith("/stext2/")) {
+    const subj = decodeURIComponent(p.slice(8));
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS stext_chunks (cid TEXT PRIMARY KEY, subject TEXT NOT NULL, f TEXT, p INTEGER, t TEXT)").run();
+    if (M === "GET") {
+      const { results } = await env.DB.prepare("SELECT cid FROM stext_chunks WHERE subject = ?").bind(subj).all();
+      return json({ cids: results.map((r) => r.cid) });
+    }
+    if (M === "POST") {
+      const body = await req.json(), st = [];
+      for (const c of body.del || []) st.push(env.DB.prepare("DELETE FROM stext_chunks WHERE cid = ?").bind(String(c)));
+      for (const r of body.add || []) st.push(env.DB.prepare("INSERT OR REPLACE INTO stext_chunks (cid, subject, f, p, t) VALUES (?,?,?,?,?)").bind(String(r.cid), subj, String(r.f), Number(r.p) || 1, String(r.t || "").slice(0, 200000)));
+      for (let i = 0; i < st.length; i += 100) await env.DB.batch(st.slice(i, i + 100));
+      // 以前の1ページ1行の表は消す（行ごとに消すと書き込みに数えられるので、表ごと消す）
+      await env.DB.prepare("DROP TABLE IF EXISTS stext_rows").run();
+      return json({ ok: true });
+    }
   }
   if (p === "/site" && M === "GET") { // R2 に置いた科目データの一覧
     if (!env.R2) return json({ enabled: false, items: [] });

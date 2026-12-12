@@ -323,3 +323,12 @@ table.tb td.act { outline: 2px solid #2563eb; outline-offset: -2px; }
 .mimg { max-width: 220px; max-height: 180px; border-radius: 6px; border: 1px solid var(--line, #ddd); cursor: zoom-in; object-fit: contain; background: #fff; }
 .mimg.pending { outline: 2px dashed #e0a000; outline-offset: 1px; }
 label.button { display: inline-flex; align-items: center; padding: 4px 10px; border: 1px solid var(--line, #ccc); border-radius: 8px; cursor: pointer; }
+
+/* メモのリンク（サムネイル付きカード） */
+.mlinks { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.mlink { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line, #ddd); border-radius: 8px; padding: 6px; }
+.mlink a { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; text-decoration: none; color: inherit; }
+.mlink img { width: 96px; height: 72px; object-fit: cover; border-radius: 4px; flex: none; background: #f3f3f3; }
+.mlt { display: flex; flex-direction: column; min-width: 0; }
+.mltt { font-weight: 600; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+#obcount { margin-left: 8px; color: #a06a00; }
