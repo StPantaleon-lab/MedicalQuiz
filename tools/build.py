@@ -47,6 +47,9 @@ def b64(b: bytes) -> str:
     return base64.b64encode(b).decode("ascii")
 
 
+SPLIT_BYTES = int(float(os.environ.get("SPLIT_MB", "25")) * 1048576)  # 1ファイルの目安（暗号化・base64 で約 1.4 倍になる）
+
+
 def derive(password: str, salt: bytes) -> bytes:
     return PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=ITER).derive(password.encode("utf-8"))
 
@@ -251,6 +254,47 @@ def main():
              "owner": os.environ.get("NOTE_OWNER", "") or None,
              "show_kinds": [k.strip().lower() for k in os.environ.get("SHOW_KINDS", "").split(",") if k.strip()]}
     files_written = set()
+    # 科目データの置き場: R2 が使えれば R2（GitHub には目次の meta.json だけ）。SITE_STORE=github で従来どおり
+    site_have = None
+    if remote.enabled and not args.no_remote and os.environ.get("SITE_STORE", "auto").lower() != "github":
+        site_have = remote.site_list()
+    site_used, site_sent = set(), 0
+
+    def write_bundle_gh(stem: str, obj) -> str:
+        name = f"{stem}.json"
+        (out / name).write_text(json.dumps(seal(key, obj)), "utf-8")
+        files_written.add(name)
+        return name
+
+    def write_bundle(stem: str, obj) -> tuple:
+        """暗号化して書く。→ (ファイル名, "r2" か "gh")。R2 に送れなければ docs/data に置く"""
+        nonlocal site_sent
+        raw = json.dumps(seal(key, obj)).encode("utf-8")
+        if site_have is not None:
+            name = f"{stem}_{hashlib.sha1(raw).hexdigest()[:10]}.json"
+            # 同じ中身なら前回のファイルを使う（暗号化は毎回 iv が変わるので、平文のハッシュで判定）
+            pk = hashlib.sha1(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+            old = site_map.get(stem)
+            if old and old[0] == pk and old[1] in site_have:
+                site_used.add(old[1]); site_new[stem] = old
+                return old[1], "r2"
+            try:
+                remote.put_site(name, raw)
+                site_used.add(name); site_new[stem] = (pk, name); site_sent += 1
+                return name, "r2"
+            except Exception as e:  # noqa: BLE001
+                print(f"  ※ 科目データを R2 に置けませんでした（GitHub に置きます）: {e}")
+        name = f"{stem}.json"
+        (out / name).write_bytes(raw)
+        files_written.add(name)
+        return name, "gh"
+
+    site_map_f = Path(args.cache) / "site_files.json"
+    try:
+        site_map = {k: tuple(v) for k, v in json.loads(site_map_f.read_text("utf-8")).items()}
+    except Exception:  # noqa: BLE001
+        site_map = {}
+    site_new: dict = {}
 
     owner = os.environ.get("NOTE_OWNER", "") or "ノート"
     # パスワード情報は最初に送る（後半で KV の上限に達しても、ログインできなくならないように）。中身が同じなら送らない
@@ -1068,20 +1112,56 @@ def main():
         _t = time.time()
         bundle = {"subject": subject, "units": unit_list, "questions": pub, "slides": slide_meta}
         fname = f"s_{sha(subject, n=12)}.json"
-        (out / fname).write_text(json.dumps(seal(key, bundle)), "utf-8")
-        files_written.add(fname)
+        # GitHub は 100MB を超えるファイルを受け付けないので、大きい科目は約 40MB ごとに分ける
+        sizes = [len(json.dumps(d, ensure_ascii=False).encode()) for d in pub]
+        chunks, cur, tot = [], [], 0
+        for d, n in zip(pub, sizes):
+            if cur and tot + n > SPLIT_BYTES:
+                chunks.append(cur); cur, tot = [], 0
+            cur.append(d); tot += n
+        chunks.append(cur)
+        stem = f"s_{sha(subject, n=12)}"
+        more, wh = [], set()
+        for i in range(1, len(chunks)):
+            f_, w_ = write_bundle(f"{stem}.{i}", {"subject": subject, "questions": chunks[i]})
+            more.append(f_); wh.add(w_)
+        main_b = {**bundle, "questions": chunks[0]} | ({"more": more} if more else {})
+        fname, w_ = write_bundle(stem, main_b)
+        wh.add(w_)
+        if wh == {"r2"}:   # 一部だけ R2 に置けなかったときは、まとめて GitHub 側へ
+            pass
+        elif "r2" in wh:
+            more = [write_bundle_gh(f"{stem}.{i}", {"subject": subject, "questions": chunks[i]}) for i in range(1, len(chunks))]
+            fname = write_bundle_gh(stem, {**bundle, "questions": chunks[0]} | ({"more": more} if more else {}))
+            wh = {"gh"}
+        if more:
+            print(f"  データが大きいので {len(chunks)} 個のファイルに分けました")
         index["subjects"].append({"name": subject, "file": fname, "count": len(kept), "units": unit_list,
-                                  "source": path.name if path else "サイトから追加"})
+                                  "source": path.name if path else "サイトから追加"} | ({"r2": 1} if wh == {"r2"} else {}))
         if args.plain:
             pd = cache_dir / "plain"
             pd.mkdir(parents=True, exist_ok=True)
             (pd / f"{subject}.json").write_text(json.dumps(bundle, ensure_ascii=False, indent=1), "utf-8")
         spent[(subject, "暗号化・書き出し")] += time.time() - _t
 
-    # 古いファイルを掃除
+    # 古いファイルを掃除（分割ファイル s_xxx.N.json も）
     for p in out.glob("s_*.json"):
         if p.name not in files_written:
             p.unlink()
+    if site_have is not None:
+        index["data"] = remote.url.rstrip("/") + "/data/"
+        # R2 の古い科目データを消す。公開の入れ替わり中に古い目次から読まれることがあるので、前回の分は1回だけ残す
+        keep = site_used | {v[1] for v in site_map.values()}
+        gone = [n for n in site_have if n not in keep]
+        for n in gone:
+            try:
+                remote.del_site(n)
+            except Exception:  # noqa: BLE001
+                pass
+        site_map_f.parent.mkdir(parents=True, exist_ok=True)
+        site_map_f.write_text(json.dumps(site_new), "utf-8")
+        n_r2 = sum(1 for x in index["subjects"] if x.get("r2"))
+        print(f"科目データ: R2 に {n_r2}/{len(index['subjects'])} 科目（今回送ったファイル {site_sent}・消した古いファイル {len(gone)}）。GitHub には目次だけ")
     report_lines += qg.report
     for line in qg.report:
         print(line)

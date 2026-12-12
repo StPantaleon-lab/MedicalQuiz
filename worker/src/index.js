@@ -19,6 +19,7 @@ export default {
     try {
       let res;
       if (url.pathname.startsWith("/admin/")) res = await admin(req, env, url);
+      else if (url.pathname.startsWith("/data/") && req.method === "GET") res = await siteData(env, url.pathname.slice(6));
       else if (url.pathname.startsWith("/api/")) res = await api(req, env, url);
       else res = json({ ok: true, name: "med-quiz-api" });
       for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
@@ -30,6 +31,14 @@ export default {
   },
 };
 
+// 科目データ（暗号化済み）を R2 から配る。名前に中身のハッシュが入っているので、ずっとキャッシュしてよい
+const SITE_RE = /^s_[0-9a-f]{12}(?:\.\d+)?_[0-9a-f]{10}\.json$/;
+async function siteData(env, name) {
+  if (!env.R2 || !SITE_RE.test(name)) throw fail(404, "見つかりません");
+  const o = await env.R2.get("site/" + name);
+  if (!o) throw fail(404, "科目データが見つかりません: " + name);
+  return new Response(o.body, { headers: { "content-type": "application/json", "cache-control": "public, max-age=31536000, immutable" } });
+}
 function corsHeaders(req, env) {
   const origin = req.headers.get("origin") || "";
   const allowed = (env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -996,6 +1005,19 @@ async function admin(req, env, url) {
       return json({ ok: true });
     }
     if (M === "POST" && q.get("abort")) { await env.R2.resumeMultipartUpload(key, q.get("abort")).abort().catch(() => {}); return json({ ok: true }); }
+  }
+  if (p === "/site" && M === "GET") { // R2 に置いた科目データの一覧
+    if (!env.R2) return json({ enabled: false, items: [] });
+    const items = []; let cursor;
+    do { const r = await env.R2.list({ prefix: "site/", cursor, limit: 1000 }); items.push(...r.objects.map((o) => ({ name: o.key.slice(5), size: o.size }))); cursor = r.truncated ? r.cursor : null; } while (cursor);
+    return json({ enabled: true, items });
+  }
+  if (p.startsWith("/site/")) {
+    if (!env.R2) throw fail(503, "R2 が設定されていません");
+    const name = p.slice(6);
+    if (!SITE_RE.test(name)) throw fail(400, "不正な名前");
+    if (M === "DELETE") { await env.R2.delete("site/" + name); return json({ ok: true }); }
+    if (M === "PUT") { await env.R2.put("site/" + name, req.body, { httpMetadata: { contentType: "application/json" } }); return json({ ok: true }); }
   }
   if (p === "/pinpages" && M === "GET") { // 📌 されたページ（抜粋 PDF に必ず入れる）
     const out = [];

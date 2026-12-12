@@ -212,6 +212,22 @@ class Remote:
                 pass
             raise
 
+    def site_list(self):
+        """R2 に置いた科目データ {名前: サイズ}。R2 が使えなければ None"""
+        if not self.enabled:
+            return None
+        try:
+            d = self._req("GET", "/admin/site")
+        except Exception:  # noqa: BLE001  古い Worker
+            return None
+        return {x["name"]: x["size"] for x in d.get("items", [])} if d.get("enabled") else None
+
+    def put_site(self, name: str, data: bytes):
+        self._req("PUT", "/admin/site/" + name, data, timeout=600)
+
+    def del_site(self, name: str):
+        self._req("DELETE", "/admin/site/" + name)
+
     def del_r2(self, pid: str):
         if self.enabled:
             self._req("DELETE", "/admin/r2/" + pid)

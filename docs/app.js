@@ -167,19 +167,19 @@ function bootError(e) { // 「読み込み中…」のまま止まらないよ�
 // 科目データの読み込み。publish 直後の入れ替わり中は、新旧のファイルが混ざって読めないことがあるので、
 // 少し待って取り直す → それでもだめなら、この端末に残っている前回のデータを使う
 const DATA_CACHE = "mq-data-v1";
-async function loadSubject(file, v) {
-  let last;
+async function loadSubject(file, v, base = "data/") {
+  let last; const ck = "data/" + file.replace(/_[0-9a-f]{10}\.json$/, ".json"); // 端末内の控え（名前のハッシュ部分は除く）
   for (let i = 0; i < 4; i++) {
     try {
-      const r = await fetch(`data/${file}?v=${v}${i ? "&r=" + Date.now() : ""}`, { cache: i ? "reload" : "default" });
+      const r = await fetch(base === "data/" ? `data/${file}?v=${v}${i ? "&r=" + Date.now() : ""}` : base + file, { cache: i ? "reload" : "default" });
       if (!r.ok) throw new Error(`科目データ ${file}: HTTP ${r.status}`);
       const txt = await r.text(), b = await open(JSON.parse(txt));
-      caches?.open(DATA_CACHE).then((c) => c.put("data/" + file, new Response(txt))).catch(() => {});
+      caches?.open(DATA_CACHE).then((c) => c.put(ck, new Response(txt))).catch(() => {});
       return b;
     } catch (e) { last = e; await new Promise((res) => setTimeout(res, 1500 * (i + 1))); }
   }
   try { // 前回読めたもの（鍵は publish をまたいで同じなので復号できる）
-    const c = await (await caches.open(DATA_CACHE)).match("data/" + file);
+    const c = await (await caches.open(DATA_CACHE)).match(ck);
     if (c) { const b = await open(JSON.parse(await c.text())); S.staleData = true; return b; }
   } catch (e) {}
   throw new Error(`科目データを読めませんでした（publish の直後なら数分後に直ります）: ${last?.message || last}`);
@@ -195,8 +195,14 @@ async function unlock(pw, user, remember) {
   if (remember) localStorage.setItem(LS.pw, pw); else sessionStorage.setItem(LS.pw, pw);
   S.index = await open(S.meta.index);
   const v = S.meta.build;
+  const failed = [];
   await Promise.all(S.index.subjects.map(async (s) => {
-    const b = await loadSubject(s.file, v);
+    let b;
+    try {
+      const base = s.r2 && S.index.data ? S.index.data : "data/"; // R2 に置いた科目は Worker から
+      b = await loadSubject(s.file, v, base);
+      for (const f of b.more || []) b.questions.push(...(await loadSubject(f, v, base)).questions); // 大きい科目は分割されている
+    } catch (e) { console.error(e); failed.push(s.name); b = { subject: s.name, units: [], questions: [], slides: {} }; }
     const show = new Set(S.index.show_kinds || []);
     S.hidden[s.name] = b.questions.filter((q) => HIDDEN_KINDS.has(q.kind) && !show.has(q.kind));
     b.questions = b.questions.filter((q) => !HIDDEN_KINDS.has(q.kind) || show.has(q.kind));
@@ -208,6 +214,7 @@ async function unlock(pw, user, remember) {
   if (!S.progress) { S.progress = load(LS.oldProg, {}); save(progKey(), S.progress); localStorage.removeItem(LS.oldProg); }
   S.allSubjects = S.index.subjects;
   S.index.subjects = S.index.subjects.filter((s) => S.subjects[s.name].questions.length);
+  if (failed.length) setTimeout(() => toast(`読み込めなかった科目: ${failed.join("、")}（ほかの科目は使えます。publish の直後なら数分後に再読み込み）`), 500);
   S.api = S.index.api || null;
   if (S.api) { S.access = await accessToken(pw); await connect(); }
   applyRemoved();
