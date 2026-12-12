@@ -973,6 +973,7 @@ function bindSrc(root, q) {
 // ---------------------------------------------------------------- 問題の画像
 const IMG = new Map();
 function imgUrl(id) {
+  if (String(id).startsWith("local:")) return memoImgUrl(id); // 送信待ちで端末に保管中の図
   if (!IMG.has(id)) {
     const p = call("GET", "/api/img/" + id, null, true).then((r) => r.blob()).then((b) => URL.createObjectURL(b));
     p.catch(() => IMG.delete(id));
@@ -1287,19 +1288,25 @@ function openReport(q, rerender) {
     if (!pend.length && keep.length === (q.images || []).length) { st.textContent = "追加する画像を選ぶか、貼り付けてください"; return; }
     busy(true);
     try {
-      const added = [];
+      const added = []; let qErr = null;
       for (let i = 0; i < pend.length; i++) {
         st.textContent = `画像を送信中 ${i + 1}/${pend.length}…`;
-        const r = await fetch(S.api + "/api/qimg", { method: "POST", body: pend[i],
-          headers: { "content-type": pend[i].type, "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "" } });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(j.error || r.status);
+        let id;
+        try { id = (await putQimg(pend[i])).id; }
+        catch (e) { // 送れなければ端末に保管して、あとで送る
+          if (!canRetry(e)) throw e;
+          const lid = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+          await OB.put({ k: "qimg:" + lid, kind: "qimg", blob: pend[i], type: pend[i].type, at: Date.now() });
+          id = "local:" + lid; qErr = e;
+        }
         const bm = await createImageBitmap(pend[i]).catch(() => null);
-        added.push({ id: j.id, w: bm?.width || 0, h: bm?.height || 0, cap: $("#fc", d).value.trim() });
+        added.push({ id, w: bm?.width || 0, h: bm?.height || 0, cap: $("#fc", d).value.trim() });
       }
       const data = { ...(S.ovs?.[q.id] || {}), images: [...keep, ...added] };
-      await call("POST", "/api/override", { qid: q.id, data, raw_hash: q.rh });
-      applyOverride({ qid: q.id, data, raw_hash: q.rh }); d.close(); rerender(); toast("図を保存しました（全員に反映されます）");
+      const local = data.images.some((x) => String(x.id).startsWith("local:"));
+      const r = local ? await queueApi("POST", "/api/override", { qid: q.id, data, raw_hash: q.rh }, qErr?.message || S.obLast?.why || "")
+        : await call("POST", "/api/override", { qid: q.id, data, raw_hash: q.rh });
+      applyOverride({ qid: q.id, data, raw_hash: q.rh }); d.close(); rerender(); if (!r.queued) toast("図を保存しました（全員に反映されます）");
     } catch (e) { st.textContent = "保存できません: " + e.message; busy(false); }
   };
   $("#close", d).onclick = () => d.close();
@@ -1532,13 +1539,18 @@ async function shrinkMemoImage(file) { // 長辺 1600px・JPEG にして軽く�
     return b && b.size < file.size ? new File([b], file.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" }) : file;
   } catch { return file; }
 }
+async function putQimg(f) {
+  const r = await fetch(S.api + "/api/qimg", { method: "POST", body: f, headers: { "content-type": f.type, "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "" } });
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || r.status), { status: r.status });
+  return j;
+}
 async function putMemoFile(f) {
   const r = await fetch(`${S.api}/api/memofile`, { method: "PUT", body: f, headers: { "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "", "x-name": encodeURIComponent(f.name), "content-type": f.type || "application/octet-stream" } });
   const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || r.status), { status: r.status });
   return j;
 }
-async function uploadMemoImage(file) { // → 参照（送れなければ端末に保管した「local:」の参照）
-  const f = await shrinkMemoImage(file);
+async function uploadMemoImage(file) { // → 参照（送れなければ端末に保管した「local:」の参照）。画像以外のファイルもこれで送る
+  const f = /^image\//.test(file.type) ? await shrinkMemoImage(file) : file;
   if (f.size > 20 * 1048576) throw new Error(`${file.name} は 20MB を超えています`);
   try { if (!S.online) throw new TypeError("offline"); const j = await putMemoFile(f); return { t: "file", id: j.id, title: f.name, type: f.type || j.type }; }
   catch (e) {
@@ -1579,7 +1591,7 @@ function obNote(e) {
 async function memoImgUrl(id) { // メモの画像の表示用 URL
   S.mimgUrl ||= {};
   if (S.mimgUrl[id]) return S.mimgUrl[id];
-  if (id.startsWith("local:")) { const x = (await OB.all()).find((y) => y.k === "img:" + id.slice(6)); return x ? (S.mimgUrl[id] = URL.createObjectURL(x.blob)) : ""; }
+  if (id.startsWith("local:")) { const x = (await OB.all()).find((y) => y.k === "img:" + id.slice(6) || y.k === "qimg:" + id.slice(6)); return x ? (S.mimgUrl[id] = URL.createObjectURL(x.blob)) : ""; }
   const res = await call("GET", "/api/memofile/" + id, null, true);
   return (S.mimgUrl[id] = URL.createObjectURL(await res.blob()));
 }
@@ -1647,7 +1659,7 @@ async function flushOutbox(manual) { // 保管しておいた画像 → メモ �
   if (obBusy || !S.user || !S.api) return; obBusy = true;
   let sent = 0;
   try {
-    for (const x of [...(await OB.all()).filter((y) => y.kind === "img"), ...[0].map(() => null)]) {
+    for (const x of [...(await OB.all()).filter((y) => y.kind === "img" || y.kind === "qimg"), ...[0].map(() => null)]) {
       if (x === null) { // 画像を送り終えたら、差し替え済みのメモを読み直して送る
         for (const y of (await OB.all()).filter((z) => z.kind === "memo")) {
           if (y.payload.refs?.some((r) => String(r.id).startsWith("local:"))) continue;
@@ -1661,6 +1673,15 @@ async function flushOutbox(manual) { // 保管しておいた画像 → メモ �
           catch (e) { if (canRetry(e)) throw e; toast(`送れなかった変更を取り消しました（${y.path}）: ${e.message}`); }
           await OB.del(y.k); sent++;
         }
+        continue;
+      }
+      if (x.kind === "qimg") { // 問題の図 → 送れたら、保管中の「手で直す」の内容と画面の ID を差し替える
+        const lid = "local:" + x.k.slice(5), j = await putQimg(new File([x.blob], "fig", { type: x.type }));
+        const fixImgs = (imgs) => { let ch = false; (imgs || []).forEach((im) => { if (im.id === lid) { im.id = j.id; ch = true; } }); return ch; };
+        for (const y of await OB.all()) if (y.kind === "api" && fixImgs(y.body?.data?.images)) await OB.put(y);
+        for (const q of Object.values(S.byId)) fixImgs(q.images);
+        Object.values(S.ovs || {}).forEach((o) => fixImgs(o?.images));
+        await OB.del(x.k); sent++;
         continue;
       }
       if (x.kind === "img") {
@@ -1822,6 +1843,7 @@ function mountMemo(box, q) {
   draw();
 }
 async function openMemoFile(r) { // 認証つきで取ってきて、新しいタブで開く（開けない形式はダウンロード）
+  if (String(r.id).startsWith("local:")) { const u = await memoImgUrl(r.id); if (!u) return toast("この端末に保管したファイルが見つかりません"); const a = document.createElement("a"); a.href = u; a.target = "_blank"; a.download = r.title || "file"; return a.click(); }
   try {
     const res = await call("GET", "/api/memofile/" + r.id, null, true);
     const blob = new Blob([await res.arrayBuffer()], { type: res.headers.get("content-type") || r.type || "application/octet-stream" });
@@ -1876,11 +1898,8 @@ function addRef(q, add, selfId) {
         for (const f of fs) {
           if (f.size > 20 * 1048576) { toast(`${f.name} は 20MB を超えています`); continue; }
           $("#afs", d).textContent = "送信中: " + f.name;
-          try {
-            const r = await fetch(`${S.api}/api/memofile`, { method: "PUT", body: f, headers: { "x-access": S.access, "x-user": encodeURIComponent(S.user), "x-pin": S.pin || "", "x-name": encodeURIComponent(f.name), "content-type": f.type || "application/octet-stream" } });
-            const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status);
-            add({ t: "file", id: j.id, title: f.name, type: j.type });
-          } catch (e) { toast("添付できません: " + e.message); }
+          try { add(await uploadMemoImage(f)); } // 送れなければ端末に保管（あとで送る）
+          catch (e) { toast("添付できません: " + e.message); }
         }
         d.close();
       };
