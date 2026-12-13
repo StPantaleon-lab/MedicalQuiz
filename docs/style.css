@@ -346,3 +346,20 @@ label.button { display: inline-flex; align-items: center; padding: 4px 10px; bor
 .sp-row2 .sp-sbar input#sp-q { flex: none; }
 .sp-row2 .sp-sbar input[type="checkbox"] { flex: none; width: auto; }
 .sp-row2 .sp-sbar label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+
+/* スライドに直接付けたメモ（問題のメモとは色違い：緑） */
+.snl { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.snote { position: absolute; border: 2px dashed #2a9d6f; background: rgba(42,157,111,.08); border-radius: 4px; pointer-events: none; }
+.snote.mine { border-color: #1f8a5c; }
+.snote.pending { border-color: #e0a000; background: rgba(224,160,0,.08); }
+.snote.draft { border: 2px solid #2a9d6f; background: rgba(42,157,111,.15); pointer-events: none; z-index: 4; }
+.sntab { position: absolute; left: -2px; top: -1.6em; pointer-events: auto; cursor: pointer; font-size: 12px; line-height: 1.5; white-space: nowrap; max-width: 18em; overflow: hidden; text-overflow: ellipsis;
+  background: #2a9d6f; color: #fff; padding: 0 6px; border-radius: 4px 4px 4px 0; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+.snote.pending .sntab { background: #c98d00; }
+.snpop { display: none; position: absolute; left: 0; top: 100%; margin: 4px 0; width: min(320px, 70vw); pointer-events: auto; z-index: 5; text-align: left;
+  background: var(--card, #fff); color: var(--fg, #222); border: 1px solid #2a9d6f; border-left: 4px solid #2a9d6f; border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+.snote.open .snpop { display: block; }
+.snote.open { z-index: 6; }
+#slidepanel.notemode .textLayer, #slidepanel.notemode .annl { pointer-events: none !important; }
+#slidepanel.notemode .sp-pg { cursor: crosshair; touch-action: none; }
+#sp-note.on { color: #fff; background: #2a9d6f; border-color: #2a9d6f; }

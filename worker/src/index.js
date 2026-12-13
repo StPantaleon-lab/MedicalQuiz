@@ -68,6 +68,7 @@ async function linkInfo(u) {
   } catch (e) { out.error = "ページを読めませんでした"; }
   return out;
 }
+const SLIDE_NOTES_SQL = "CREATE TABLE IF NOT EXISTS slide_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, fid TEXT NOT NULL, page INTEGER, x REAL, y REAL, w REAL, h REAL, title TEXT, body TEXT, shared INTEGER DEFAULT 1, user TEXT, at INTEGER, updated INTEGER)";
 // 科目データ（暗号化済み）を R2 から配る。名前に中身のハッシュが入っているので、ずっとキャッシュしてよい
 const SITE_RE = /^s_[0-9a-f]{12}(?:\.\d+)?_[0-9a-f]{10}\.json$/;
 async function siteData(env, name) {
@@ -548,6 +549,37 @@ async function api(req, env, url) {
   }
 
   // ------------------------------------------------ メモ（投稿形式。1問に何件でも・タイトルつき・既定で全員に共有（匿名））
+  // ------------------------------------------------ スライドに直接付けるメモ（ページ上の範囲 x,y,w,h は 0〜1 の割合）
+  if (p === "/slidenotes" && M === "GET") {
+    await env.DB.prepare(SLIDE_NOTES_SQL).run();
+    const fid = String(url.searchParams.get("fid") || "");
+    const { results } = await env.DB.prepare(`SELECT id, fid, page, x, y, w, h, title, body, shared, user, at, updated, (user = ?1) AS mine FROM slide_notes WHERE (user = ?1 OR shared = 1)${fid ? " AND fid = ?2" : ""} ORDER BY page, y LIMIT 3000`)
+      .bind(...(fid ? [user, fid] : [user])).all();
+    return json({ notes: results.map((x) => ({ ...x, mine: !!x.mine, shared: !!x.shared, user: x.mine ? x.user : "" })) });
+  }
+  if (p === "/slidenote" && (M === "POST" || M === "PUT")) {
+    await env.DB.prepare(SLIDE_NOTES_SQL).run();
+    const n = (v) => Math.max(0, Math.min(1, Number(v) || 0));
+    const title = String(body.title || "").slice(0, 200), text = String(body.body || "").slice(0, 20000), shared = body.shared === false ? 0 : 1;
+    if (M === "POST") {
+      const fid = String(body.fid || "").slice(0, 60);
+      if (!fid) throw fail(400, "資料がありません");
+      const r = await env.DB.prepare("INSERT INTO slide_notes (fid, page, x, y, w, h, title, body, shared, user, at, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(fid, Math.max(1, Number(body.page) || 1), n(body.x), n(body.y), n(body.w), n(body.h), title, text, shared, user, now(), now()).run();
+      return json({ ok: true, id: r.meta.last_row_id });
+    }
+    const id = Number(body.id), row = await env.DB.prepare("SELECT user FROM slide_notes WHERE id = ?").bind(id).first();
+    if (!row) throw fail(404, "メモが見つかりません");
+    if (row.user !== user) throw fail(403, "自分のメモだけ変えられます");
+    await env.DB.prepare("UPDATE slide_notes SET title = ?, body = ?, shared = ?, updated = ? WHERE id = ?").bind(title, text, shared, now(), id).run();
+    return json({ ok: true });
+  }
+  if (p === "/slidenote" && M === "DELETE") {
+    const id = Number(url.searchParams.get("id")), row = await env.DB.prepare("SELECT user FROM slide_notes WHERE id = ?").bind(id).first();
+    if (row && row.user !== user) throw fail(403, "自分のメモだけ消せます");
+    await env.DB.prepare("DELETE FROM slide_notes WHERE id = ?").bind(id).run();
+    return json({ ok: true });
+  }
   if (p === "/memoposts" && M === "GET") {
     await extraMigrate(env);
     const { results } = await env.DB.prepare(

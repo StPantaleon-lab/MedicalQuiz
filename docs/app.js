@@ -141,7 +141,7 @@ async function open(blob, key = S.key) {
 
 // ---------------------------------------------------------------- API
 // サーバーに書き込めない（D1・KV の上限、不調、オフライン）ときに、端末に保管してあとで送れる操作
-const QUEUE_OK = (m, p) => m !== "GET" && /^\/api\/(override|fname|optpin|slidepin|respin|qlink|resassign|watch|refetch|aicfg|qgen|memopost|qa|supplement)(\?|$)/.test(p)
+const QUEUE_OK = (m, p) => m !== "GET" && /^\/api\/(override|fname|optpin|slidepin|respin|qlink|resassign|watch|refetch|aicfg|qgen|memopost|qa|supplement|slidenote)(\?|$)/.test(p)
   && !(m === "POST" && /^\/api\/memopost(\?|$)/.test(p)); // メモの新規作成は別の仕組み（memoSaveOrQueue）
 async function call(method, path, body, raw = false, opt = {}) {
   let r;
@@ -1614,7 +1614,7 @@ async function memoSaveOrQueue(op, payload, tempId) { // メモの保存。送�
 }
 async function queueApi(method, path, body, reason) { // 同じ相手への操作は最後のものだけ残す
   let who = body ? (body.qid || "") + "|" + (body.opt || body.g || "") + "|" + (body.fid || body.key || body.id || body.subject || "") : "";
-  if (method === "POST" && /^\/api\/(qa|supplement)/.test(path)) who += "|" + Date.now() + Math.random(); // 新規作成は1件ずつ別に
+  if (method === "POST" && /^\/api\/(qa|supplement|slidenote)/.test(path)) who += "|" + (body?.tmp || Date.now() + Math.random()); // 新規作成は1件ずつ別に
   const at = Date.now();
   await OB.put({ k: `api:${method} ${path}|${who}`, kind: "api", method, path, body, at });
   replayApi({ method, path, body, at }); // 画面にはすぐ反映
@@ -1635,6 +1635,12 @@ function replayApi(x) { // 保管中の操作を、サーバーから読み直�
       const id = Number(b.id || qs.get("id")), m = (S.mposts || []).find((y) => y.id === id);
       if (x.method === "DELETE") S.mposts = (S.mposts || []).filter((y) => y.id !== id);
       else if (m) { for (const k of ["title", "body", "refs", "shared", "archived"]) if (b[k] !== undefined) m[k] = b[k]; m._pending = true; }
+    }
+    else if (path === "/api/slidenote") {
+      const list = S.snotes?.[b.fid] || Object.values(S.snotes || {}).find((l) => l.some((n) => n.id === Number(b.id || qs.get("id"))));
+      if (x.method === "POST") { if (S.snotes?.[b.fid] && !S.snotes[b.fid].some((n) => n.id === b.tmp)) S.snotes[b.fid].push({ ...b, id: b.tmp, mine: true, at: x.at }); }
+      else if (list) { const id = Number(b.id || qs.get("id")), i = list.findIndex((n) => n.id === id); if (i >= 0) { if (x.method === "DELETE") list.splice(i, 1); else Object.assign(list[i], b); } }
+      if (SV.open) redrawNotes();
     }
     else if (path === "/api/qa" && x.method === "POST") { const id = -(x.at || Date.now()); if (!(S.qa || []).some((y) => y.id === id)) (S.qa ||= []).unshift({ ...b, id, at: x.at || Date.now(), mine: true, shared: true, archived: false, _pending: true }); }
     else if (path === "/api/qa") {
@@ -1669,7 +1675,10 @@ async function flushOutbox(manual) { // 保管しておいた画像 → メモ �
           await OB.del(y.k); sent++;
         }
         for (const y of (await OB.all()).filter((z) => z.kind === "api")) { // そのほかの操作（古い順）
-          try { await call(y.method, y.path, y.body, false, { noQueue: true }); }
+          try {
+            const res_ = await call(y.method, y.path, y.body, false, { noQueue: true });
+            if (y.path === "/api/slidenote" && y.method === "POST" && res_.id) { const n = (S.snotes?.[y.body.fid] || []).find((z) => z.id === y.body.tmp); if (n) { n.id = res_.id; if (SV.open) redrawNotes(); } }
+          }
           catch (e) { if (canRetry(e)) throw e; toast(`送れなかった変更を取り消しました（${y.path}）: ${e.message}`); }
           await OB.del(y.k); sent++;
         }
@@ -2282,6 +2291,7 @@ function panel() {
     </div>
     <div class="sp-row2">
       <button class="ghost small" id="sp-find" title="検索：このスライド内（☑全科目 で全科目）を文字で検索">🔍 検索</button>
+      <button class="ghost small" id="sp-note" title="スライドにメモ：押すとメモモード。ページ上をドラッグ（またはクリック）して範囲を選ぶと、そこにメモを付けられます。もう一度押すと終了">🗒 メモ</button>
       <span class="sp-sbar" id="sp-sbar" hidden><input id="sp-q" placeholder="検索（Enterで次へ）" title="検索語（スペースで区切ると全部を含むページ）"><button class="ghost" id="sp-qp" title="前の一致へ">↑</button><button class="ghost" id="sp-qn" title="次の一致へ">↓</button>
         <label class="small muted" title="全科目の資料から探す"><input type="checkbox" id="sp-qall"> 全科目</label><span class="small muted" id="sp-qc"></span><button class="ghost" id="sp-qx" title="検索を閉じる">✕</button></span>
       <span id="sp-rep"></span>
@@ -2311,6 +2321,8 @@ function panel() {
   };
   const findToggle = (on) => { const b = $("#sp-sbar"); b.hidden = !on; $("#sp-find").hidden = on; $("#sp-qhits").hidden = true; drawOptBar(); if (on) $("#sp-q").focus(); else { SV.query = ""; markHits(); } };
   $("#sp-find").onclick = () => findToggle($("#sp-sbar").hidden);
+  $("#sp-note").onclick = () => setNoteMode(!SV.noteMode);
+  bindNoteDraw($("#sp-pages", el));
   $("#sp-qx").onclick = () => findToggle(false);
   $("#sp-q").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); $("#sp-qall").checked ? searchAllUi() : searchSlides(e.shiftKey ? -1 : 1, true); } };
   $("#sp-qn").onclick = () => searchSlides(1, false); $("#sp-qp").onclick = () => searchSlides(-1, false);
@@ -2462,6 +2474,7 @@ async function drawPage() { // ファイル切替・サイズ変更・表示方�
   const msg = $("#sp-msg"), box = $("#sp-pages"), view = $("#sp-view");
   if (f.st === "link" || f.st === "wait") { box.replaceChildren(); SV.els = []; msg.innerHTML = missHtml(f, SV.page); return; }
   tableMode(isTable(f));
+  loadNotes(f.id).then(() => (SV.els || []).forEach((d) => d._ok && drawNotes(d))).catch(() => {});
   if (isTable(f)) { try { await drawTable(f, ticket); } catch (e) { if (ticket === SV.busy) msg.textContent = "表示できません: " + e.message; } return; }
   try {
     if (!SV.docs.has(f.id)) { msg.textContent = "スライドを読み込み中…"; box.textContent = ""; SV.els = []; }
@@ -2530,7 +2543,111 @@ async function renderPg(d, doc, dpr, ticket) {
         }
       }
     } catch (e) {}
+    drawNotes(d);
   } catch (e) {} finally { d._busy = false; }
+}
+// ---------------------------------------------------------------- スライドに直接付けるメモ（ページ上の範囲に付箋）
+async function loadNotes(fid, force) {
+  S.snotes ||= {};
+  if (S.snotes[fid] && !force) return S.snotes[fid];
+  if (!S.online) return (S.snotes[fid] = S.snotes[fid] || []);
+  S.snotes[fid] = (await call("GET", "/api/slidenotes?fid=" + encodeURIComponent(fid))).notes || [];
+  await replayPath("/api/slidenote");
+  return S.snotes[fid];
+}
+function drawNotes(d) {
+  d.querySelector(".snl")?.remove();
+  const page = +d.dataset.i, ns = (S.snotes?.[SV.fid] || []).filter((n) => n.page === page);
+  if (!ns.length) return;
+  const L = document.createElement("div"); L.className = "snl"; d.append(L);
+  for (const n of ns) {
+    const m = document.createElement("div");
+    m.className = "snote" + (n.mine ? " mine" : "") + (n.id < 0 ? " pending" : "");
+    Object.assign(m.style, { left: n.x * 100 + "%", top: n.y * 100 + "%", width: Math.max(n.w * 100, 2) + "%", height: Math.max(n.h * 100, 2) + "%" });
+    m.innerHTML = `<span class="sntab" title="${esc(n.title || "メモ")}">🗒 ${esc((n.title || n.body || "メモ").slice(0, 24))}</span>
+      <div class="snpop memo-post" ${n.y > 0.6 ? 'style="top:auto;bottom:100%"' : ""}>
+        <div class="row" style="gap:6px;align-items:baseline"><b class="grow">${esc(n.title || "（タイトルなし）")}</b>
+          ${n.id < 0 ? `<span class="tag warn">未送信</span>` : ""}${n.mine ? (n.shared ? `<span class="tag">共有中</span>` : `<span class="tag gray">自分だけ</span>`) : `<span class="tag gray">みんなのメモ</span>`}</div>
+        ${n.body ? `<div class="pre md small" style="margin-top:4px">${md(n.body)}</div>` : ""}
+        ${n.mine ? `<div class="row end" style="gap:4px;margin-top:6px"><button class="ghost small" data-sne="${n.id}">編集</button><button class="ghost small" data-snd="${n.id}">削除</button></div>` : ""}
+      </div>`;
+    m.querySelector(".sntab").onclick = (e) => { e.stopPropagation(); L.querySelectorAll(".snote.open").forEach((x) => x !== m && x.classList.remove("open")); m.classList.toggle("open"); };
+    m.querySelector(".snpop").onclick = (e) => e.stopPropagation();
+    m.querySelector("[data-sne]")?.addEventListener("click", () => openNoteEditor(n));
+    m.querySelector("[data-snd]")?.addEventListener("click", () => deleteNote(n));
+    L.append(m);
+  }
+}
+function redrawNotes() { (SV.els || []).forEach((d) => d._ok && drawNotes(d)); }
+function setNoteMode(on) {
+  if (on && !S.online) return toast("オンラインのときに使えます");
+  SV.noteMode = on; $("#slidepanel")?.classList.toggle("notemode", on);
+  const b = $("#sp-note"); b.classList.toggle("on", on); b.textContent = on ? "🗒 メモモード中（範囲を選ぶ）" : "🗒 メモ";
+  if (on) toast("ページ上をドラッグ（またはクリック）して、メモを付ける範囲を選んでください");
+}
+function bindNoteDraw(box) {
+  let st = null;
+  box.addEventListener("pointerdown", (e) => {
+    if (!SV.noteMode) return;
+    const pg = e.target.closest(".sp-pg"); if (!pg || e.target.closest(".snote")) return;
+    e.preventDefault();
+    const r = pg.getBoundingClientRect();
+    const dr = document.createElement("div"); dr.className = "snote draft"; pg.append(dr);
+    st = { pg, r, x0: (e.clientX - r.left) / r.width, y0: (e.clientY - r.top) / r.height, dr };
+    box.setPointerCapture?.(e.pointerId);
+  });
+  box.addEventListener("pointermove", (e) => {
+    if (!st) return;
+    const x = Math.min(1, Math.max(0, (e.clientX - st.r.left) / st.r.width)), y = Math.min(1, Math.max(0, (e.clientY - st.r.top) / st.r.height));
+    Object.assign(st, { x1: x, y1: y });
+    Object.assign(st.dr.style, { left: Math.min(x, st.x0) * 100 + "%", top: Math.min(y, st.y0) * 100 + "%", width: Math.abs(x - st.x0) * 100 + "%", height: Math.abs(y - st.y0) * 100 + "%" });
+  });
+  const end = () => {
+    if (!st) return;
+    const s = st; st = null;
+    let x = Math.min(s.x0, s.x1 ?? s.x0), y = Math.min(s.y0, s.y1 ?? s.y0), w = Math.abs((s.x1 ?? s.x0) - s.x0), h = Math.abs((s.y1 ?? s.y0) - s.y0);
+    if (w < 0.02 && h < 0.02) { w = 0.16; h = 0.07; x = Math.max(0, Math.min(1 - w, x - w / 2)); y = Math.max(0, Math.min(1 - h, y - h / 2)); } // クリックだけなら小さな枠
+    openNoteEditor({ fid: SV.fid, page: +s.pg.dataset.i, x, y, w, h, title: "", body: "", shared: true }, () => s.dr.remove());
+  };
+  box.addEventListener("pointerup", end); box.addEventListener("pointercancel", () => { st?.dr.remove(); st = null; });
+}
+function openNoteEditor(n, onClose) {
+  const isNew = n.id == null;
+  const d = dialog(`<h3>${isNew ? "スライドにメモを付ける" : "スライドのメモを編集"}</h3>
+    <p class="small muted">${esc(fileTitle(fileInfo(n.fid || SV.fid), n.page))}</p>
+    <input id="snt" placeholder="タイトル（省略可）" value="${esc(n.title || "")}" style="width:100%">
+    <textarea id="snb" rows="6" placeholder="メモ（Markdown 可）" style="width:100%;margin-top:6px">${esc(n.body || "")}</textarea>
+    <label class="small row" style="gap:6px;margin-top:6px"><input type="checkbox" id="sns" ${n.shared !== false ? "checked" : ""}> みんなに共有する（外すと自分だけ）</label>
+    <div class="row end" style="gap:6px;margin-top:10px"><button id="snc">やめる</button><button class="primary" id="snok">保存</button></div>`);
+  const close = () => { d.close(); onClose?.(); };
+  $("#snc", d).onclick = close;
+  d.addEventListener("close", () => onClose?.(), { once: true });
+  $("#snt", d).focus();
+  $("#snok", d).onclick = async () => {
+    const v = { title: $("#snt", d).value.trim(), body: $("#snb", d).value, shared: $("#sns", d).checked };
+    if (!v.title && !v.body.trim()) return toast("タイトルかメモを書いてください");
+    try {
+      const list = (S.snotes[n.fid] ||= []);
+      if (isNew) {
+        const tmp = -Date.now(), payload = { fid: n.fid, page: n.page, x: n.x, y: n.y, w: n.w, h: n.h, ...v, tmp };
+        const r = await call("POST", "/api/slidenote", payload);
+        if (!r.queued) list.push({ ...payload, id: r.id, mine: true, at: Date.now() });
+      } else if (n.id < 0) { // まだ送れていないメモ → 保管中の内容を書き換える
+        const it = (await OB.all()).find((y) => y.kind === "api" && y.body?.tmp === n.id);
+        if (it) { Object.assign(it.body, v); await OB.put(it); }
+        Object.assign(n, v);
+      } else { await call("PUT", "/api/slidenote", { id: n.id, ...v }); Object.assign(n, v); }
+      close(); redrawNotes(); toast("スライドにメモを付けました");
+    } catch (e) { toast("保存できません: " + e.message); }
+  };
+}
+async function deleteNote(n) {
+  if (!confirm("このメモを削除しますか？")) return;
+  try {
+    if (n.id < 0) { const it = (await OB.all()).find((y) => y.kind === "api" && y.body?.tmp === n.id); if (it) await OB.del(it.k); obUpdate(); }
+    else await call("DELETE", "/api/slidenote?id=" + n.id);
+    S.snotes[n.fid] = (S.snotes[n.fid] || []).filter((x) => x !== n); redrawNotes();
+  } catch (e) { toast("削除できません: " + e.message); }
 }
 // 背景と同じ色（白地に白文字など）で見えなくなっている文字を、灰色で上書きして見えるようにする
 async function fixInvisible(page, ctx, vp, lib) {
