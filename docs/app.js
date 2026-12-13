@@ -2290,8 +2290,8 @@ function panel() {
       <button class="ghost icon" id="sp-close" title="閉じる">✕</button>
     </div>
     <div class="sp-row2">
-      <button class="ghost small" id="sp-find" title="検索：このスライド内（☑全科目 で全科目）を文字で検索">🔍 検索</button>
-      <button class="ghost small" id="sp-note" title="スライドにメモ：押すとメモモード。ページ上をドラッグ（またはクリック）して範囲を選ぶと、そこにメモを付けられます。もう一度押すと終了">🗒 メモ</button>
+      <button class="ghost icon" id="sp-find" title="検索：このスライド内（☑全科目 で全科目）を文字で検索">🔍</button>
+      <button class="ghost icon" id="sp-note" title="スライドにメモ：押すとメモモード。ページ上をドラッグ（またはクリック）して範囲を選ぶと、そこにメモを付けられます。もう一度押すと終了">🗒</button>
       <span class="sp-sbar" id="sp-sbar" hidden><input id="sp-q" placeholder="検索（Enterで次へ）" title="検索語（スペースで区切ると全部を含むページ）"><button class="ghost" id="sp-qp" title="前の一致へ">↑</button><button class="ghost" id="sp-qn" title="次の一致へ">↓</button>
         <label class="small muted" title="全科目の資料から探す"><input type="checkbox" id="sp-qall"> 全科目</label><span class="small muted" id="sp-qc"></span><button class="ghost" id="sp-qx" title="検索を閉じる">✕</button></span>
       <span id="sp-rep"></span>
@@ -2582,7 +2582,7 @@ function redrawNotes() { (SV.els || []).forEach((d) => d._ok && drawNotes(d)); }
 function setNoteMode(on) {
   if (on && !S.online) return toast("オンラインのときに使えます");
   SV.noteMode = on; $("#slidepanel")?.classList.toggle("notemode", on);
-  const b = $("#sp-note"); b.classList.toggle("on", on); b.textContent = on ? "🗒 メモモード中（範囲を選ぶ）" : "🗒 メモ";
+  const b = $("#sp-note"); b.classList.toggle("on", on); b.textContent = on ? "🗒 範囲を選ぶ" : "🗒";
   if (on) toast("ページ上をドラッグ（またはクリック）して、メモを付ける範囲を選んでください");
 }
 function bindNoteDraw(box) {

@@ -357,9 +357,18 @@ label.button { display: inline-flex; align-items: center; padding: 4px 10px; bor
   background: #2a9d6f; color: #fff; padding: 0 6px; border-radius: 4px 4px 4px 0; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
 .snote.pending .sntab { background: #c98d00; }
 .snpop { display: none; position: absolute; left: 0; top: 100%; margin: 4px 0; width: min(320px, 70vw); pointer-events: auto; z-index: 5; text-align: left;
-  background: var(--card, #fff); color: var(--fg, #222); border: 1px solid #2a9d6f; border-left: 4px solid #2a9d6f; border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+  background: var(--card, #fff); color: var(--ink, #222); border: 1px solid #2a9d6f; border-left: 4px solid #2a9d6f; border-radius: 8px; padding: 8px 10px; box-shadow: 0 6px 18px rgba(0,0,0,.25); }
 .snote.open .snpop { display: block; }
 .snote.open { z-index: 6; }
 #slidepanel.notemode .textLayer, #slidepanel.notemode .annl { pointer-events: none !important; }
 #slidepanel.notemode .sp-pg { cursor: crosshair; touch-action: none; }
 #sp-note.on { color: #fff; background: #2a9d6f; border-color: #2a9d6f; }
+
+/* update71: 2段目は選択肢ボタンを縮めて収める（入りきらないほど狭いときだけ3段目へ） */
+.sp-row2 .sp-opts { flex: 1 1 0; min-width: min(100%, 12em); flex-wrap: nowrap; overflow: hidden; padding: 2px; }
+.sp-row2 .sp-opts .osb { flex: 0 1 auto; min-width: 2.6em; }
+.sp-row2 .sp-opts > :not(.osb) { flex: none; }
+.sp-row2 #sp-note.on { padding: 2px 8px; }
+/* スライドのメモ：開いたカードが次のページの下に隠れないように */
+.sp-pg:has(.snote.open) { z-index: 7; }
+.snpop, .snpop b, .snpop .md { color: var(--ink, #222); }
