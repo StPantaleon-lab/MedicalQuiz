@@ -949,7 +949,7 @@ function renderEveryone() {
 function startQuiz(qs, subject, opts = {}) {
   if (!qs.length) { toast("該当する問題がありません"); return; }
   S.curSubject = subject || null;
-  S.session = { qs, i: 0, results: [], subject, picked: new Set(), answered: false, hint: false, single: !!opts.single };
+  S.session = { qs, i: 0, results: [], subject, picked: new Set(), answered: false, hint: false, single: !!opts.single, back: opts.back || null };
   renderQuestion();
 }
 const isW = (q) => q.kind === "written" || q.fmt === "written"; // 選択肢のない記述・計算形式
@@ -1150,7 +1150,7 @@ function gotoQ(i) { // 回答済みの問題に戻ったときは、そのとき
   const s = S.session, r = s.results[i];
   s.i = i; s.hint = false; s.answered = !!r;
   s.picked = new Set(r && typeof r.picked === "string" && !/^(自己|カード)/.test(r.picked) ? r.picked.split(",") : []);
-  if (s.i >= s.qs.length) { if (s.single) renderSubject(s.subject); else renderResult(); } else renderQuestion();
+  if (s.i >= s.qs.length) { if (s.back) s.back(); else if (s.single) renderSubject(s.subject); else renderResult(); } else renderQuestion();
 }
 function next() { gotoQ(S.session.i + 1); }
 function prevQ() { if (S.session.i > 0) gotoQ(S.session.i - 1); }
@@ -2010,12 +2010,12 @@ function renderSlideQs(fid, page, whole) {
     <div class="card"><b>選択肢の参考としてだけ関連付けられた問題（${opt.length}）</b>${opt.length ? `<div class="list">${opt.map(row).join("")}</div>` : `<p class="small muted">ありません</p>`}</div>`;
   $("#sq-page").onclick = () => renderSlideQs(fid, page, false);
   $("#sq-all").onclick = () => renderSlideQs(fid, page, true);
-  app().querySelectorAll("[data-sq]").forEach((b) => (b.onclick = () => openQuestion(b.dataset.sq)));
+  app().querySelectorAll("[data-sq]").forEach((b) => (b.onclick = () => openQuestion(b.dataset.sq, () => renderSlideQs(fid, page, whole))));
   window.scrollTo(0, 0);
 }
-function openQuestion(qid) { // 一覧から元の問題へ（1問だけの出題。回答すると保存済みのAI回答・メモが出る）
+function openQuestion(qid, back) { // 一覧から元の問題へ（1問だけの出題。回答すると保存済みのAI回答・メモが出る）
   const q = S.byId[qid]; if (!q) return toast("その問題は見つかりません（削除・非表示の可能性）");
-  startQuiz([q], q.subject, { single: true });
+  startQuiz([q], q.subject, { single: true, back });
 }
 function drawQaFor(box, q) { // 回答後の問題ページ：この問題の保存済みAI回答（自分＋みんなの共有分）
   if (!box) return;
@@ -2311,7 +2311,7 @@ function panel() {
   $("#sp-tab").onclick = openSlideTab;
   $("#sp-pin").onclick = pinSlide;
   $("#sp-memo").onclick = memoFromPage;
-  $("#sp-qs").onclick = () => renderSlideQs(SV.fid, SV.page, false);
+  $("#sp-qs").onclick = () => renderSlideQs(SV.fid, SV.page, true);
   $("#sp-ren").onclick = () => (S.online ? openRename(SV.fid) : toast("オンラインのときだけ変えられます"));
   $("#sp-subj").onchange = (e) => { const sj = e.target.value; openSlides(sj, SV.q || SV.optQ, false, slideFiles(sj, SV.g)[0]?.id, 1); };
   $("#sp-grp").onchange = (e) => {
@@ -3038,7 +3038,8 @@ async function renderProblems() {
 }
 
 // ---------------------------------------------------------------- keys & nav
-$("#nav-home").onclick = () => { // 問題・解説・カード・AI質問の最中なら、その科目の進捗ページへ戻る
+$("#nav-home").onclick = () => { // 問題・解説・カード・AI質問の最中なら、その科目の進捗ページへ戻る（スライドの関連問題一覧から来た場合は、その一覧へ）
+  if (S.view === "quiz" && S.session?.back) return S.session.back();
   if (["quiz", "result", "cards", "ask"].includes(S.view) && S.curSubject && S.subjects[S.curSubject]) renderSubject(S.curSubject);
   else renderHome();
 };
