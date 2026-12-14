@@ -37,6 +37,7 @@
 """
 from __future__ import annotations
 
+import netfix  # noqa: F401,E402  名前解決（DNS）の一時的な失敗に強くする
 import base64
 import hashlib
 import json

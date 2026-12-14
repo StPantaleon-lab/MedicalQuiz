@@ -1,5 +1,6 @@
 """資料の置き場所の確認（./publish.sh --storage）。
 前回の publish が書いた .cache/storage.tsv と、Worker の R2 の状態を表示する。"""
+import netfix  # noqa: F401,E402  名前解決（DNS）の一時的な失敗に強くする
 import csv
 import os
 import sys

@@ -548,12 +548,12 @@ git commit -q -m "$msg ($(date +%F))"
 check_remote
 # 名前解決（DNS）の一時的な失敗などに備えて、少し待って何回かやり直す。https で届かないときは SSH を試す
 pushed=0
-for i in 1 2 3 4; do
+for i in 1 2 3 4 5; do
   if out="$(git push -q -u origin HEAD:main 2>&1)"; then pushed=1; break; fi
   echo "$out" | tail -3
   if grep -q "Could not resolve host\|Connection reset\|RPC failed\|timed out\|unable to access" <<<"$out"; then
-    c_warn "push できませんでした（通信の問題）。$((i * 10)) 秒後にやり直します（$i/3）"
-    [[ $i -lt 4 ]] && sleep $((i * 10)) && continue
+    c_warn "push できませんでした（通信の問題）。$((i * 10)) 秒後にやり直します（$i/4）"
+    [[ $i -lt 5 ]] && sleep $((i * 10)) && continue
   fi
   break
 done
@@ -570,7 +570,11 @@ if [[ $pushed -ne 1 && "$(git remote get-url origin)" == https://* ]] && grep -q
 fi
 if [[ $pushed -ne 1 ]]; then
   echo "$out" | tail -3
-  if grep -q "Could not resolve host\|unable to access" <<<"$out"; then
+  if grep -q "Could not resolve host" <<<"$out" && [[ "$(git remote get-url origin)" != https://* ]]; then
+    c_warn "PC が github.com の名前を引けませんでした（DNS の一時的な不調。SSH の鍵の問題ではありません）。
+  ping -c 2 github.com が通るのを確かめて、もう一度 ./publish.sh を実行してください。
+  通らないときは: sudo systemctl restart systemd-resolved"
+  elif grep -q "Could not resolve host\|unable to access" <<<"$out"; then
     c_warn "GitHub に https で届きません。SSH の鍵を登録すると、次から自動で SSH で送ります:
   ssh-keygen -t ed25519 -N \"\" -f ~/.ssh/id_medquiz && gh auth refresh -h github.com -s admin:public_key && gh ssh-key add ~/.ssh/id_medquiz.pub --title \"med-quiz \$(hostname)\"
   git config --local core.sshCommand \"ssh -i ~/.ssh/id_medquiz -o IdentitiesOnly=yes\""
