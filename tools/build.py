@@ -138,6 +138,23 @@ def pick_latest(notes_dir: Path) -> dict[str, Path]:
     return latest
 
 
+def _find_slide(files, name: str):
+    """「1_新生児・未熟児①.pdf」のようなファイル名から資料を探す（拡張子・全角半角・空白の違いは無視）"""
+    import unicodedata
+    def key(x):
+        x = unicodedata.normalize("NFKC", str(x)).lower()
+        x = re.sub(r"\.(pdf|pptx?|docx?)$", "", x)
+        return re.sub(r"\s+", "", x)
+    k = key(name)
+    for f in files:
+        if key(Path(f.rel).name) == k:
+            return f
+    for f in files:
+        if k and k in key(f.rel):
+            return f
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     root = Path(os.environ.get("SITE_ROOT") or Path(__file__).resolve().parent.parent)
@@ -1089,6 +1106,15 @@ def main():
                         # ファイルは ID で持つ（サイトで科目を付け替えても、どのファイルのどのページかは変わらない）
                         return [[sl_shown[fi].id, p_, s_] for fi, p_, s_ in SL.match_question(d_, sl_shown, tf)]
                     m = memo(("m2", msig, sha(SL.question_text(d_), d_.get("unit") or "", n=20)), calc)
+                    ref = getattr(q, "_slref", None)      # ノートの「対応スライド」列（ファイル名＋ページ）は先頭に置く
+                    if ref:
+                        man = []
+                        for nm, pg_ in ref:
+                            f_ = _find_slide(shown, nm)
+                            if f_ and 1 <= pg_ <= max(1, len(f_.pages)) and [f_.id, pg_] not in [x[:2] for x in man]:
+                                man.append([f_.id, pg_, 1.0])
+                        if man:
+                            m = man + [x for x in (m or []) if x[:2] not in [y[:2] for y in man]]
                     if m:
                         slide_match[q.id] = m
                         note_pages(m)

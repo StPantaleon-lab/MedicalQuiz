@@ -409,9 +409,9 @@ SHEETS = {
     "past": (["問題解説"], {
         "source": ["出典"], "stem": ["問題文"], "answer": ["解答", "正解"], "expl": ["解説"],
         "note": ["確度", "備考"], "related": ["関連知識"], "drill": ["演習"], "unit": ["分配単元", "進捗単元"],
-        "topic": ["分配論点", "進捗論点"], "lecref": ["対応講義"],
+        "topic": ["分配論点", "進捗論点"], "lecref": ["対応講義"], "qno": ["問題番号"], "slref": ["対応スライド"],
     }, ["stem", "answer"]),
-    "original": (["オリジナル問題"], {
+    "original": (["オリジナル"], {
         "qid": ["問題ID"], "unit": ["単元"], "sub": ["小項目"], "topic": ["論点"], "stem": ["問題文"],
         "choices": ["選択肢"], "answer": ["正解", "解答"], "expl": ["解説"], "note": ["確度", "備考"],
         "result": ["結果"],
@@ -602,17 +602,67 @@ def load_notebook(path: Path, column_overrides: dict | None = None, subject: str
                 q._imgs = pics
                 qs.append(q)
 
-    # オリジナル問題
-    ws, hr, cmap = get("original")
-    if ws:
-        rows = list(iter_rows(ws, hr, cmap, with_rows=True))
+    # オリジナル問題：名前に「オリジナル」を含むシートをすべて読む（update74）
+    #   「問題ID」列がある → オリジナル問題の形式／ない → 問題解説と同じ形式（出典・問題番号・問題文・選択肢・正解・解説…）
+    seen_ids = {q.id for q in qs}
+    first = True
+    for ws in [w for w in wb.worksheets if "オリジナル" in w.title]:
+        names, aliases, req = SHEETS["original"]
+        hr, cmap, ok = map_columns(ws, aliases, req)
+        ov = (column_overrides or {}).get("original") if first else None
+        if ov:
+            hr = ov.get("_header_row", hr or 1)
+            cmap = {k: v for k, v in ov.items() if not k.startswith("_")}
+            ok = all(k in cmap for k in req)
+        if ok and "qid" in cmap:
+            first = False
+            rows = list(iter_rows(ws, hr, cmap, with_rows=True))
+            imgs = images_by_row(ws, [row["_r"][0] for row in rows])
+            for i, row in enumerate(rows):
+                rr = row.pop("_r", [])
+                q = _original_question(subject, row, i)
+                q._src = ("original", dict(row), i)
+                q._imgs = [d for r in rr for d in imgs.get(r, [])]
+                q.id = _uniq_id(q.id, seen_ids)
+                qs.append(q)
+            continue
+        _, paliases, preq = SHEETS["past"]
+        hr2, cmap2, ok2 = map_columns(ws, paliases, preq)
+        if not ok2:
+            if ok:          # 問題ID 列はないが、オリジナル形式では読める
+                first = False
+                rows = list(iter_rows(ws, hr, cmap, with_rows=True))
+                imgs = images_by_row(ws, [row["_r"][0] for row in rows])
+                for i, row in enumerate(rows):
+                    rr = row.pop("_r", [])
+                    q = _original_question(subject, row, i)
+                    q._src = ("original", dict(row), i)
+                    q._imgs = [d for r in rr for d in imgs.get(r, [])]
+                    q.id = _uniq_id(q.id, seen_ids)
+                    qs.append(q)
+            else:
+                problems.append(("original", ws.title, sheet_headers_and_samples(ws)))
+            continue
+        rows = list(merge_continuations(iter_rows(ws, hr2, cmap2, with_rows=True)))
         imgs = images_by_row(ws, [row["_r"][0] for row in rows])
         for i, row in enumerate(rows):
             rr = row.pop("_r", [])
-            q = _original_question(subject, row, i)
-            q._src = ("original", dict(row), i)
-            q._imgs = [d for r in rr for d in imgs.get(r, [])]
-            qs.append(q)
+            if not row.get("stem"):
+                continue            # 見出し行（L1 新生児… など）
+            pics = [d for r in rr for d in imgs.get(r, [])]
+            qno = clean(row.get("qno", "")) or f"{ws.title}-{i + 1}"
+            slref = _parse_slref(row.get("slref", ""))
+            for q in expand_past(subject, row):
+                suf = q.id.split("#", 1)[1] if "#" in q.id else ""
+                q.id = _uniq_id(f"{subject}|O|{qno}" + (f"#{suf}" if suf else ""), seen_ids)
+                if q.kind == "past":
+                    q.kind = "original"
+                q.source = qno
+                q.label = qno if not suf else f"{qno}-{suf}"
+                q._src = ("past", dict(row), i)
+                q._imgs = pics
+                q._slref = slref
+                qs.append(q)
 
     # 疾患見取り図・検査の流れ（ルールで自動出題）
     ws, hr, cmap = get("disease")
@@ -626,6 +676,28 @@ def load_notebook(path: Path, column_overrides: dict | None = None, subject: str
         if not q.issues:
             q.issues = validate(q)
     return Notebook(subject, path, qs, units, lectures, problems)
+
+
+def _uniq_id(qid: str, seen: set) -> str:
+    """シートをまたいで同じ ID になったら、後のほうに @2, @3… を付ける"""
+    out, n = qid, 2
+    while out in seen:
+        out, n = f"{qid}@{n}", n + 1
+    seen.add(out)
+    return out
+
+
+SLREF_RE = re.compile(r"([^\s「」【】/\\]+?\.(?:pdf|pptx?|docx?))\s*(?:[（(][^）)\n]{0,40}[）)]\s*)?(?:p\.?|P\.?|ページ|頁)\s*(\d+)", re.I)
+
+
+def _parse_slref(text: str) -> list:
+    """「【対応スライド】1_新生児・未熟児①.pdf p.7」→ [("1_新生児・未熟児①.pdf", 7)]"""
+    out = []
+    for m in SLREF_RE.finditer(det(text or "")):
+        x = (m.group(1).strip(), int(m.group(2)))
+        if x not in out:
+            out.append(x)
+    return out
 
 
 def _related_unit(text: str) -> tuple[str, str]:
