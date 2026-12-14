@@ -372,3 +372,7 @@ label.button { display: inline-flex; align-items: center; padding: 4px 10px; bor
 /* スライドのメモ：開いたカードが次のページの下に隠れないように */
 .sp-pg:has(.snote.open) { z-index: 7; }
 .snpop, .snpop b, .snpop .md { color: var(--ink, #222); }
+
+/* update77: スライドの関連問題一覧 — 直前に解いた問題 */
+.list-item.sq-last { background: color-mix(in srgb, var(--accent, #2b6cb0) 14%, var(--card, #fff)); border-left: 4px solid var(--accent, #2b6cb0); }
+.sq-lasttag { display: inline-block; font-size: 11px; font-weight: 600; color: #fff; background: var(--accent, #2b6cb0); border-radius: 4px; padding: 0 6px; margin: 0 6px 2px 0; }

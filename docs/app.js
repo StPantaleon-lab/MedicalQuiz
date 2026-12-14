@@ -1999,19 +1999,21 @@ function slideQs(fid, page) { // page が null ならファイル全体。→ { 
   const ord = (a, b) => (b.why === "📌") - (a.why === "📌") || a.page - b.page || String(a.q.label).localeCompare(String(b.q.label), "ja");
   return { rep: rep.sort(ord), opt: opt.sort(ord) };
 }
-function renderSlideQs(fid, page, whole) {
+function renderSlideQs(fid, page, whole, lastQ) { // lastQ: 直前にこの一覧から開いた問題（色を付けて、その位置まで移動して表示）
   const f = fileInfo(fid); if (!f) return;
   const { rep, opt } = slideQs(fid, whole ? null : page);
   S.view = "slideqs"; setTitle("関連付けられた問題");
-  const row = (x) => `<button class="list-item" data-sq="${esc(x.q.id)}"><span class="small muted">${esc(x.q.subject)}・${esc(x.q.label || "")}${whole ? `・${esc(pl(fid, x.page))}` : ""}${x.why ? " 📌" : ""}${x.opts ? `・選択肢 ${esc(x.opts.join(","))}` : ""}</span><br>${esc(String(x.q.stem || "").replace(/\s+/g, " ").slice(0, 90))}</button>`;
+  const row = (x) => `<button class="list-item${x.q.id === lastQ ? " sq-last" : ""}" data-sq="${esc(x.q.id)}">${x.q.id === lastQ ? `<span class="sq-lasttag">↩ 直前に解いた問題</span>` : ""}<span class="small muted">${esc(x.q.subject)}・${esc(x.q.label || "")}${whole ? `・${esc(pl(fid, x.page))}` : ""}${x.why ? " 📌" : ""}${x.opts ? `・選択肢 ${esc(x.opts.join(","))}` : ""}</span><br>${esc(String(x.q.stem || "").replace(/\s+/g, " ").slice(0, 90))}</button>`;
   app().innerHTML = `<div class="card"><b>${esc(f.name)}</b> <span class="muted small">${whole ? "（資料全体）" : esc(pl(fid, page))}</span>
     <div class="row" style="margin-top:6px;gap:6px"><button class="chip small ${whole ? "" : "on"}" id="sq-page">このページ</button><button class="chip small ${whole ? "on" : ""}" id="sq-all">この資料全体</button></div></div>
     <div class="card"><b>代表スライドとして関連付けられた問題（${rep.length}）</b>${rep.length ? `<div class="list">${rep.map(row).join("")}</div>` : `<p class="small muted">ありません</p>`}</div>
     <div class="card"><b>選択肢の参考としてだけ関連付けられた問題（${opt.length}）</b>${opt.length ? `<div class="list">${opt.map(row).join("")}</div>` : `<p class="small muted">ありません</p>`}</div>`;
-  $("#sq-page").onclick = () => renderSlideQs(fid, page, false);
-  $("#sq-all").onclick = () => renderSlideQs(fid, page, true);
-  app().querySelectorAll("[data-sq]").forEach((b) => (b.onclick = () => openQuestion(b.dataset.sq, () => renderSlideQs(fid, page, whole))));
-  window.scrollTo(0, 0);
+  $("#sq-page").onclick = () => renderSlideQs(fid, page, false, lastQ);
+  $("#sq-all").onclick = () => renderSlideQs(fid, page, true, lastQ);
+  app().querySelectorAll("[data-sq]").forEach((b) => (b.onclick = () => { const id = b.dataset.sq; openQuestion(id, () => renderSlideQs(fid, page, whole, id)); }));
+  const last = lastQ && app().querySelector(".sq-last");
+  if (last) requestAnimationFrame(() => last.scrollIntoView({ block: "center" }));
+  else window.scrollTo(0, 0);
 }
 function openQuestion(qid, back) { // 一覧から元の問題へ（1問だけの出題。回答すると保存済みのAI回答・メモが出る）
   const q = S.byId[qid]; if (!q) return toast("その問題は見つかりません（削除・非表示の可能性）");
