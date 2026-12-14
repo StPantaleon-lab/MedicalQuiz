@@ -46,11 +46,13 @@ def order(selected: str = "") -> list:
 
 
 class AI:
+    FAIL_STOP = int(os.environ.get("AI_FAIL_STOP", "2") or 2)   # 同じ AI が何回呼べなかったら、その publish では諦めるか
     def __init__(self, cache_path: Path, enabled: bool = True, batch: int = 4):
         self.pv = providers()
         self.order = order()
         self.down: dict = {}          # この publish 中に使えなくなった AI（名前 → 理由）
         self.down_at: dict = {}
+        self.nfail: dict = {}         # AI ごとの「呼べなかった」回数（この publish 中）。2回で以後は呼ばない
         self.used: dict = {}          # AI ごとの呼び出し回数
         self.key = "1" if self.order else ""
         self.enabled = enabled and bool(self.order)
@@ -81,7 +83,8 @@ class AI:
         fail = ""
         for name in self.order:
             if name in self.down:
-                if self.down[name] == "http429" and time.time() - self.down_at.get(name, 0) > 60:
+                if self.down[name] == "http429" and self.nfail.get(name, 0) < self.FAIL_STOP \
+                        and time.time() - self.down_at.get(name, 0) > 60:
                     del self.down[name]          # 回数の上限（1分あたり）は待てば戻るので、1分後にまた試す
                 else:
                     continue
@@ -91,10 +94,14 @@ class AI:
                 return r
             if self.last_fail in ("network", "http") or self.last_fail.startswith("http"):
                 if self.last_fail not in ("http400", "http413"):      # 入力が大きすぎる等は、この依頼だけの問題
+                    self.nfail[name] = self.nfail.get(name, 0) + 1
                     self.down[name] = self.last_fail
                     self.down_at[name] = time.time()
                     nxt = next((n for n in self.order if n not in self.down), "")
-                    print(f"  [AI] {NAMES[name]} を呼べません（{self.last_fail}）" + (f"→ {NAMES[nxt]} に切り替えます" if nxt else ""))
+                    stop = self.nfail[name] >= self.FAIL_STOP
+                    print(f"  [AI] {NAMES[name]} を呼べません（{self.last_fail}）"
+                          + ("。2回呼べなかったので、この publish では以後呼びません" if stop else "")
+                          + (f"→ {NAMES[nxt]} に切り替えます" if nxt else ""))
             fail = fail or self.last_fail
         self.last_fail = fail or self.last_fail
         return None

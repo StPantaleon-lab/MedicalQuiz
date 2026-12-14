@@ -144,6 +144,8 @@ def parse_answer(ans: str, fam: str) -> list[str]:
     L = _label_class(fam)
     # 「(5)」「(b)(c)(d)」のように記号だけを括弧で囲んだ解答 — AI補修メモより
     t = re.sub(r"^\s*【\s*(正解|正答|解答)\s*】", r"\1 ", t)   # 「【正解】d」
+    # 「＜答え: 1, 2＞」— 山括弧で囲んだ解答（AI補修メモ 2026-12-14）
+    t = re.sub(r"^\s*[<＜〈《]\s*((?:正解|正答|解答|答え|答)[^>＞〉》\n]*?)\s*[>＞〉》]", r"\1", t)
     m0 = re.match(rf"^\s*(?:正解|正答|解答|答え|答)?[\s:=は]*((?:\(\s*[{L}]\s*\)\s*[、,・]?\s*)+)(?:$|\n|\s)", t)
     if m0:
         out = []
@@ -799,6 +801,29 @@ def _paren_choices(text: str, ans_text: str):
     return None
 
 
+_LP_RE = re.compile(r"[（(]((?:\s*[a-jA-J1-9][:：][^、,，;；:：（）()\n]{1,30}[、,，;；]?){3,10})\s*[）)]")
+
+
+def _labeled_paren_choices(text: str, ans_text: str):
+    """文中の「(a:角層、b:顆粒層、c:有棘層、d:基底層、e:真皮下層)」から選ぶ問題（AI補修メモ 2026-12-14・皮膚科）。
+    「〔2021:… ①… ②…〕」のような別年度の版は問題文から外して解説の末尾に回す。"""
+    for m in _LP_RE.finditer(text):
+        items = re.findall(r"([a-jA-J1-9])[:：]\s*([^、,，;；]+)", m.group(1))
+        fam = "digit" if items[0][0].isdigit() else "latin"
+        labs = [x.lower() for x, _ in items]
+        if labs != FAMILIES[fam][:len(labs)]:
+            continue
+        opts = [Option(l, t.strip()) for l, (_, t) in zip(labs, items)]
+        ans = [a for a in parse_answer(ans_text, fam) if a in labs] or _answer_by_text(ans_text, opts)
+        if not ans:
+            continue
+        stem = text[:m.start()] + "（　　）" + text[m.end():]
+        notes = re.findall(r"〔[^〕]*〕", stem)
+        stem = re.sub(r"\s*〔[^〕]*〕", "", stem).strip()
+        return stem, opts, ans, fam, "\n".join(notes)
+    return None
+
+
 def _answer_by_text(ans_text: str, opts) -> list:
     """解答が記号でなく選択肢の本文で書かれている（「腎臓」「就寝時にベッド柵で囲む（2021：d）」）— AI補修メモより"""
     a = det(ans_text or "").split("\n")[0]
@@ -874,11 +899,23 @@ def _fill_mcq(q: Question, text, ans_text, expl):
         q.options, q.answer = [], []
         q.explanation = (f"【解答】{ans_main}\n\n{expl}").strip() if ans_main else expl
         return
-    stem, opts, ans, fam = split_stem_options(text, ans_main)
+    extra = ""
+    lp = None
+    if "〔" in text and _LP_RE.search(text):
+        # 本文の「(a:…、b:…)」が今の版、「〔2021:①… ②…〕」は別年度の版。解答「d 陰部 / 2021は④」の先頭が今の版の正解
+        lp = _labeled_paren_choices(text, re.split(r"\s*[/／]\s*", ans_main)[0])
+    if lp:
+        stem, opts, ans, fam, extra = lp
+    else:
+        stem, opts, ans, fam = split_stem_options(text, ans_main)
     if opts and not ans:
         ans = _answer_by_text(ans_main, opts)
     if not opts:
         stem, opts, ans, fam = _paren_choices(text, ans_main) or (stem, opts, ans, fam)
+    if not opts:
+        lp = _labeled_paren_choices(text, ans_main)
+        if lp:
+            stem, opts, ans, fam, extra = lp
     q.stem, q.options, q.answer = stem, opts, ans
     if not opts and _looks_mcq(text, ans_main):
         q.stem = text.strip()
@@ -890,9 +927,58 @@ def _fill_mcq(q: Question, text, ans_text, expl):
         q.explanation = (f"【解答】{ans_main}\n\n{expl}").strip() if ans_main else expl
     else:
         overall, per = split_explanation(expl, fam, [o.id for o in opts])
+        if not any((v or "").strip() for v in per.values()) and re.search(r"【\s*(?:正(?:解|答)|誤)", expl or ""):
+            per = _split_bracket_expl(expl, [o.id for o in opts], ans)
+        if extra:
+            overall = (overall + "\n\n" + extra).strip()
         q.explanation = overall
         for o in opts:
             o.expl = per.get(o.id, "")
+
+
+_NUM_ITEM = re.compile(r"(?:^|(?<=[、。，,；;\n]))\s*([1-9](?:\s*[,，・、]\s*[1-9])*)[ \u3000]+(?=\S)")
+
+
+def _num_items(body: str, ids: list) -> list:
+    """「2 呼吸抑制があり…、3 夜間せん妄を…、4・5 躁状態…」→ [(["2"], "呼吸抑制があり…"), …]"""
+    ms = [m for m in _NUM_ITEM.finditer(body)]
+    out = []
+    for i, m in enumerate(ms):
+        labs = [x for x in re.findall(r"[1-9]", m.group(1)) if x in ids]
+        end = ms[i + 1].start() if i + 1 < len(ms) else len(body)
+        txt = body[m.end():end].strip().rstrip("、，,；;").strip()
+        if labs and txt:
+            out.append((labs, txt))
+    return out
+
+
+def _split_bracket_expl(expl: str, ids: list, ans: list) -> dict:
+    """「【正解1,5】…\n【誤り】2 …、3 …、4 …」のように、見出し【】のあとに番号を並べた解説を選択肢ごとに分ける
+    （AI補修メモ 2026-12-14・精神科）。分けられなければ空の dict。"""
+    per: dict = {}
+    parts = re.split(r"(【[^】\n]{0,24}】)", expl or "")
+    for head, body in zip(parts[1::2], parts[2::2]):
+        body = body.strip()
+        if not body:
+            continue
+        items = _num_items(body, ids)
+        if re.match(r"【\s*正(?:解|答)", head):
+            if len(items) >= 2:
+                for labs, txt in items:
+                    for l_ in labs:
+                        per.setdefault(l_, txt)
+            else:
+                for a in ans:
+                    if a in ids:
+                        per.setdefault(a, body)
+        elif re.match(r"【\s*(?:誤|正しい|正】|不正解|その他|他の選択肢)", head):
+            for labs, txt in items:
+                for l_ in labs:
+                    per.setdefault(l_, txt)
+    others = [i for i in ids if i not in ans]
+    if not any(per.get(i) for i in others):
+        return {}
+    return per
 
 
 def expand_past(subject, row) -> list:
@@ -1327,6 +1413,9 @@ def _original_question(subject, row, i) -> Question:
                 q.answer = [o.id]
     if opts:
         overall, per = split_explanation(expl, fam, [o.id for o in opts])
+        if not any((v or "").strip() for v in per.values()) and re.search(r"【\s*(?:正(?:解|答)|誤)", expl or ""):
+            per = _split_bracket_expl(expl, [o.id for o in opts], q.answer)
+            overall = expl
         q.explanation = overall if per else expl
         for o in opts:
             o.expl = per.get(o.id, "")
