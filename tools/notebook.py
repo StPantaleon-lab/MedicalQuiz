@@ -824,6 +824,20 @@ def _labeled_paren_choices(text: str, ans_text: str):
     return None
 
 
+def _answer_for_version(text: str, ans_text: str, fam: str, ids: list) -> list:
+    """問題文が「（2022版）①… ②…」で、解答が「PPIとSSRI（2022:②⑤、2023:①⑤）」のように年度ごとに書かれている
+    → 問題文の版の年度の正解を使う（AI補修メモ 2026-12-14・頭頸部）。"""
+    m = re.search(r"[（(]\s*((?:19|20)\d\d)\s*年?版\s*[）)]", text or "")
+    if not m:
+        return []
+    y = m.group(1)
+    a = re.search(rf"{y}\s*年?\s*[:：]\s*([^、,，/／;；)）\n]+)", det(ans_text or ""))
+    if not a:
+        return []
+    got = [x for x in parse_answer(a.group(1), fam) if x in ids]
+    return got
+
+
 def _answer_by_text(ans_text: str, opts) -> list:
     """解答が記号でなく選択肢の本文で書かれている（「腎臓」「就寝時にベッド柵で囲む（2021：d）」）— AI補修メモより"""
     a = det(ans_text or "").split("\n")[0]
@@ -910,6 +924,8 @@ def _fill_mcq(q: Question, text, ans_text, expl):
         stem, opts, ans, fam = split_stem_options(text, ans_main)
     if opts and not ans:
         ans = _answer_by_text(ans_main, opts)
+    if opts and not ans:
+        ans = _answer_for_version(text, ans_main, fam, [o.id for o in opts])
     if not opts:
         stem, opts, ans, fam = _paren_choices(text, ans_main) or (stem, opts, ans, fam)
     if not opts:

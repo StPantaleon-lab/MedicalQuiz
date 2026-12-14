@@ -2003,6 +2003,7 @@ function renderSlideQs(fid, page, whole, lastQ) { // lastQ: 直前にこの一�
   const f = fileInfo(fid); if (!f) return;
   const { rep, opt } = slideQs(fid, whole ? null : page);
   S.view = "slideqs"; setTitle("関連付けられた問題");
+  S.sqState = { fid, page, whole, lastQ };
   const row = (x) => `<button class="list-item${x.q.id === lastQ ? " sq-last" : ""}" data-sq="${esc(x.q.id)}">${x.q.id === lastQ ? `<span class="sq-lasttag">↩ 直前に解いた問題</span>` : ""}<span class="small muted">${esc(x.q.subject)}・${esc(x.q.label || "")}${whole ? `・${esc(pl(fid, x.page))}` : ""}${x.why ? " 📌" : ""}${x.opts ? `・選択肢 ${esc(x.opts.join(","))}` : ""}</span><br>${esc(String(x.q.stem || "").replace(/\s+/g, " ").slice(0, 90))}</button>`;
   app().innerHTML = `<div class="card"><b>${esc(f.name)}</b> <span class="muted small">${whole ? "（資料全体）" : esc(pl(fid, page))}</span>
     <div class="row" style="margin-top:6px;gap:6px"><button class="chip small ${whole ? "" : "on"}" id="sq-page">このページ</button><button class="chip small ${whole ? "on" : ""}" id="sq-all">この資料全体</button></div></div>
@@ -2458,6 +2459,15 @@ function syncPageUi() {
   $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => { const c = SV.cands[+b.dataset.cand]; b.classList.toggle("on", c.fid === SV.fid && c.page === SV.page); });
   const q = SV.q || SV.optQ;
   $("#sp-opts")?.querySelectorAll("[data-osb]").forEach((b) => { const sl = q && optSlide(q, b.dataset.osb); b.classList.toggle("on", !!sl && sl.fid === SV.fid && sl.page === SV.page); });
+  followSlideQs();
+}
+function followSlideQs() { // 「関連付けられた問題」を「このページ」で表示中なら、スライドを進める・戻すたびに今のページの一覧に替える
+  const st = S.sqState;
+  if (S.view !== "slideqs" || !st || st.whole || (st.fid === SV.fid && String(st.page) === String(SV.page))) return;
+  clearTimeout(followSlideQs.t);
+  followSlideQs.t = setTimeout(() => {
+    if (S.view === "slideqs" && !S.sqState?.whole && SV.fid && SV.page) renderSlideQs(SV.fid, SV.page, false, S.sqState?.lastQ);
+  }, 250);
 }
 function trackPage() { // スクロール位置から「いま見ているページ」を求める
   if (!SV.els?.length || $("#sp-pages table.tb")) return;
