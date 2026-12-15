@@ -3032,6 +3032,16 @@ function renderWCard() {
   $("#yes") && ($("#yes").onclick = () => mark(true));
   $("#no") && ($("#no").onclick = () => mark(false));
 }
+function wWeight(t) { // 隠されやすさ（ひらがな・記号＝1）
+  const run = (re) => Math.max(0, ...(t.match(re) || []).map((x) => x.length));
+  const kan = run(/[\u4E00-\u9FFF\u3400-\u4DBF々〆ヶ]+/g), kata = run(/[\u30A1-\u30FAー]+/g), num = run(/[0-9０-９]+/g), lat = run(/[A-Za-zＡ-Ｚａ-ｚ]+/g);
+  let wt = 1;
+  if (kan) wt = Math.max(wt, kan >= 2 ? 14 : 10);
+  if (kata) wt = Math.max(wt, kata >= 5 ? 15 : 10);
+  if (num) wt = Math.max(wt, num >= 3 ? 15 : 10);
+  if (lat) wt = Math.max(wt, 6);
+  return wt;
+}
 function wAdvance() {
   const s = S.session, w = s?.w; if (!w || w.done) return;
   const last = w.P.kws.length ? 4 : 2;
@@ -3044,8 +3054,13 @@ function wAdvance() {
     const back = [...w.hid].sort(() => Math.random() - 0.5).slice(0, 1 + Math.floor(Math.random() * Math.min(3, w.hid.size / 8)));
     back.forEach((i) => w.hid.delete(i));
   }
-  const vis = W.filter((i) => !w.hid.has(i)).sort(() => Math.random() - 0.5);
-  while (w.hid.size < target && vis.length) w.hid.add(vis.pop());
+  // 隠す語は重みつきで選ぶ：漢字・カタカナ・数字はひらがなの約10倍（漢字2字以上・カタカナ5字以上・数字3桁以上はさらに高め）
+  const vis = W.filter((i) => !w.hid.has(i)).map((i) => ({ i, wt: wWeight(w.segs[i].t) }));
+  while (w.hid.size < target && vis.length) {
+    let r = Math.random() * vis.reduce((a, x) => a + x.wt, 0), k = 0;
+    while (k < vis.length - 1 && (r -= vis[k].wt) > 0) k++;
+    w.hid.add(vis.splice(k, 1)[0].i);
+  }
   renderWCard();
 }
 function renderCardsDone() {
