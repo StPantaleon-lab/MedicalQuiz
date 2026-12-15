@@ -20,7 +20,7 @@ const S = {
   meta: null, key: null, index: null, subjects: {}, byId: {}, orig: {},
   user: "", access: "", pin: "", names: [], api: null, online: false,
   progress: {}, dirty: new Set(), all: {}, sups: [], qa: [], pins: {}, optpins: {}, mposts: [], curSubject: null, chats: {},
-  settings: Object.assign({ n: 5, kinds: {}, units: {}, exMode: "prefer", exUser: "", newPct: 70 }, load(LS.set, {})),
+  settings: Object.assign({ n: 5, kinds: {}, units: {}, srcs: {}, srcSim: false, exMode: "prefer", exUser: "", newPct: 70 }, load(LS.set, {})),
   contrib: [], removed: new Set(), hidden: {},
   session: null, view: "lock",
 };
@@ -141,7 +141,7 @@ async function open(blob, key = S.key) {
 
 // ---------------------------------------------------------------- API
 // サーバーに書き込めない（D1・KV の上限、不調、オフライン）ときに、端末に保管してあとで送れる操作
-const QUEUE_OK = (m, p) => m !== "GET" && /^\/api\/(override|fname|optpin|slidepin|respin|qlink|resassign|watch|refetch|aicfg|qgen|memopost|qa|supplement|slidenote)(\?|$)/.test(p)
+const QUEUE_OK = (m, p) => m !== "GET" && /^\/api\/(override|fname|optpin|slidepin|respin|qlink|resassign|watch|refetch|aicfg|qgen|memopost|qa|supplement|slidenote|gloss)(\?|$)/.test(p)
   && !(m === "POST" && /^\/api\/memopost(\?|$)/.test(p)); // メモの新規作成は別の仕組み（memoSaveOrQueue）
 async function call(method, path, body, raw = false, opt = {}) {
   let r;
@@ -239,7 +239,8 @@ async function unlock(pw, user, remember) {
   S.api = S.index.api || null;
   if (S.api) { S.access = await accessToken(pw); await connect(); }
   applyRemoved();
-  $("#nav-home").hidden = false; $("#nav-settings").hidden = false;
+  $("#nav-home").hidden = false; $("#nav-settings").hidden = false; $("#nav-gloss").hidden = false;
+  glossLoadCache();
   renderHome();
   if (S.staleData) toast("サイトの更新中のため、一部は前回のデータで表示しています。数分後に再読み込みしてください。");
   return true;
@@ -264,7 +265,7 @@ async function connect() {
     lsx.setItem("mq.pin:" + S.user, S.pin);
     S.online = true;
     await Promise.all([pullProgress(), pullOverrides(), pullSups(), pullQa(), pullPins(), pullContrib(), pullOptPins().catch(() => {}), pullMemoPosts().catch(() => {}),
-      pullRes().catch(() => {}), pullResPins().catch(() => {}), pullFnames().catch(() => {}), pullLinks().catch(() => {})]);
+      pullRes().catch(() => {}), pullResPins().catch(() => {}), pullFnames().catch(() => {}), pullLinks().catch(() => {}), pullGloss().catch(() => {})]);
     await replayQueued(); applyRes(); applyLinks(); flushOutbox();
     await pushProgress(true);
   } catch (e) {
@@ -484,9 +485,65 @@ const LINK_UNIT = "他科目から"; // 「他の科目にも登録」で入っ�
 function pool(subject) {
   const qs = (subject ? S.subjects[subject].questions : Object.values(S.byId)).filter(ruleOk);
   const st = S.settings, key = subject || "*";
-  const kinds = st.kinds[key], units = st.units[key];
+  const kinds = st.kinds[key], units = st.units[key], srcs = (st.srcs || {})[key];
   return qs.filter((q) => (!kinds || !kinds.length || kinds.includes(q.kind)) &&
-    (!units || !units.length || !subject || units.includes(q.subject !== subject ? LINK_UNIT : q.unit)));
+    (!units || !units.length || !subject || units.includes(q.subject !== subject ? LINK_UNIT : q.unit)) &&
+    (!srcs || !srcs.length || srcMatch(q, srcs)));
+}
+// ---- 出典・年度（ほかの分類と違って重なりあり：1問が複数の年度・出典にまたがる／年度のない問題もある）
+const SRC_TYPES = ["本試", "追試", "再試", "前期", "後期", "学習目標", "国試", "CBT", "講義"];
+function srcTags(q) { // → [{t: 出典の種類, y: 年度, sim: 類題として書かれた年度か}]
+  if (q._src && q._srcV === q.source) return q._src;
+  let src = String(q.source || q.label || "").normalize("NFKC");
+  const out = [], seen = new Set();
+  const typeOf = (x) => { const p = x.match(/^\s*\d{2}\s*(前|後)/); if (p) return p[1] + "期";
+    return SRC_TYPES.find((t) => x.includes(t)) || (/国家試験|^\s*\d{3}[A-F]\d/.test(x) ? "国試" : /スライド/.test(x) ? "講義" : ""); };
+  const yearOf = (x) => { const m = x.match(/(?:19|20)\d\d/); if (m) return m[0]; const p = x.match(/^\s*(\d{2})\s*[前後]/); if (p) return "20" + p[1];
+    const k = x.match(/国試\s*(\d{3})/); if (k) return String(+k[1] + 1906); const r = x.match(/(?:令和|R)\s*(\d{1,2})/); return r ? String(2018 + +r[1]) : ""; };
+  const add = (t, y, sim) => { if (!y && !t) return; const k = t + "|" + y; if (seen.has(k)) { if (!sim) out.find((o) => o.t + "|" + o.y === k).sim = false; return; } seen.add(k); out.push({ t, y, sim }); };
+  const sims = [];
+  src = src.replace(/[（(]\s*類題\s*[:：]([^）)]*)[）)]/g, (_, x) => { sims.push(x); return ""; })
+    .replace(/[（(]\s*類題\s*[）)]/g, "〈類題〉")              // 「2025学習目標（…）②（類題）」＝その出典は類題
+    .replace(/[（(][^（）()]*[）)]/g, "")                         // ほかのかっこ書き（担当・1/15 など）は年度の判定に使わない
+    .replace(/((?:19|20)\d\d)\/(\d{1,2})\/(\d{1,2})/g, "$1年$2月$3日");
+  let main = "";
+  for (const part of src.split(/[／\/]/).map((x) => x.trim()).filter(Boolean)) { const t = typeOf(part), y = yearOf(part); if (y) { add(t, y, part.includes("〈類題〉")); main ||= t; } }
+  for (const s of sims) for (const part of s.split(/[／\/、,]/)) { const y = yearOf(part); if (y) add(typeOf(part) || main, y, true); }
+  q._srcV = q.source; return (q._src = out);
+}
+const srcKey = (o) => `${o.t}|${o.y}`;
+function srcMatch(q, sel) {
+  const tags = srcTags(q).filter((o) => S.settings.srcSim || !o.sim);
+  if (!tags.length) return sel.includes("none");
+  return tags.some((o) => sel.includes(srcKey(o)));
+}
+function srcPanel(name, b) { // 科目ページ：出典×年度の表。マスを押すと選ぶ（複数可・どれかに当たる問題）
+  const key = name, sel = (S.settings.srcs ||= {})[key] || [];
+  const qs = b.questions.filter(ruleOk), cnt = new Map(); let none = 0;
+  for (const q of qs) { const t = srcTags(q).filter((o) => S.settings.srcSim || !o.sim); if (!t.length) none++; for (const o of t) cnt.set(srcKey(o), (cnt.get(srcKey(o)) || 0) + 1); }
+  if (!cnt.size) return "";
+  const keys = [...cnt.keys()].map((k) => k.split("|"));
+  const years = [...new Set(keys.map(([, y]) => y))].sort();
+  const types = [...new Set(keys.map(([t]) => t))].sort((a, c) => (SRC_TYPES.indexOf(a) + 1 || 99) - (SRC_TYPES.indexOf(c) + 1 || 99));
+  const sim = qs.some((q) => srcTags(q).some((o) => o.sim));
+  return `<label class="field">出典・年度 <span class="small muted">（未選択＝すべて。1問が複数の年度にまたがることがあります。選んだマスのどれかに当たる問題が出ます）</span></label>
+    <div class="srcmat-wrap"><table class="srcmat"><tr><th></th>${years.map((y) => `<th><button class="ghost small" data-sy="${y}" title="${y}年度をまとめて選ぶ">${y}</button></th>`).join("")}</tr>
+    ${types.map((t) => `<tr><th><button class="ghost small" data-st="${esc(t)}" title="この出典をまとめて選ぶ">${esc(t || "出典不明")}</button></th>${years.map((y) => { const k = `${t}|${y}`, n = cnt.get(k);
+      return `<td>${n ? `<button class="chip small ${sel.includes(k) ? "on" : ""}" data-sk="${esc(k)}">${n}</button>` : ""}</td>`; }).join("")}</tr>`).join("")}</table></div>
+    <div class="row" style="gap:8px;margin-top:4px;flex-wrap:wrap">${none ? `<button class="chip small ${sel.includes("none") ? "on" : ""}" data-sk="none" title="オリジナル問題など、年度の書かれていない問題">年度なし（${none}）</button>` : ""}
+      ${sim ? `<label class="small"><input type="checkbox" id="srcsim" ${S.settings.srcSim ? "checked" : ""}> 「類題」として書かれた年度も含める</label>` : ""}
+      ${sel.length ? `<button class="ghost small" id="srcclr">選択を外す</button>` : ""}</div>`;
+}
+function bindSrcPanel(name) {
+  const key = name, st = S.settings; st.srcs ||= {};
+  const set = (keys, on) => { const a = new Set(st.srcs[key] || []); keys.forEach((k) => (on ? a.add(k) : a.delete(k))); st.srcs[key] = [...a]; save(LS.set, st); renderSubject(name); };
+  const all = [...app().querySelectorAll("[data-sk]")].map((b) => b.dataset.sk);
+  app().querySelectorAll("[data-sk]").forEach((b) => (b.onclick = () => set([b.dataset.sk], !b.classList.contains("on"))));
+  const group = (pred) => { const ks = all.filter((k) => k !== "none" && pred(k.split("|"))); const on = ks.some((k) => !(st.srcs[key] || []).includes(k)); set(ks, on); };
+  app().querySelectorAll("[data-sy]").forEach((b) => (b.onclick = () => group(([, y]) => y === b.dataset.sy)));
+  app().querySelectorAll("[data-st]").forEach((b) => (b.onclick = () => group(([t]) => t === b.dataset.st)));
+  $("#srcsim") && ($("#srcsim").onchange = (e) => { st.srcSim = e.target.checked; save(LS.set, st); renderSubject(name); });
+  $("#srcclr") && ($("#srcclr").onclick = () => { st.srcs[key] = []; save(LS.set, st); renderSubject(name); });
 }
 function mixOptions() {
   const cur = Math.round(Number(S.settings.newPct ?? 70) / 10) * 10;
@@ -594,12 +651,13 @@ function renderSubject(name) {
     <div class="chips">${kinds.map((k) => `<button class="chip ${selK.includes(k) ? "on" : ""}" data-k="${k}">${KIND[k] || k}（${b.questions.filter((q) => q.kind === k).length}）</button>`).join("")}</div>
     <label class="field">単元（未選択＝すべて）</label>
     <div class="chips">${units.map((u) => `<button class="chip ${selU.includes(u.id) ? "on" : ""}" data-u="${esc(u.id)}" title="${esc(u.title)}">${esc(u.id)}</button>`).join("")}</div>
+    ${srcPanel(name, b)}
     <label class="field">1回の問題数</label>
     <select id="n">${[3, 5, 10, 20].map((x) => `<option ${x === S.settings.n ? "selected" : ""}>${x}</option>`).join("")}</select>
     <label class="field">出題の割合（未着手：復習）</label>
     <select id="npct">${mixOptions()}</select>
     <div style="margin-top:14px">${bar(spAll)}${statsLine(spAll)}
-      ${sp.total !== spAll.total ? `<div class="small muted">いまの絞り込み（種別・単元）では ${sp.total} 問中 ${sp.done} 問が解答済みで、演習・復習はこの範囲から出ます。</div>` : ""}</div>
+      ${sp.total !== spAll.total ? `<div class="small muted">いまの絞り込み（種別・単元・出典）では ${sp.total} 問中 ${sp.done} 問が解答済みで、演習・復習はこの範囲から出ます。</div>` : ""}</div>
     <div class="row" style="margin-top:12px">
       <button class="primary" data-go="quiz" data-s="${esc(name)}">演習スタート</button>
       <button data-go="review" data-s="${esc(name)}" ${sp.due ? "" : "disabled"}>復習（${sp.due}）</button>
@@ -623,6 +681,7 @@ function renderSubject(name) {
   app().querySelectorAll("[data-k]").forEach((x) => (x.onclick = () => toggle(S.settings.kinds, x.dataset.k)));
   app().querySelectorAll("[data-u]").forEach((x) => (x.onclick = () => toggle(S.settings.units, x.dataset.u)));
   app().querySelectorAll("[data-ur]").forEach((tr) => (tr.onclick = () => openUnitPicker(name, tr.dataset.ur)));
+  bindSrcPanel(name);
   $("#n").onchange = (e) => { S.settings.n = +e.target.value; save(LS.set, S.settings); };
   $("#npct").onchange = (e) => { S.settings.newPct = +e.target.value; save(LS.set, S.settings); };
   bindSupDelete(() => renderSubject(name));
@@ -1098,6 +1157,7 @@ function renderQuestion() {
       <div class="opts">${optHtml}</div>
       ${s.hint || s.answered ? (q.hint ? `<div class="hint pre">💡 ${esc(q.hint)}</div>` : "") : ""}
       ${after}${explain}
+      ${s.answered ? `<div id="qgloss"></div>` : ""}
     </div>
     <div class="actions row end">
       ${!s.answered && q.hint ? `<button id="hintb" ${s.hint ? "disabled" : ""}>ヒント <kbd>H</kbd></button>` : ""}
@@ -1127,6 +1187,7 @@ function renderQuestion() {
   }));
   bindSupDelete(renderQuestion);
   bindSrc(app(), q); bindImgs();
+  if (s.answered) drawQGloss($("#qgloss"), q);
   if (s.answered && S.online) { mountMemo($("#memobox"), q); drawQaFor($("#qabox"), q); }
   if (SV.open) { SV.optQ = q; drawOptBar(); }
   if (s.answered && S.chats[q.id]?.length) mountChat($("#askbox"), q.subject, q);
@@ -1641,6 +1702,13 @@ function replayApi(x) { // 保管中の操作を、サーバーから読み直�
       if (x.method === "POST") { if (S.snotes?.[b.fid] && !S.snotes[b.fid].some((n) => n.id === b.tmp)) S.snotes[b.fid].push({ ...b, id: b.tmp, mine: true, at: x.at }); }
       else if (list) { const id = Number(b.id || qs.get("id")), i = list.findIndex((n) => n.id === id); if (i >= 0) { if (x.method === "DELETE") list.splice(i, 1); else Object.assign(list[i], b); } }
       if (SV.open) redrawNotes();
+    }
+    else if (path === "/api/gloss") {
+      const id = b.id || qs.get("id"); S.gloss ||= [];
+      const i = S.gloss.findIndex((g) => g.id === id);
+      if (x.method === "DELETE") { if (i >= 0) S.gloss[i] = { ...S.gloss[i], deleted: true, _pending: true }; }
+      else { const e = { ...(i >= 0 ? S.gloss[i] : {}), ...b, deleted: false, src: "user", _pending: true }; if (i >= 0) S.gloss[i] = e; else S.gloss.push(e); }
+      glossChanged();
     }
     else if (path === "/api/qa" && x.method === "POST") { const id = -(x.at || Date.now()); if (!(S.qa || []).some((y) => y.id === id)) (S.qa ||= []).unshift({ ...b, id, at: x.at || Date.now(), mine: true, shared: true, archived: false, _pending: true }); }
     else if (path === "/api/qa") {
@@ -2818,6 +2886,7 @@ function startCards(qs, subject) {
 }
 function renderCard() {
   const s = S.session, q = s.cards[s.i];
+  if (isW(q)) return renderWCard();
   S.view = "cards"; setTitle(`カード ${s.i + 1} / ${s.cards.length}`);
   const ans = q.options.filter((o) => q.answer.includes(o.id));
   const tf = (q.flags || []).includes("○×");
@@ -2848,6 +2917,97 @@ function renderCard() {
   if (SV.open) { if (s.flipped && hasGroup(q, SV.g)) openSlides(q.subject, q, true); else if (!s.flipped) slidesNeutral(q.subject); }
   $("#yes") && ($("#yes").onclick = () => mark(true));
   $("#no") && ($("#no").onclick = () => mark(false));
+}
+// ---------------------------------------------------------------- 記述問題のカード（4段階で覚える）
+// ①キーワードの数だけ目隠し → ②ヒント＋目隠し（なぞると外れる） → ③模範解答も出す → ④模範解答をクリックごとに少しずつ隠す（10回で全部）
+function wParse(q) {
+  const ex = String(q.explanation || "");
+  const sec = (re) => { const m = ex.match(re); return m ? m[1].trim() : ""; };
+  let model = sec(/【模範解答[^】]*】\s*([\s\S]*?)(?=\n\s*【(?:外せないキーワード|周辺知識|解説|正解例|ポイント)|$)/);
+  if (!model) model = sec(/【解答】\s*([\s\S]*?)(?=\n\s*\n\s*【|$)/).replace(/^【(?:記述|模範解答[^】]*)】\s*/, "");
+  if (!model) model = ex.replace(/^【解答】/, "").split(/\n\s*\n/)[0];
+  const kwText = sec(/【外せないキーワード】\s*([\s\S]*?)(?=\n\s*【|$)/);
+  const kws = [];
+  for (let k of kwText.split(/[／\n]/).map((x) => x.trim()).filter(Boolean)) {
+    const parts = k.split(/(?=[①-⑳])/).map((x) => x.trim()).filter(Boolean); // 「①…②…③…」は別々に
+    for (const p of parts) kws.push(wHint(p));
+  }
+  return { model: model.trim(), kws };
+}
+function wHint(k) { // キーワード → { pre: 見えるヒント, ans: 目隠しする答え, post }
+  const lead = (k.match(/^[①-⑳]\s*/) || [""])[0], body = k.slice(lead.length);
+  // 「宗教・倫理（プロライフ対プロチョイス）」のように短い見出し＋かっこ → 見出しがヒント、かっこの中を隠す
+  let m = body.match(/^([^（(]{1,8})[（(](.+)[）)]\s*$/);
+  if (m) return { pre: lead + m[1] + "（", ans: m[2], post: "）", full: k };
+  m = body.match(/^([^＝=：:]{1,10})[＝=：:](.+)$/);
+  if (m) return { pre: lead + m[1] + (/[＝=]/.test(body) ? "＝" : "："), ans: m[2], post: "", full: k };
+  // それ以外は「最初の1文字・字数・年号の有無」をヒントに、全体を隠す
+  const yr = /(?:19|20)\d\d/.test(body) ? "・年号あり" : "";
+  return { pre: lead + `「${body[0]}」から${body.length}字${yr}：`, ans: body, post: "", full: k, plain: true };
+}
+function wSegs(text) { // 模範解答を語に分ける（隠す単位）
+  let segs;
+  try { segs = [...new Intl.Segmenter("ja", { granularity: "word" }).segment(text)].map((x) => ({ t: x.segment, w: !!x.isWordLike })); }
+  catch { segs = text.split(/(\s+|[、。，．・（）()「」『』：；!?！？\n])/).filter(Boolean).map((t) => ({ t, w: !/^(\s+|[、。，．・（）()「」『』：；!?！？\n])$/.test(t) })); }
+  return segs;
+}
+function renderWCard() {
+  const s = S.session, q = s.cards[s.i];
+  if (!s.w || s.w.qid !== q.id) {
+    const P = wParse(q), segs = wSegs(P.model);
+    s.w = { qid: q.id, st: 0, P, segs, words: segs.map((x, i) => (x.w ? i : -1)).filter((i) => i >= 0), kwOpen: new Set(), hid: new Set(), step: 0, total: 10, done: false };
+  }
+  const w = s.w, P = w.P, nk = P.kws.length;
+  // キーワードがない記述問題は ②③ の代わりにすぐ模範解答へ
+  const stages = nk ? ["問題", "キーワードの数", "キーワードのヒント", "模範解答", "模範解答を少しずつ隠す"] : ["問題", "模範解答", "模範解答を少しずつ隠す"];
+  const sn = nk ? w.st : [0, 3, 4][Math.min(w.st, 2)] ?? 4;
+  S.view = "cards"; setTitle(`カード ${s.i + 1} / ${s.cards.length}`);
+  const kwHtml = !nk || sn < 1 ? "" : sn === 1
+    ? `<div class="wk-head">キーワード ${nk} つ</div><div class="wk-list">${P.kws.map(() => `<span class="wk-blind wk-bar"></span>`).join("")}</div>`
+    : `<div class="wk-head">キーワード ${nk} つ <span class="small muted">（目隠しをなぞる・押すと答えが出ます）</span></div><ol class="wk-list wk-ol">${P.kws.map((k, i) =>
+      `<li>${esc(k.pre)}<span class="wk-blind ${w.kwOpen.has(i) ? "open" : ""}" data-wk="${i}">${esc(k.ans)}</span>${esc(k.post)}</li>`).join("")}</ol>`;
+  const modelHtml = sn < 3 ? "" : `<div class="wk-head" style="margin-top:12px">模範解答${sn === 4 ? ` <span class="small muted">（${Math.min(w.step, w.total)} / ${w.total}　隠れた語はなぞると戻ります）</span>` : ""}</div>
+    <div class="wk-model">${w.segs.map((x, i) => (w.hid.has(i) ? `<span class="wk-hid" data-wh="${i}">${esc(x.t)}</span>` : esc(x.t))).join("").replace(/\n/g, "<br>")}</div>`;
+  const end = w.done;
+  app().innerHTML = `<div class="card flash wcard" id="fc">
+      <div class="face-label">${end ? "問題（おわり）" : `記述カード ${stages.indexOf(stages[Math.min(w.st, stages.length - 1)]) + 1}/${stages.length}：${stages[Math.min(w.st, stages.length - 1)]}`}</div>
+      <div class="qhead">${tags(q)}</div><div class="stem pre">${esc(q.stem)}</div>${imgsHtml(q)}
+      ${end ? "" : kwHtml + modelHtml}
+    </div>
+    <div class="actions row">
+      ${hasSlides(q) ? `<button id="slb">スライド</button>` : ""}${resButtons(q)}
+      ${end ? `<button id="wagain">もう一度</button><button id="no" class="grow">まだ <kbd>1</kbd></button><button id="yes" class="primary grow">覚えた <kbd>2</kbd></button>`
+            : `<button id="wnext" class="primary grow">${w.st === 0 ? "始める" : sn === 4 && w.step >= w.total ? "おわる" : "次へ"} <kbd>Enter</kbd></button>`}
+    </div>`;
+  const reveal = (el) => { const i = +el.dataset.wk; if (!w.kwOpen.has(i)) { w.kwOpen.add(i); el.classList.add("open"); } };
+  app().querySelectorAll("[data-wk]").forEach((el) => { el.onmouseenter = () => reveal(el); el.onclick = (e) => { e.stopPropagation(); reveal(el); }; });
+  const unhide = (el) => { const i = +el.dataset.wh; if (w.hid.delete(i)) { w.total++; el.replaceWith(document.createTextNode(w.segs[i].t)); } };
+  app().querySelectorAll("[data-wh]").forEach((el) => { el.onmouseenter = () => unhide(el); el.onclick = (e) => { e.stopPropagation(); unhide(el); }; });
+  $("#fc").onclick = (e) => { if (!end && !e.target.closest("a,button,img")) wAdvance(); };
+  bindSrc($("#fc"), q); bindImgs($("#fc"));
+  $("#wnext") && ($("#wnext").onclick = wAdvance);
+  $("#wagain") && ($("#wagain").onclick = () => { s.w = null; renderWCard(); });
+  $("#slb") && ($("#slb").onclick = () => { SV.g = "slides"; openSlides(q.subject, q); });
+  bindResButtons(q);
+  const mark = (ok) => { record(q, ok); s.results.push({ q, ok, picked: ok ? "カード○" : "カード×" }); if (ok) s.known++; s.i++; s.flipped = false; s.w = null; if (s.i >= s.cards.length) renderCardsDone(); else renderCard(); };
+  $("#yes") && ($("#yes").onclick = () => mark(true));
+  $("#no") && ($("#no").onclick = () => mark(false));
+}
+function wAdvance() {
+  const s = S.session, w = s?.w; if (!w || w.done) return;
+  const last = w.P.kws.length ? 4 : 2;
+  if (w.st < last) { w.st++; if (w.st === last) w.step = 0; return renderWCard(); }
+  // ④ 模範解答を少しずつ隠す。ときどき一部が戻りながら、残り回数で全部隠れるペース
+  if (w.step >= w.total) { w.done = true; return renderWCard(); }
+  w.step++;
+  const W = w.words, target = Math.min(W.length, Math.ceil((W.length * w.step) / w.total));
+  if (w.step < w.total && w.hid.size > 3 && Math.random() < 0.6) {
+    const back = [...w.hid].sort(() => Math.random() - 0.5).slice(0, 1 + Math.floor(Math.random() * Math.min(3, w.hid.size / 8)));
+    back.forEach((i) => w.hid.delete(i));
+  }
+  const vis = W.filter((i) => !w.hid.has(i)).sort(() => Math.random() - 0.5);
+  while (w.hid.size < target && vis.length) w.hid.add(vis.pop());
+  renderWCard();
 }
 function renderCardsDone() {
   const s = S.session;
@@ -3056,8 +3216,12 @@ $("#nav-home").onclick = () => { // 問題・解説・カード・AI質問の最
   else renderHome();
 };
 $("#nav-settings").onclick = renderSettings;
+$("#nav-gloss").onclick = () => (GL.open ? glossClose() : glossOpen());
 document.addEventListener("keydown", (e) => {
-  if (["INPUT", "TEXTAREA"].includes(e.target.tagName) || e.metaKey || e.ctrlKey || document.querySelector("dialog[open]")) return;
+  if (e.key === "Escape" && GL.open && !document.querySelector("dialog[open]")) { glossClose(); return; }
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName) || e.metaKey || e.ctrlKey || document.querySelector("dialog[open]")) return;
+  if (e.key === "/" && !$("#nav-gloss").hidden) { e.preventDefault(); GL.open ? glossClose() : glossOpen(); return; }
+  if (GL.open && e.target.closest?.("#gdraw")) return;
   const s = S.session;
   if (S.view === "quiz" && s) {
     const q = s.qs[s.i];
@@ -3068,11 +3232,201 @@ document.addEventListener("keydown", (e) => {
     const L = "abcdefghijklmnopqrstuvwxyz";
     const idx = L.indexOf(k) >= 0 ? L.indexOf(k) : "123456789".indexOf(k);
     if (idx >= 0 && q.options[idx]) choose(q.options[idx].id);
+  } else if (S.view === "cards" && s && s.w && isW(s.cards[s.i])) { // 記述カード：Enter/Space で次の段階、終わったら 1/2
+    if ((e.key === "Enter" || e.key === " ") && !s.w.done) { e.preventDefault(); wAdvance(); }
+    if (s.w.done && e.key === "1") $("#no")?.click();
+    if (s.w.done && e.key === "2") $("#yes")?.click();
   } else if (S.view === "cards" && s) {
     if (e.key === " ") { e.preventDefault(); s.flipped = !s.flipped; renderCard(); }
     if (s.flipped && e.key === "1") $("#no")?.click();
     if (s.flipped && e.key === "2") $("#yes")?.click();
   }
 });
+
+// ---------------------------------------------------------------- 単語帳（全員共通の用語集。略語・病名・薬剤・制度・検査など）
+// いつでも 📖 または「/」で横に開いて、その場で検索できる。問題の解説の下には、その問題に出てくる語をひとことの説明つきで並べる。
+const GL = { open: false, q: "", kind: "", sel: null, edit: null };
+const GL_KINDS = ["略語", "病名", "症候", "検査", "物質", "薬剤", "制度", "指標", "その他"];
+const glossLive = () => (S.gloss || []).filter((g) => !g.deleted && g.term);
+const glossCacheKey = () => "mq.gloss";
+function glossLoadCache() { try { if (!S.gloss) { const x = JSON.parse(lsx.getItem(glossCacheKey()) || "null"); if (Array.isArray(x)) { S.gloss = x; glossChanged(false); } } } catch {} }
+function glossSaveCache() { try { lsx.setItem(glossCacheKey(), JSON.stringify((S.gloss || []).filter((g) => !g._pending))); } catch {} }
+async function pullGloss() {
+  const r = await call("GET", "/api/gloss");
+  S.gloss = r.items || [];
+  glossSaveCache();
+  try { for (const x of await OB.all()) if (x.kind === "api" && x.path.startsWith("/api/gloss")) replayApi(x); } catch {}
+  glossChanged();
+}
+function glossChanged(redraw = true) {
+  S.glossV = (S.glossV || 0) + 1;
+  if (!redraw) return;
+  if (GL.open) glossDraw();
+  const qb = $("#qgloss"); const s = S.session;
+  if (qb && S.view === "quiz" && s?.answered) drawQGloss(qb, s.qs[s.i]);
+}
+// ---- 文章の中から単語帳の語を探す（長い語を優先。英字の略語は単語の切れ目で、大文字小文字を区別）
+function glossIndex() {
+  if (S._gi?.v === S.glossV) return S._gi;
+  const names = [];
+  for (const g of glossLive()) for (const n of [g.term, ...(g.aliases || [])]) {
+    const t = String(n || "").trim(); if (t.length < 2) continue;
+    if (/^[\x20-\x7e]+$/.test(t)) {
+      const ci = t.length > 5 && t === t.toLowerCase();
+      names.push({ g, t, re: new RegExp(`(?<![A-Za-z0-9])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, ci ? "gi" : "g") });
+    } else names.push({ g, t, re: null });
+  }
+  names.sort((a, b) => b.t.length - a.t.length);
+  return (S._gi = { v: S.glossV, names });
+}
+function glossFind(text) { // → [{g, pos}]（文中の出てくる順）
+  const T = String(text || ""); if (!T) return [];
+  const taken = [], hits = new Map();
+  const free = (a, b) => !taken.some(([x, y]) => a < y && x < b);
+  for (const n of glossIndex().names) {
+    const add = (i, len) => { if (!free(i, i + len)) return; taken.push([i, i + len]); if (!hits.has(n.g.id) || hits.get(n.g.id).pos > i) hits.set(n.g.id, { g: n.g, pos: i }); };
+    if (n.re) { n.re.lastIndex = 0; let m; while ((m = n.re.exec(T))) add(m.index, m[0].length); }
+    else { let i = T.indexOf(n.t); while (i >= 0) { add(i, n.t.length); i = T.indexOf(n.t, i + n.t.length); } }
+  }
+  return [...hits.values()].sort((a, b) => a.pos - b.pos);
+}
+const qText = (q) => [q.stem, ...(q.options || []).map((o) => o.text + " " + (typeof optExpl === "function" ? optExpl(q, o) : o.expl || "")), q.explanation || "", q.hint || ""].join("\n");
+function drawQGloss(box, q) { // 解説の下：この問題に出てくる語（ひとことは開かなくても見える）
+  if (!box || !q) return;
+  const hs = glossFind(qText(q));
+  box.innerHTML = hs.length ? `<div class="qgloss"><div class="small muted">📖 この問題に出てくる語（${hs.length}）</div><div class="gchips">${hs.map(({ g }) =>
+    `<button class="gchip" data-gl="${esc(g.id)}" title="${esc(g.term + "：" + (g.short || ""))}"><b>${esc(g.term)}</b><span>${esc(g.short || "")}</span></button>`).join("")}</div></div>` : "";
+  box.querySelectorAll("[data-gl]").forEach((b) => (b.onclick = () => glossOpen({ id: b.dataset.gl })));
+}
+// ---- 横に開く単語帳
+function glossOpen(o = {}) {
+  let d = $("#gdraw");
+  if (!d) {
+    d = document.createElement("aside"); d.id = "gdraw"; d.setAttribute("aria-label", "単語帳");
+    d.innerHTML = `<div class="gd-head"><b class="grow">📖 単語帳</b><button class="ghost small" id="gd-new" title="新しい語を足す">＋ 語を足す</button><button class="ghost small" id="gd-x" title="閉じる（Esc）">✕</button></div>
+      <input id="gd-q" type="search" placeholder="略語・病名・薬剤・制度…で検索" autocomplete="off">
+      <div class="gd-kinds" id="gd-kinds"></div><div class="gd-body" id="gd-body"></div>`;
+    document.body.appendChild(d);
+    $("#gd-x").onclick = glossClose;
+    $("#gd-new").onclick = () => glossEdit({ term: GL.q });
+    $("#gd-q").oninput = (e) => { GL.q = e.target.value; GL.sel = null; GL.edit = null; glossDraw(); };
+    $("#gd-q").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) { const f = $("#gd-body [data-gsel]"); f && f.click(); } };
+  }
+  d.hidden = false; GL.open = true;
+  d.style.setProperty("--gtop", ($("header.top")?.offsetHeight || 52) + "px");
+  d.classList.toggle("left", document.body.classList.contains("sp-side")); // スライドが右に出ているときは左に
+  if (o.id) { GL.sel = o.id; GL.edit = null; } else if (o.q != null) { GL.q = o.q; GL.sel = null; }
+  $("#gd-q").value = GL.q;
+  glossDraw();
+  if (!o.id) setTimeout(() => { $("#gd-q").focus(); $("#gd-q").select(); }, 0);
+}
+function glossClose() { const d = $("#gdraw"); if (d) d.hidden = true; GL.open = false; }
+const glossNorm = (t) => String(t || "").normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+function glossSearch(q, kind) {
+  const n = glossNorm(q), xs = glossLive().filter((g) => !kind || g.kind === kind);
+  if (!n) return xs.sort((a, b) => a.term.localeCompare(b.term, "ja"));
+  const score = (g) => {
+    const names = [g.term, ...(g.aliases || [])].map(glossNorm);
+    if (names.some((x) => x === n)) return 0;
+    if (names.some((x) => x.startsWith(n))) return 1;
+    if (names.some((x) => x.includes(n))) return 2;
+    if (glossNorm(g.short + " " + (g.tags || []).join(" ")).includes(n)) return 3;
+    if (glossNorm(g.body).includes(n)) return 4;
+    return 9;
+  };
+  return xs.map((g) => [score(g), g]).filter(([s]) => s < 9).sort((a, b) => a[0] - b[0] || a[1].term.length - b[1].term.length).map(([, g]) => g);
+}
+function glossDraw() {
+  const body = $("#gd-body"); if (!body) return;
+  const all = glossLive();
+  $("#gd-kinds").innerHTML = [["", "すべて"], ...GL_KINDS.filter((k) => all.some((g) => g.kind === k)).map((k) => [k, k])]
+    .map(([k, l]) => `<button class="chip small ${GL.kind === k ? "on" : ""}" data-gk="${esc(k)}">${esc(l)}</button>`).join("");
+  $("#gd-kinds").querySelectorAll("[data-gk]").forEach((b) => (b.onclick = () => { GL.kind = b.dataset.gk; GL.sel = null; GL.edit = null; glossDraw(); }));
+  if (GL.edit) return glossDrawEdit(body);
+  const g = GL.sel && (S.gloss || []).find((x) => x.id === GL.sel);
+  if (g) return glossDrawEntry(body, g);
+  const xs = glossSearch(GL.q, GL.kind);
+  body.innerHTML = !S.gloss ? `<p class="small muted">読み込み中…（サーバーにつながると表示されます）</p>`
+    : xs.length ? `<div class="small muted">${xs.length} 語${GL.q ? "" : "（五十音・ABC順）"}</div>` + xs.slice(0, 300).map((g) =>
+      `<button class="gd-item" data-gsel="${esc(g.id)}"><span class="gd-term">${esc(g.term)}</span>${g.kind ? `<span class="tag gray">${esc(g.kind)}</span>` : ""}${g._pending ? `<span class="tag">未送信</span>` : ""}<span class="gd-short">${esc(g.short || "")}</span></button>`).join("")
+    : `<p class="small muted">見つかりません。${GL.q ? `<button class="ghost small" id="gd-add2">「${esc(GL.q)}」を足す</button>` : ""}</p>`;
+  body.querySelectorAll("[data-gsel]").forEach((b) => (b.onclick = () => { GL.sel = b.dataset.gsel; glossDraw(); body.scrollTop = 0; }));
+  $("#gd-add2") && ($("#gd-add2").onclick = () => glossEdit({ term: GL.q }));
+}
+const glossCurQ = () => (S.view === "quiz" && S.session ? S.session.qs[S.session.i] : null);
+function glossDrawEntry(body, g) {
+  const names = [g.term, ...(g.aliases || [])];
+  const has = (t) => names.some((n) => n.length >= 2 && String(t || "").includes(n));
+  const memos = (S.mposts || []).filter((m) => has(memoTitle(m)) || has(m.body)).slice(0, 8);
+  body.innerHTML = `<button class="ghost small" id="gd-back">‹ 一覧へ</button>
+    <div class="gd-entry"><div class="gd-title">${esc(g.term)} ${g.kind ? `<span class="tag gray">${esc(g.kind)}</span>` : ""}${g._pending ? `<span class="tag">未送信</span>` : ""}</div>
+      ${g.aliases?.length ? `<div class="small muted">別名・略語: ${g.aliases.map(esc).join("、")}</div>` : ""}
+      <p class="gd-shortb">${esc(g.short || "")}</p>
+      ${g.body ? `<div class="pre md small">${md(g.body)}</div>` : ""}
+      ${g.tags?.length ? `<div class="small muted">分野: ${g.tags.map(esc).join("、")}</div>` : ""}
+      ${g.refs?.length ? `<div class="gd-sec">参照</div><div class="mrefs">${g.refs.map((r, i) => `<button class="chip small" data-gref="${i}">${typeof refIcon === "function" ? refIcon(r) : "🔗"} ${esc(r.title || r.t)}</button>`).join("")}</div>` : ""}
+      ${memos.length ? `<div class="gd-sec">この語が出てくるメモ</div><div class="mrefs">${memos.map((m) => `<button class="chip small" data-gmemo="${m.id}">📝 ${esc(memoTitle(m))}</button>`).join("")}</div>` : ""}
+      <div class="gd-sec">さらに調べる</div>
+      <div class="row" style="gap:6px;flex-wrap:wrap"><button class="small" id="gd-qs">この語が出てくる問題</button><button class="small" id="gd-sl">スライド・資料を検索</button></div>
+      <div id="gd-more"></div>
+      <div class="row end" style="gap:6px;margin-top:10px"><button class="ghost small" id="gd-ed">✎ 直す</button><button class="ghost small" id="gd-del">削除</button></div></div>`;
+  $("#gd-back", body).onclick = () => { GL.sel = null; glossDraw(); };
+  body.querySelectorAll("[data-gref]").forEach((b) => (b.onclick = () => { const r = g.refs[+b.dataset.gref]; if (r?.t === "link") window.open(r.url, "_blank", "noopener"); else showRef(r, glossCurQ()); }));
+  body.querySelectorAll("[data-gmemo]").forEach((b) => (b.onclick = () => showRef({ t: "memo", id: b.dataset.gmemo }, glossCurQ())));
+  $("#gd-ed", body).onclick = () => glossEdit(g);
+  $("#gd-del", body).onclick = async () => {
+    if (!confirm(`「${g.term}」を単語帳から消しますか？（全員の単語帳から消えます）`)) return;
+    try { await call("DELETE", "/api/gloss?id=" + encodeURIComponent(g.id)); g.deleted = true; glossSaveCache(); GL.sel = null; glossChanged(); }
+    catch (e) { toast("消せません: " + e.message); }
+  };
+  $("#gd-qs", body).onclick = () => {
+    const ids = new Set(); const xs = [];
+    for (const q of Object.values(S.byId)) { if (ids.has(q.id) || (typeof ruleOk === "function" && !ruleOk(q))) continue; if (glossFind(qText(q)).some((h) => h.g.id === g.id)) { ids.add(q.id); xs.push(q); } }
+    $("#gd-more", body).innerHTML = xs.length ? `<div class="small muted">${xs.length} 問${xs.length > 40 ? "（先頭40問）" : ""}</div>` + xs.slice(0, 40).map((q) =>
+      `<button class="gd-item" data-gq="${esc(q.id)}"><span class="small muted">${esc(q.subject)}・${esc(q.label || "")}</span><span class="gd-short">${esc(String(q.stem || "").replace(/\s+/g, " ").slice(0, 70))}</span></button>`).join("") : `<p class="small muted">見つかりません</p>`;
+    $("#gd-more", body).querySelectorAll("[data-gq]").forEach((b) => (b.onclick = () => openQuestion(b.dataset.gq)));
+  };
+  $("#gd-sl", body).onclick = async () => {
+    const box = $("#gd-more", body); box.innerHTML = `<p class="small muted">検索中…</p>`;
+    const hs = (await searchAllSlides(g.term)).slice(0, 30);
+    box.innerHTML = hs.length ? hs.map((h, i) => `<button class="gd-item" data-gh="${i}"><span class="small muted">${esc(h.subject)}</span><span class="gd-short">${esc(fileTitle(fileInfo(h.f) || { name: "?" }, h.p))}<br><span class="muted">${esc(h.s || "")}</span></span></button>`).join("") : `<p class="small muted">見つかりません</p>`;
+    box.querySelectorAll("[data-gh]").forEach((b) => (b.onclick = () => { const h = hs[+b.dataset.gh]; openSlideAt(h.f, h.p, glossCurQ()); }));
+  };
+}
+function glossEdit(g) { GL.edit = { id: g.id || "", term: g.term || "", aliases: (g.aliases || []).join("、"), kind: g.kind || "", tags: (g.tags || []).join("、"), short: g.short || "", body: g.body || "", refs: [...(g.refs || [])] }; glossDraw(); }
+function glossDrawEdit(body) {
+  const e = GL.edit;
+  body.innerHTML = `<button class="ghost small" id="gd-cancel">‹ やめる</button>
+    <div class="gd-form"><b>${e.id ? "語を直す" : "新しい語"}</b>
+    <label class="field">見出し語（必須）</label><input id="ge-term" value="${esc(e.term)}">
+    <label class="field">別名・略語・英語名（「、」で区切る）</label><input id="ge-al" value="${esc(e.aliases)}">
+    <label class="field">種類</label><select id="ge-kind"><option value=""></option>${GL_KINDS.map((k) => `<option ${k === e.kind ? "selected" : ""}>${k}</option>`).join("")}</select>
+    <label class="field">ひとこと（問題の下にも出る短い説明）</label><input id="ge-short" value="${esc(e.short)}" maxlength="200">
+    <label class="field">説明（任意・Markdown可）</label><textarea id="ge-body" rows="5">${esc(e.body)}</textarea>
+    <label class="field">分野（「、」で区切る）</label><input id="ge-tags" value="${esc(e.tags)}" placeholder="例: 小児、肝胆膵">
+    <label class="field">参照（メモ・スライド・AIの説明など）</label><div class="mrefs" id="ge-refs"></div><button class="ghost small" id="ge-addref">＋ 参照を追加</button>
+    <div class="row end" style="margin-top:10px"><button class="primary" id="ge-save">保存</button></div></div>`;
+  const keep = () => Object.assign(e, { term: $("#ge-term").value, aliases: $("#ge-al").value, kind: $("#ge-kind").value, short: $("#ge-short").value, body: $("#ge-body").value, tags: $("#ge-tags").value });
+  const drawRefs = () => {
+    $("#ge-refs").innerHTML = e.refs.map((r, i) => `<span class="chip small">${typeof refIcon === "function" ? refIcon(r) : "🔗"} ${esc(r.title || r.t)} <button class="ghost small" data-gx="${i}" title="外す">✕</button></span>`).join("") || `<span class="small muted">なし</span>`;
+    $("#ge-refs").querySelectorAll("[data-gx]").forEach((b) => (b.onclick = () => { e.refs.splice(+b.dataset.gx, 1); drawRefs(); }));
+  };
+  drawRefs();
+  $("#gd-cancel").onclick = () => { GL.edit = null; glossDraw(); };
+  $("#ge-addref").onclick = () => { keep(); const q = glossCurQ() || { subject: SV.subject || S.curSubject || Object.keys(S.subjects)[0], id: "" }; addRef(q, (r) => { e.refs.push(r); drawRefs(); }); };
+  $("#ge-save").onclick = async () => {
+    keep();
+    const term = e.term.trim(); if (!term) return toast("見出し語を入れてください");
+    const split = (t) => String(t || "").split(/[、,，\n]/).map((x) => x.trim()).filter(Boolean);
+    const dup = !e.id && glossLive().find((g) => glossNorm(g.term) === glossNorm(term));
+    if (dup && !confirm(`「${dup.term}」はもうあります。別の語として足しますか？`)) return;
+    const rec = { id: e.id || "u:" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), term, aliases: split(e.aliases), kind: e.kind, tags: split(e.tags), short: e.short.trim(), body: e.body, refs: e.refs };
+    try {
+      const r = await call("PUT", "/api/gloss", rec);
+      if (!r?.queued) { const i = (S.gloss ||= []).findIndex((g) => g.id === rec.id); const x = { ...rec, src: "user", deleted: false }; if (i >= 0) S.gloss[i] = x; else S.gloss.push(x); glossSaveCache(); }
+      GL.edit = null; GL.sel = rec.id; glossChanged(); toast(r?.queued ? "端末に保管しました（サーバーに送れるようになったら送ります）" : "保存しました");
+    } catch (err) { toast("保存できません: " + err.message); }
+  };
+}
 
 boot();

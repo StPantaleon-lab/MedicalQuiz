@@ -122,6 +122,23 @@ class Remote:
             self._req("POST", path, {"add": add[i:i + 200], "del": dele[i:i + 200]}, timeout=600)
         return len(add), len(dele)
 
+    def put_gloss(self, entries: list):
+        """単語帳の seed を D1 に置く。内容が変わったものだけ送る。サイトで直したもの（src=user）は Worker 側で上書きしない
+        → (送った数, 消した数)"""
+        import hashlib
+        have = {r["id"]: r for r in self._req("GET", "/admin/gloss").get("items", [])}
+        put, ids = [], set()
+        for e in entries:
+            h = hashlib.sha1(json.dumps(e, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+            ids.add(e["id"])
+            r = have.get(e["id"])
+            if r is None or (r.get("src") == "seed" and r.get("h") != h):
+                put.append({**e, "h": h})
+        dele = [k for k, r in have.items() if r.get("src") == "seed" and k not in ids]
+        for i in range(0, max(len(put), len(dele)), 200):
+            self._req("POST", "/admin/gloss", {"put": put[i:i + 200], "del": dele[i:i + 200]}, timeout=300)
+        return len(put), len(dele)
+
     def get_cfg_json(self, name: str, default=None):
         if not self.enabled:
             return default

@@ -376,3 +376,46 @@ label.button { display: inline-flex; align-items: center; padding: 4px 10px; bor
 /* update77: スライドの関連問題一覧 — 直前に解いた問題 */
 .list-item.sq-last { background: color-mix(in srgb, var(--accent, #2b6cb0) 14%, var(--card, #fff)); border-left: 4px solid var(--accent, #2b6cb0); }
 .sq-lasttag { display: inline-block; font-size: 11px; font-weight: 600; color: #fff; background: var(--accent, #2b6cb0); border-radius: 4px; padding: 0 6px; margin: 0 6px 2px 0; }
+
+/* update80: 単語帳 */
+#gdraw { position: fixed; top: var(--gtop, 52px); right: 0; bottom: 0; width: min(380px, 100vw); z-index: 60; background: var(--card); color: var(--ink);
+  border-left: 1px solid var(--line, #ddd); box-shadow: -6px 0 18px rgba(0,0,0,.12); display: flex; flex-direction: column; padding: 10px 12px; gap: 8px; }
+#gdraw.left { right: auto; left: 0; border-left: 0; border-right: 1px solid var(--line, #ddd); box-shadow: 6px 0 18px rgba(0,0,0,.12); }
+#gdraw[hidden] { display: none; }
+#gdraw .gd-head { display: flex; align-items: center; gap: 6px; }
+#gdraw #gd-q { width: 100%; font-size: 15px; }
+#gdraw .gd-kinds { display: flex; flex-wrap: wrap; gap: 4px; }
+#gdraw .gd-body { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding-bottom: 20px; }
+.gd-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; text-align: left; padding: 6px 8px; border: 1px solid var(--line, #e3e3e3); border-radius: 8px; background: transparent; color: inherit; width: 100%; cursor: pointer; }
+.gd-item:hover { background: var(--accent-weak); }
+.gd-term { font-weight: 600; }
+.gd-short { flex-basis: 100%; font-size: 13px; color: var(--muted, #666); }
+.gd-entry .gd-title { font-size: 20px; font-weight: 700; margin: 6px 0 2px; }
+.gd-shortb { font-weight: 600; margin: 8px 0; }
+.gd-sec { font-size: 12px; font-weight: 600; color: var(--muted, #666); margin: 12px 0 4px; }
+.gd-form input, .gd-form select, .gd-form textarea { width: 100%; }
+.qgloss { margin-top: 14px; padding-top: 10px; border-top: 1px dashed var(--line, #ddd); }
+.gchips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.gchip { display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%; padding: 4px 10px; border-radius: 14px; border: 1px solid var(--line, #ddd); background: var(--accent-weak); color: var(--ink); cursor: pointer; text-align: left; }
+.gchip b { white-space: nowrap; }
+.gchip span { font-size: 12px; color: var(--muted, #555); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 26em; }
+@media (max-width: 600px) { #gdraw { top: auto; height: 70vh; width: 100vw; border-left: 0; border-top: 1px solid var(--line, #ddd); border-radius: 12px 12px 0 0; } .gchip span { max-width: 14em; } }
+
+/* update81: 記述カード（4段階） */
+.wcard { cursor: default; justify-content: flex-start; }
+.wk-head { font-weight: 600; margin-top: 14px; }
+.wk-list { margin: 6px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.wk-ol { display: block; padding-left: 1.6em; }
+.wk-ol li { margin: 6px 0; line-height: 1.7; }
+.wk-blind { display: inline; padding: 1px 6px; border-radius: 4px; background: #5b6cf0; color: transparent; cursor: pointer; transition: background .15s, color .15s; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.wk-blind.open { background: var(--accent-weak); color: var(--ink); cursor: default; }
+.wk-bar { display: inline-block; width: 7em; height: 1.4em; }
+.wk-model { margin-top: 6px; line-height: 1.9; }
+.wk-hid { background: #9aa3b5; color: transparent; border-radius: 3px; cursor: pointer; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+
+/* update81: 出典×年度の表 */
+.srcmat-wrap { overflow-x: auto; }
+.srcmat { border-collapse: collapse; font-size: 13px; width: auto; }
+.srcmat th, .srcmat td { padding: 2px 4px; text-align: center; border: 1px solid var(--line); }
+.srcmat th:first-child { text-align: left; white-space: nowrap; }
+.srcmat .chip { min-width: 2.6em; margin: 0; }

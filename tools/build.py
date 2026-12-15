@@ -138,6 +138,30 @@ def pick_latest(notes_dir: Path) -> dict[str, Path]:
     return latest
 
 
+def load_glossary() -> list:
+    """glossary/*.json（単語帳の元データ）を読む。1語 = {term, aliases, kind, tags, short, body}。id がなければ見出し語から作る"""
+    root = Path(os.environ.get("SITE_ROOT") or Path(__file__).resolve().parent.parent)
+    out, seen = [], set()
+    for f in sorted((root / "glossary").glob("*.json")):
+        try:
+            data = json.loads(f.read_text("utf-8"))
+        except Exception as e:  # noqa: BLE001
+            print(f"  ※ 単語帳 {f.name} を読めません: {e}")
+            continue
+        for e in data.get("entries", data) if isinstance(data, dict) else data:
+            term = str(e.get("term", "")).strip()
+            if not term:
+                continue
+            tags = e.get("tags") or ([data.get("tag")] if isinstance(data, dict) and data.get("tag") else [])
+            gid = e.get("id") or "g:" + sha(term + "|" + str(e.get("kind", "")), n=12)
+            if gid in seen:
+                continue
+            seen.add(gid)
+            out.append({"id": gid, "term": term, "aliases": e.get("aliases", []), "kind": e.get("kind", ""),
+                        "tags": tags, "short": e.get("short", ""), "body": e.get("body", "")})
+    return out
+
+
 def _find_slide(files, name: str):
     """「1_新生児・未熟児①.pdf」のようなファイル名から資料を探す（拡張子・全角半角・空白の違いは無視）"""
     import unicodedata
@@ -1339,6 +1363,16 @@ def main():
                         break
             if st_add or st_del:
                 print(f"全科目検索用の文字: 入れ替え {st_add} まとまり・削除 {st_del}（D1）")
+            gl = load_glossary()
+            if gl:
+                try:
+                    def _gput():
+                        a, d = remote.put_gloss(gl)
+                        if a or d:
+                            print(f"単語帳: {len(gl)} 語（今回送った {a}・消した {d}）")
+                    send_once("gloss1", gl, _gput)
+                except Exception as e:  # noqa: BLE001
+                    print(f"  ※ 単語帳を送れませんでした: {str(e)[:160]}")
             probs = [{"subject": s, "file": f, "why": why} for s, (fo, _) in slide_pre.items() for f, why in SL.PROBLEMS_BY.get(str(fo), [])]
             try:   # Worker に置けなかった資料も「取り直す」で指定できるように
                 for v_ in json.loads((cache_dir / "upload_failed.json").read_text("utf-8")).values():
