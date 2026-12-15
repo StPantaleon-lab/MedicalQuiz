@@ -472,6 +472,19 @@ fi
 
 ensure_venv
 if [[ $STORAGE -eq 1 ]]; then .venv/bin/python tools/storage.py; exit 0; fi
+# publish は同時に1つだけ（手動と自動取り込みが重なると build.py が何個も動いてメモリ不足で止められる）。
+# 鍵は build.py などの子プロセスにも引き継がれるので、publish.sh が先に終わっても build.py が残っていれば次は始めない
+mkdir -p "$ROOT/.cache"
+PUBLOCK="$ROOT/.cache/publish.lock"
+exec 9>>"$PUBLOCK"
+if ! flock -n 9; then
+  [[ $IFPENDING -eq 1 ]] && exit 0   # 自動取り込み：手動の publish が動いていれば今回は何もしない
+  holder="$(pgrep -af 'tools/build.py' | head -3)"
+  die "別の publish がまだ動いています。終わるのを待つか、止めてからやり直してください。
+  止める: pkill -f tools/build.py
+  ${holder:+動いているもの:
+$holder}"
+fi
 if [[ $IFPENDING -eq 1 ]]; then   # cron 用: 取り込み待ちの追加データ（または取り除き・移動の変更）がなければ何もしない
   n=$(.venv/bin/python - <<'PY'
 import os, sys
