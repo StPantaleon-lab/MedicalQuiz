@@ -1179,7 +1179,6 @@ function renderQuestion() {
   $("#qlink") && ($("#qlink").onclick = () => openLinks(q, renderQuestion));
   $("#askb") && ($("#askb").onclick = () => mountChat($("#askbox"), q.subject, q));
   $("#slb") && ($("#slb").onclick = () => { SV.g = "slides"; openSlides(q.subject, q); });
-  $("#cedit").onclick = () => openManual(q, renderCard);
   bindResButtons(q);
   if (SV.open) { if (s.answered && hasGroup(q, SV.g)) openSlides(q.subject, q, true); else if (!s.answered) slidesNeutral(q.subject); }
   app().querySelectorAll("[data-self]").forEach((b) => (b.onclick = () => {
@@ -2929,6 +2928,7 @@ function renderCard() {
                  : `<button id="flip" class="primary grow">裏返す <kbd>Space</kbd></button>`}
    </div>`;
   $("#fc").onclick = () => { s.flipped = !s.flipped; renderCard(); };
+  $("#cedit").onclick = (e) => { e.stopPropagation(); openManual(q, renderCard); };
   bindSrc($("#fc"), q); bindImgs($("#fc"));
   $("#flip") && ($("#flip").onclick = () => { s.flipped = true; renderCard(); });
   const mark = (ok) => {
