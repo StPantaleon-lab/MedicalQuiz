@@ -500,7 +500,7 @@ function srcTags(q) { // → [{t: 出典の種類, y: 年度, sim: 類題とし�
     return SRC_TYPES.find((t) => x.includes(t)) || (/国家試験|^\s*\d{3}[A-F]\d/.test(x) ? "国試" : /スライド/.test(x) ? "講義" : ""); };
   const yearOf = (x) => { const m = x.match(/(?:19|20)\d\d/); if (m) return m[0]; const p = x.match(/^\s*(\d{2})\s*[前後]/); if (p) return "20" + p[1];
     const k = x.match(/国試\s*(\d{3})/); if (k) return String(+k[1] + 1906); const r = x.match(/(?:令和|R)\s*(\d{1,2})/); return r ? String(2018 + +r[1]) : ""; };
-  const add = (t, y, sim) => { if (!y && !t) return; const k = t + "|" + y; if (seen.has(k)) { if (!sim) out.find((o) => o.t + "|" + o.y === k).sim = false; return; } seen.add(k); out.push({ t, y, sim }); };
+  const add = (t, y, sim) => { if (t === "CBT") return; /* 暫定: CBTは年度を拾い違えるため除外 */ if (!y && !t) return; const k = t + "|" + y; if (seen.has(k)) { if (!sim) out.find((o) => o.t + "|" + o.y === k).sim = false; return; } seen.add(k); out.push({ t, y, sim }); };
   const sims = [];
   src = src.replace(/[（(]\s*類題\s*[:：]([^）)]*)[）)]/g, (_, x) => { sims.push(x); return ""; })
     .replace(/[（(]\s*類題\s*[）)]/g, "〈類題〉")              // 「2025学習目標（…）②（類題）」＝その出典は類題
@@ -1179,6 +1179,7 @@ function renderQuestion() {
   $("#qlink") && ($("#qlink").onclick = () => openLinks(q, renderQuestion));
   $("#askb") && ($("#askb").onclick = () => mountChat($("#askbox"), q.subject, q));
   $("#slb") && ($("#slb").onclick = () => { SV.g = "slides"; openSlides(q.subject, q); });
+  $("#cedit").onclick = () => openManual(q, renderCard);
   bindResButtons(q);
   if (SV.open) { if (s.answered && hasGroup(q, SV.g)) openSlides(q.subject, q, true); else if (!s.answered) slidesNeutral(q.subject); }
   app().querySelectorAll("[data-self]").forEach((b) => (b.onclick = () => {
@@ -1258,9 +1259,9 @@ function dialog(html) {
 }
 const FMT_OPTS = [["auto", "AIに判断させる"], ["ox", "○×（正誤）問題"], ["single", "選択肢から1つ選ぶ"], ["multi", "選択肢から複数選ぶ"], ["written", "記述問題"]];
 function openReport(q, rerender) {
-  if (!S.online) {
-    toast("同期サーバーに接続していないため、報告できません");
-    return;
+  if (!S.online) { // オフラインでは AI での直しは使えないので、手で直す画面を開く（保存は端末に保管→つながったら送る）
+    toast("オフラインのため「手で直す」を開きます（保存はつながったときに送ります）");
+    return openManual(q, rerender);
   }
   const fixed = (q.flags || []).includes("修正済");
   const d = dialog(`<h3>この問題の不備を直す</h3>
@@ -1394,11 +1395,30 @@ function openManual(q, rerender) {
     <label class="field">正解（記号をカンマ区切り。例: a, c）</label><input id="ans" value="${esc(q.answer.join(", "))}">
     <label class="field">選択肢ごとの解説（「a. 解説」の形。複数行もOK。空のままなら解説なし）</label>
     <textarea id="oex" rows="8">${esc(q.options.map((o) => `${o.id}. ${o.expl || ""}`).join("\n"))}</textarea>
-    <label class="field">解説</label><textarea id="ex" rows="5">${esc(q.explanation)}</textarea>
+    <label class="field">解説</label><textarea id="ex" rows="${isW(q) ? 14 : 5}">${esc(q.explanation)}</textarea>
+    ${isW(q) ? `<fieldset class="wkedit"><legend>記述カードのキーワードとヒント</legend>
+      <label class="field">ヒントの出し方（［］で区切っていないキーワード）</label>
+      <select id="wkm">${W_MODES.map(([k, l]) => `<option value="${k}" ${k === (q.wkm || "auto") ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <label class="field">キーワード（1行に1つ。<b>見せる部分［隠す部分］見せる部分</b> の形で区切る。［］がなければ上の出し方）</label>
+      <textarea id="wk" rows="7">${esc(wParse(q).kws.map(wToLine).join("\n"))}</textarea>
+      <div class="row" style="gap:6px;margin-top:4px"><button type="button" class="small" id="wkauto">解説から作り直す</button>
+        <span class="small muted grow" id="wkst">${Array.isArray(q.wk) ? "手で直したキーワードを使っています" : "解説の【外せないキーワード】から自動で作っています"}</span></div>
+      <div class="small muted" id="wkpv"></div></fieldset>` : ""}
     <div class="row" style="margin-top:10px"><button class="primary" id="save">保存（全員に反映）</button><button id="split" title="複数の問題が1つにまとまっているとき">✂ 複数の問題に分割…</button><span class="grow"></span><button id="close">閉じる</button></div>
     <p class="small" id="st"></p>`);
   $("#close", d).onclick = () => d.close();
   $("#split", d).onclick = () => { d.close(); openSplit(q, rerender); };
+  let wkCustom = Array.isArray(q.wk);
+  const autoKw = () => wParse({ ...q, explanation: $("#ex", d).value, wk: null, wkm: $("#wkm", d).value }).kws.map(wToLine).join("\n");
+  const wkPv = () => { const ks = $("#wk", d).value.split("\n").map((l) => wLine(l, $("#wkm", d).value)).filter(Boolean);
+    $("#wkpv", d).innerHTML = ks.length ? "見え方：" + ks.map((k) => `${esc(k.pre)}<span class="wk-blind wk-bar" title="${esc(k.ans)}">${"　".repeat(Math.min(6, Math.max(2, k.ans.length / 2)))}</span>${esc(k.post)}`).join("　／　") : "キーワードなし（模範解答だけのカードになります）"; };
+  if ($("#wk", d)) {
+    wkPv();
+    $("#wk", d).oninput = () => { wkCustom = true; $("#wkst", d).textContent = "手で直したキーワードを使います"; wkPv(); };
+    $("#wkm", d).onchange = () => { if (!wkCustom) $("#wk", d).value = autoKw(); wkPv(); };
+    $("#ex", d).addEventListener("input", () => { if (!wkCustom) { $("#wk", d).value = autoKw(); wkPv(); } });
+    $("#wkauto", d).onclick = () => { wkCustom = false; $("#wk", d).value = autoKw(); $("#wkst", d).textContent = "解説の【外せないキーワード】から自動で作ります"; wkPv(); };
+  }
   $("#save", d).onclick = async () => {
     const prev = {}; let cur = null; // 「id. 解説」で始まる行から次の記号の行まで＝その選択肢の解説
     const ids = new Set($("#opts", d).value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => (l.match(/^(\S+?)[.．:：)）]\s*/) || l.match(/^(\S+)\s+/) || [null, l])[1]));
@@ -1417,9 +1437,14 @@ function openManual(q, rerender) {
       answer: options.length ? $("#ans", d).value.split(/[,、\s]+/).filter(Boolean) : [], hint: q.hint,
       ...(q.images?.length ? { images: q.images } : {}),
     };
+    if ($("#wk", d)) { data.wkm = $("#wkm", d).value === "auto" ? null : $("#wkm", d).value; data.wk = wkCustom ? $("#wk", d).value.split("\n").map((l) => l.trim()).filter(Boolean) : null; }
+    const body = { qid: q.id, data, raw_hash: q.rh };
     try {
-      await call("POST", "/api/override", { qid: q.id, data, raw_hash: q.rh });
-      applyOverride({ qid: q.id, data, raw_hash: q.rh }); d.close(); rerender(); toast("保存しました");
+      let r;
+      if (!S.online) r = await queueApi("POST", "/api/override", body, "オフライン");
+      else try { r = await call("POST", "/api/override", body); } catch (e) { if (!canRetry(e)) throw e; r = await queueApi("POST", "/api/override", body, e.message); }
+      applyOverride(body); d.close(); rerender();
+      toast(r?.queued ? "端末に保存しました（つながったら自動で送ります）" : "保存しました");
     } catch (e) { $("#st", d).textContent = "保存できません: " + e.message; }
   };
 }
@@ -2899,7 +2924,7 @@ function renderCard() {
     ${explainHtml(q)}`;
   app().innerHTML = `<div class="card flash" id="fc">${s.flipped ? back : front}</div>
    <div class="actions row">
-     ${s.flipped && hasSlides(q) ? `<button id="slb">スライド</button>` : ""}${s.flipped ? resButtons(q) : ""}
+     <button class="ghost" id="cedit" title="この問題を編集（問題画面と同じ内容。全員に反映）">✏ 編集</button>${s.flipped && hasSlides(q) ? `<button id="slb">スライド</button>` : ""}${s.flipped ? resButtons(q) : ""}
      ${s.flipped ? `<button id="no" class="grow">まだ <kbd>1</kbd></button><button id="yes" class="primary grow">覚えた <kbd>2</kbd></button>`
                  : `<button id="flip" class="primary grow">裏返す <kbd>Space</kbd></button>`}
    </div>`;
@@ -2926,21 +2951,34 @@ function wParse(q) {
   let model = sec(/【模範解答[^】]*】\s*([\s\S]*?)(?=\n\s*【(?:外せないキーワード|周辺知識|解説|正解例|ポイント)|$)/);
   if (!model) model = sec(/【解答】\s*([\s\S]*?)(?=\n\s*\n\s*【|$)/).replace(/^【(?:記述|模範解答[^】]*)】\s*/, "");
   if (!model) model = ex.replace(/^【解答】/, "").split(/\n\s*\n/)[0];
+  const mode = q.wkm || "auto";
+  if (Array.isArray(q.wk)) return { model: model.trim(), kws: q.wk.map((l) => wLine(l, mode)).filter(Boolean) }; // 手で直したキーワード
   const kwText = sec(/【外せないキーワード】\s*([\s\S]*?)(?=\n\s*【|$)/);
   const kws = [];
   for (let k of kwText.split(/[／\n]/).map((x) => x.trim()).filter(Boolean)) {
     const parts = k.split(/(?=[①-⑳])/).map((x) => x.trim()).filter(Boolean); // 「①…②…③…」は別々に
-    for (const p of parts) kws.push(wHint(p));
+    for (const p of parts) kws.push(wHint(p, mode));
   }
   return { model: model.trim(), kws };
 }
-function wHint(k) { // キーワード → { pre: 見えるヒント, ans: 目隠しする答え, post }
+const W_MODES = [["auto", "自動（見出し＋かっこ・「＝」の後ろを隠す。ほかは最初の1字と字数）"], ["first", "最初の1字と字数"], ["len", "字数だけ"], ["none", "ヒントなし（全部隠す）"]];
+function wLine(l, mode) { // 1行＝1キーワード。「見せる［隠す］見せる」の形なら［］の中だけ隠す。［］がなければヒントの出し方に従う
+  l = String(l || "").trim(); if (!l) return null;
+  const m = l.match(/^(.*?)[［\[](.+?)[］\]](.*)$/);
+  return m ? { pre: m[1], ans: m[2], post: m[3], full: l, br: true } : wHint(l, mode);
+}
+const wToLine = (k) => (k.plain ? k.full : `${k.pre}［${k.ans}］${k.post}`);
+function wHint(k, mode = "auto") { // キーワード → { pre: 見えるヒント, ans: 目隠しする答え, post }
   const lead = (k.match(/^[①-⑳]\s*/) || [""])[0], body = k.slice(lead.length);
+  if (mode === "none") return { pre: lead, ans: body, post: "", full: k, plain: true };
+  if (mode === "len") return { pre: lead + `${body.length}字：`, ans: body, post: "", full: k, plain: true };
+  if (mode === "auto") {
   // 「宗教・倫理（プロライフ対プロチョイス）」のように短い見出し＋かっこ → 見出しがヒント、かっこの中を隠す
   let m = body.match(/^([^（(]{1,8})[（(](.+)[）)]\s*$/);
   if (m) return { pre: lead + m[1] + "（", ans: m[2], post: "）", full: k };
   m = body.match(/^([^＝=：:]{1,10})[＝=：:](.+)$/);
   if (m) return { pre: lead + m[1] + (/[＝=]/.test(body) ? "＝" : "："), ans: m[2], post: "", full: k };
+  }
   // それ以外は「最初の1文字・字数・年号の有無」をヒントに、全体を隠す
   const yr = /(?:19|20)\d\d/.test(body) ? "・年号あり" : "";
   return { pre: lead + `「${body[0]}」から${body.length}字${yr}：`, ans: body, post: "", full: k, plain: true };
@@ -2975,7 +3013,7 @@ function renderWCard() {
       ${end ? "" : kwHtml + modelHtml}
     </div>
     <div class="actions row">
-      ${hasSlides(q) ? `<button id="slb">スライド</button>` : ""}${resButtons(q)}
+      <button class="ghost" id="cedit" title="問題文・模範解答・キーワードを編集（問題画面と同じ内容。全員に反映）">✏ 編集</button>${hasSlides(q) ? `<button id="slb">スライド</button>` : ""}${resButtons(q)}
       ${end ? `<button id="wagain">もう一度</button><button id="no" class="grow">まだ <kbd>1</kbd></button><button id="yes" class="primary grow">覚えた <kbd>2</kbd></button>`
             : `<button id="wnext" class="primary grow">${w.st === 0 ? "始める" : sn === 4 && w.step >= w.total ? "おわる" : "次へ"} <kbd>Enter</kbd></button>`}
     </div>`;
@@ -2987,6 +3025,7 @@ function renderWCard() {
   bindSrc($("#fc"), q); bindImgs($("#fc"));
   $("#wnext") && ($("#wnext").onclick = wAdvance);
   $("#wagain") && ($("#wagain").onclick = () => { s.w = null; renderWCard(); });
+  $("#cedit").onclick = () => openManual(q, () => { const st = s.w?.st, step = s.w?.step; s.w = null; renderWCard(); if (st) { s.w.st = Math.min(st, s.w.P.kws.length ? 4 : 2); s.w.step = Math.min(step || 0, s.w.total); renderWCard(); } });
   $("#slb") && ($("#slb").onclick = () => { SV.g = "slides"; openSlides(q.subject, q); });
   bindResButtons(q);
   const mark = (ok) => { record(q, ok); s.results.push({ q, ok, picked: ok ? "カード○" : "カード×" }); if (ok) s.known++; s.i++; s.flipped = false; s.w = null; if (s.i >= s.cards.length) renderCardsDone(); else renderCard(); };

@@ -419,3 +419,7 @@ label.button { display: inline-flex; align-items: center; padding: 4px 10px; bor
 .srcmat th, .srcmat td { padding: 2px 4px; text-align: center; border: 1px solid var(--line); }
 .srcmat th:first-child { text-align: left; white-space: nowrap; }
 .srcmat .chip { min-width: 2.6em; margin: 0; }
+/* 手で直す：記述カードのキーワード */
+.wkedit { border: 1px solid var(--line, #8884); border-radius: 8px; padding: 6px 10px 10px; margin-top: 12px; }
+.wkedit legend { font-size: .9em; padding: 0 4px; }
+#wkpv { margin-top: 6px; line-height: 1.9; }
