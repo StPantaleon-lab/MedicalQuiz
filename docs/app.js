@@ -2914,7 +2914,7 @@ function renderCard() {
   S.view = "cards"; setTitle(`カード ${s.i + 1} / ${s.cards.length}`);
   const ans = q.options.filter((o) => q.answer.includes(o.id));
   const tf = (q.flags || []).includes("○×");
-  const front = `<div class="face-label">問題（タップで裏返す）</div><div class="qhead">${tags(q)}</div>
+  const front = `<div class="face-label">問題（タップで裏返す）${s.seen ? "　<span class=\"tag gray\">答えを見た</span>" : ""}</div><div class="qhead">${tags(q)}</div>
     <div class="stem pre">${esc(q.stem)}</div>${imgsHtml(q)}
     ${q.options.length && !tf ? `<div class="small pre muted">${q.options.map((o) => `${o.id}. ${esc(o.text)}`).join("\n")}</div>` : ""}`;
   const back = `<div class="face-label">答え</div>
@@ -2924,19 +2924,20 @@ function renderCard() {
   app().innerHTML = `<div class="card flash" id="fc">${s.flipped ? back : front}</div>
    <div class="actions row">
      <button class="ghost" id="cedit" title="この問題を編集（問題画面と同じ内容。全員に反映）">✏ 編集</button>${s.flipped && hasSlides(q) ? `<button id="slb">スライド</button>` : ""}${s.flipped ? resButtons(q) : ""}
-     ${s.flipped ? `<button id="no" class="grow">まだ <kbd>1</kbd></button><button id="yes" class="primary grow">覚えた <kbd>2</kbd></button>`
-                 : `<button id="flip" class="primary grow">裏返す <kbd>Space</kbd></button>`}
+     ${s.flipped || s.seen ? `<button id="no" class="grow">まだ <kbd>1</kbd></button><button id="yes" class="grow">覚えた <kbd>2</kbd></button>` : ""}
+     <button id="cnext" class="primary grow" title="問題 → 答え → 問題に戻る → 次の問題">${!s.flipped && !s.seen ? "答えを見る" : s.flipped ? "問題に戻る" : "次の問題"} <kbd>→</kbd></button>
    </div>`;
-  $("#fc").onclick = () => { s.flipped = !s.flipped; renderCard(); };
+  $("#fc").onclick = (e) => { if (e.target.closest("a,button,img")) return; if (s.flipped) s.seen = true; s.flipped = !s.flipped; renderCard(); };
   $("#cedit").onclick = (e) => { e.stopPropagation(); openManual(q, renderCard); };
   bindSrc($("#fc"), q); bindImgs($("#fc"));
-  $("#flip") && ($("#flip").onclick = () => { s.flipped = true; renderCard(); });
+  const go = () => { s.i++; s.flipped = false; s.seen = false; if (s.i >= s.cards.length) renderCardsDone(); else renderCard(); };
   const mark = (ok) => {
     record(q, ok); s.results.push({ q, ok, picked: ok ? "カード○" : "カード×" });
     if (ok) s.known++;
-    s.i++; s.flipped = false;
-    if (s.i >= s.cards.length) renderCardsDone(); else renderCard();
+    go();
   };
+  // 「次へ」：問題 → 答え → 問題に戻る → 次の問題（記録はしない。まだ／覚えたで記録）。画面のタップは裏返すだけ
+  $("#cnext").onclick = () => { if (s.flipped) { s.flipped = false; s.seen = true; renderCard(); } else if (s.seen) go(); else { s.flipped = true; renderCard(); } };
   $("#slb") && ($("#slb").onclick = () => { SV.g = "slides"; openSlides(q.subject, q); });
   bindResButtons(q);
   if (SV.open) { if (s.flipped && hasGroup(q, SV.g)) openSlides(q.subject, q, true); else if (!s.flipped) slidesNeutral(q.subject); }
@@ -3015,7 +3016,8 @@ function renderWCard() {
     <div class="actions row">
       <button class="ghost" id="cedit" title="問題文・模範解答・キーワードを編集（問題画面と同じ内容。全員に反映）">✏ 編集</button>${hasSlides(q) ? `<button id="slb">スライド</button>` : ""}${resButtons(q)}
       ${end ? `<button id="wagain">もう一度</button><button id="no" class="grow">まだ <kbd>1</kbd></button><button id="yes" class="primary grow">覚えた <kbd>2</kbd></button>`
-            : `<button id="wnext" class="primary grow">${w.st === 0 ? "始める" : sn === 4 && w.step >= w.total ? "おわる" : "次へ"} <kbd>Enter</kbd></button>`}
+            : `<button id="wstep" class="grow" title="画面のクリックと同じ（キーワード → ヒント → 模範解答 → 少しずつ隠す）">${w.st === 0 ? "段階を進める" : sn === 4 && w.step >= w.total ? "おわる" : "段階を進める"} <kbd>Enter</kbd></button>`}
+      <button id="wnext" class="primary grow" title="問題 → 模範解答 → 問題に戻る → 次の問題">${end ? "次の問題" : sn >= 3 ? "問題に戻る" : "模範解答を見る"} <kbd>→</kbd></button>
     </div>`;
   const reveal = (el) => { const i = +el.dataset.wk; if (!w.kwOpen.has(i)) { w.kwOpen.add(i); el.classList.add("open"); } };
   app().querySelectorAll("[data-wk]").forEach((el) => { el.onmouseenter = () => reveal(el); el.onclick = (e) => { e.stopPropagation(); reveal(el); }; });
@@ -3023,7 +3025,8 @@ function renderWCard() {
   app().querySelectorAll("[data-wh]").forEach((el) => { el.onmouseenter = () => unhide(el); el.onclick = (e) => { e.stopPropagation(); unhide(el); }; });
   $("#fc").onclick = (e) => { if (!end && !e.target.closest("a,button,img")) wAdvance(); };
   bindSrc($("#fc"), q); bindImgs($("#fc"));
-  $("#wnext") && ($("#wnext").onclick = wAdvance);
+  $("#wstep") && ($("#wstep").onclick = wAdvance);
+  $("#wnext").onclick = wNext;
   $("#wagain") && ($("#wagain").onclick = () => { s.w = null; renderWCard(); });
   $("#cedit").onclick = () => openManual(q, () => { const st = s.w?.st, step = s.w?.step; s.w = null; renderWCard(); if (st) { s.w.st = Math.min(st, s.w.P.kws.length ? 4 : 2); s.w.step = Math.min(step || 0, s.w.total); renderWCard(); } });
   $("#slb") && ($("#slb").onclick = () => { SV.g = "slides"; openSlides(q.subject, q); });
@@ -3041,6 +3044,13 @@ function wWeight(t) { // 隠されやすさ（ひらがな・記号＝1）
   if (num) wt = Math.max(wt, num >= 3 ? 15 : 10);
   if (lat) wt = Math.max(wt, 6);
   return wt;
+}
+function wNext() { // 「次へ」：問題 → 模範解答 → 問題に戻る（おわり画面）→ 次の問題（記録はしない）
+  const s = S.session, w = s?.w; if (!w) return;
+  if (w.done) { s.i++; s.flipped = false; s.w = null; return s.i >= s.cards.length ? renderCardsDone() : renderCard(); }
+  const sn = w.P.kws.length ? w.st : [0, 3, 4][Math.min(w.st, 2)];
+  if (sn < 3) { w.st = w.P.kws.length ? 3 : 1; w.kwOpen = new Set(w.P.kws.map((_, i) => i)); return renderWCard(); }
+  w.done = true; renderWCard();
 }
 function wAdvance() {
   const s = S.session, w = s?.w; if (!w || w.done) return;
@@ -3288,12 +3298,14 @@ document.addEventListener("keydown", (e) => {
     if (idx >= 0 && q.options[idx]) choose(q.options[idx].id);
   } else if (S.view === "cards" && s && s.w && isW(s.cards[s.i])) { // 記述カード：Enter/Space で次の段階、終わったら 1/2
     if ((e.key === "Enter" || e.key === " ") && !s.w.done) { e.preventDefault(); wAdvance(); }
+    if (e.key === "ArrowRight") { e.preventDefault(); wNext(); }
     if (s.w.done && e.key === "1") $("#no")?.click();
     if (s.w.done && e.key === "2") $("#yes")?.click();
   } else if (S.view === "cards" && s) {
-    if (e.key === " ") { e.preventDefault(); s.flipped = !s.flipped; renderCard(); }
-    if (s.flipped && e.key === "1") $("#no")?.click();
-    if (s.flipped && e.key === "2") $("#yes")?.click();
+    if (e.key === " ") { e.preventDefault(); if (s.flipped) s.seen = true; s.flipped = !s.flipped; renderCard(); }
+    if (e.key === "ArrowRight" || e.key === "Enter") { e.preventDefault(); $("#cnext")?.click(); }
+    if ((s.flipped || s.seen) && e.key === "1") $("#no")?.click();
+    if ((s.flipped || s.seen) && e.key === "2") $("#yes")?.click();
   }
 });
 
