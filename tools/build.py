@@ -138,10 +138,15 @@ def pick_latest(notes_dir: Path) -> dict[str, Path]:
     return latest
 
 
-def load_glossary() -> list:
-    """glossary/*.json（単語帳の元データ）を読む。1語 = {term, aliases, kind, tags, short, body}。id がなければ見出し語から作る"""
+def load_glossary(notes: dict | None = None) -> list:
+    """単語帳の元データ。①学習ノートの「用語集」シート（指示書E）②glossary/*.json を合わせる。
+    1語 = {term, en, aliases, kind, tags, short, body}。同じ見出し語は1つにまとめ、分野（科目）を足し、空いている欄を埋める"""
+    from notebook import load_glossary_sheet
     root = Path(os.environ.get("SITE_ROOT") or Path(__file__).resolve().parent.parent)
-    out, seen = [], set()
+    src = []
+    for subj, path in sorted((notes or {}).items()):
+        if path:
+            src += load_glossary_sheet(Path(path), subj)
     for f in sorted((root / "glossary").glob("*.json")):
         try:
             data = json.loads(f.read_text("utf-8"))
@@ -149,16 +154,31 @@ def load_glossary() -> list:
             print(f"  ※ 単語帳 {f.name} を読めません: {e}")
             continue
         for e in data.get("entries", data) if isinstance(data, dict) else data:
-            term = str(e.get("term", "")).strip()
-            if not term:
-                continue
             tags = e.get("tags") or ([data.get("tag")] if isinstance(data, dict) and data.get("tag") else [])
-            gid = e.get("id") or "g:" + sha(term + "|" + str(e.get("kind", "")), n=12)
-            if gid in seen:
-                continue
-            seen.add(gid)
-            out.append({"id": gid, "term": term, "aliases": e.get("aliases", []), "kind": e.get("kind", ""),
-                        "tags": tags, "short": e.get("short", ""), "body": e.get("body", "")})
+            src.append({**e, "tags": tags})
+    import unicodedata
+    key = lambda t: re.sub(r"\s+", "", unicodedata.normalize("NFKC", t))  # noqa: E731
+    out, by = [], {}
+    for e in src:
+        term = str(e.get("term", "")).strip()
+        if not term:
+            continue
+        x = by.get(key(term))
+        if x is None:
+            x = {"id": e.get("id") or "g:" + sha(term + "|" + str(e.get("kind", "")), n=12), "term": term, "en": "",
+                 "aliases": [], "kind": "", "tags": [], "short": "", "body": ""}
+            by[key(term)] = x
+            out.append(x)
+        for k in ("en", "kind", "short", "body"):
+            if not x[k] and e.get(k):
+                x[k] = str(e[k]).strip()
+        for k in ("aliases", "tags"):
+            for v in e.get(k) or []:
+                if v and v not in x[k] and v != term:
+                    x[k].append(v)
+    noen = [x["term"] for x in out if not x["en"]]
+    if noen:
+        print(f"  ※ 単語帳: 英語・正式名称がない語 {len(noen)}（例: {'、'.join(noen[:8])}）")
     return out
 
 
@@ -1363,7 +1383,7 @@ def main():
                         break
             if st_add or st_del:
                 print(f"全科目検索用の文字: 入れ替え {st_add} まとまり・削除 {st_del}（D1）")
-            gl = load_glossary()
+            gl = load_glossary(notes)
             if gl:
                 try:
                     def _gput():

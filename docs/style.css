@@ -423,3 +423,9 @@ label.button { display: inline-flex; align-items: center; padding: 4px 10px; bor
 .wkedit { border: 1px solid var(--line, #8884); border-radius: 8px; padding: 6px 10px 10px; margin-top: 12px; }
 .wkedit legend { font-size: .9em; padding: 0 4px; }
 #wkpv { margin-top: 6px; line-height: 1.9; }
+/* 単語帳：英語・略さない正式名称（目立たせない。開かなくても見える） */
+.gd-en { font-style: normal; font-weight: 400; font-size: 11.5px; color: #5f8fa3; opacity: .85; letter-spacing: .01em; }
+.gd-entry .gd-title .gd-en { font-size: 13px; margin-left: 4px; }
+.gchip .gd-en { font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 16em; }
+.gd-item .gd-en { margin-left: 2px; }
+@media (prefers-color-scheme: dark) { .gd-en { color: #8fb8c9; } }

@@ -70,8 +70,15 @@ async function linkInfo(u) {
 }
 // 単語帳（全員共通の用語集）。id は端末で作る文字列（seed は "g:…"、サイトで足したものは "u:…"）。
 //   src = "seed"（publish で入れたもの・publish で更新される）／"user"（サイトで足した・直したもの。publish では上書きしない）
-const GLOSS_SQL = "CREATE TABLE IF NOT EXISTS gloss (id TEXT PRIMARY KEY, term TEXT NOT NULL, aliases TEXT, kind TEXT, tags TEXT, short TEXT, body TEXT, refs TEXT, src TEXT, h TEXT, deleted INTEGER DEFAULT 0, by TEXT, updated INTEGER)";
-const glossRow = (r) => ({ id: r.id, term: r.term, aliases: JSON.parse(r.aliases || "[]"), kind: r.kind || "", tags: JSON.parse(r.tags || "[]"), short: r.short || "", body: r.body || "", refs: JSON.parse(r.refs || "[]"), src: r.src, deleted: !!r.deleted, updated: r.updated || 0 });
+const GLOSS_SQL = "CREATE TABLE IF NOT EXISTS gloss (id TEXT PRIMARY KEY, term TEXT NOT NULL, en TEXT, aliases TEXT, kind TEXT, tags TEXT, short TEXT, body TEXT, refs TEXT, src TEXT, h TEXT, deleted INTEGER DEFAULT 0, by TEXT, updated INTEGER)";
+let glossReady = false;
+async function ensureGloss(env) { // 表を作る。前からある表には「英語・正式名称」の列（en）を足す
+  if (glossReady) return;
+  await env.DB.prepare(GLOSS_SQL).run();
+  try { await env.DB.prepare("ALTER TABLE gloss ADD COLUMN en TEXT").run(); } catch {}
+  glossReady = true;
+}
+const glossRow = (r) => ({ id: r.id, term: r.term, en: r.en || "", aliases: JSON.parse(r.aliases || "[]"), kind: r.kind || "", tags: JSON.parse(r.tags || "[]"), short: r.short || "", body: r.body || "", refs: JSON.parse(r.refs || "[]"), src: r.src, deleted: !!r.deleted, updated: r.updated || 0 });
 const glossList = (v, n, len) => JSON.stringify((Array.isArray(v) ? v : String(v || "").split(/[、,，\n]/)).map((x) => String(x).trim()).filter(Boolean).slice(0, n).map((x) => x.slice(0, len)));
 const SLIDE_NOTES_SQL = "CREATE TABLE IF NOT EXISTS slide_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, fid TEXT NOT NULL, page INTEGER, x REAL, y REAL, w REAL, h REAL, title TEXT, body TEXT, shared INTEGER DEFAULT 1, user TEXT, at INTEGER, updated INTEGER)";
 // 科目データ（暗号化済み）を R2 から配る。名前に中身のハッシュが入っているので、ずっとキャッシュしてよい
@@ -557,23 +564,23 @@ async function api(req, env, url) {
   // ------------------------------------------------ スライドに直接付けるメモ（ページ上の範囲 x,y,w,h は 0〜1 の割合）
   // ------------------------------------------------ 単語帳（全員共通。PIN のある人なら誰でも足す・直す・消すことができる）
   if (p === "/gloss" && M === "GET") {
-    await env.DB.prepare(GLOSS_SQL).run();
+    await ensureGloss(env);
     const { results } = await env.DB.prepare("SELECT * FROM gloss LIMIT 20000").all();
     return json({ items: results.map(glossRow) });
   }
   if (p === "/gloss" && M === "PUT") {
-    await env.DB.prepare(GLOSS_SQL).run();
+    await ensureGloss(env);
     const id = String(body.id || "").slice(0, 60), term = String(body.term || "").trim().slice(0, 120);
     if (!/^[gu]:[\w-]{3,}$/.test(id)) throw fail(400, "id が不正です");
     if (!term) throw fail(400, "見出し語がありません");
-    await env.DB.prepare(`INSERT INTO gloss (id, term, aliases, kind, tags, short, body, refs, src, h, deleted, by, updated) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'user','',0,?9,?10)
-      ON CONFLICT(id) DO UPDATE SET term=?2, aliases=?3, kind=?4, tags=?5, short=?6, body=?7, refs=?8, src='user', deleted=0, by=?9, updated=?10`)
+    await env.DB.prepare(`INSERT INTO gloss (id, term, aliases, kind, tags, short, body, refs, src, h, deleted, by, updated, en) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,'user','',0,?9,?10,?11)
+      ON CONFLICT(id) DO UPDATE SET term=?2, aliases=?3, kind=?4, tags=?5, short=?6, body=?7, refs=?8, src='user', deleted=0, by=?9, updated=?10, en=?11`)
       .bind(id, term, glossList(body.aliases, 30, 80), String(body.kind || "").slice(0, 20), glossList(body.tags, 10, 30), String(body.short || "").slice(0, 200), String(body.body || "").slice(0, 8000),
-        JSON.stringify((Array.isArray(body.refs) ? body.refs : []).slice(0, 30)), user, now()).run();
+        JSON.stringify((Array.isArray(body.refs) ? body.refs : []).slice(0, 30)), user, now(), String(body.en || "").trim().slice(0, 200)).run();
     return json({ ok: true, id });
   }
   if (p === "/gloss" && M === "DELETE") { // 消した印を残す（publish で seed がまた入らないように）
-    await env.DB.prepare(GLOSS_SQL).run();
+    await ensureGloss(env);
     const id = String(url.searchParams.get("id") || "");
     await env.DB.prepare("UPDATE gloss SET deleted = 1, src = 'user', by = ?, updated = ? WHERE id = ?").bind(user, now(), id).run();
     return json({ ok: true });
@@ -1181,16 +1188,16 @@ async function admin(req, env, url) {
   }
   // 単語帳の seed（glossary/*.json）。サイトで直した・消したもの（src='user'）は上書きしない
   if (p === "/gloss") {
-    await env.DB.prepare(GLOSS_SQL).run();
+    await ensureGloss(env);
     if (M === "GET") {
       const { results } = await env.DB.prepare("SELECT id, src, h FROM gloss").all();
       return json({ items: results });
     }
     if (M === "POST") {
       const b = await req.json(), st = [];
-      for (const e of b.put || []) st.push(env.DB.prepare(`INSERT INTO gloss (id, term, aliases, kind, tags, short, body, refs, src, h, deleted, by, updated) VALUES (?1,?2,?3,?4,?5,?6,?7,'[]','seed',?8,0,'publish',?9)
-        ON CONFLICT(id) DO UPDATE SET term=?2, aliases=?3, kind=?4, tags=?5, short=?6, body=?7, h=?8, updated=?9 WHERE gloss.src = 'seed'`)
-        .bind(String(e.id), String(e.term || "").slice(0, 120), glossList(e.aliases, 30, 80), String(e.kind || "").slice(0, 20), glossList(e.tags, 10, 30), String(e.short || "").slice(0, 200), String(e.body || "").slice(0, 8000), String(e.h || ""), now()));
+      for (const e of b.put || []) st.push(env.DB.prepare(`INSERT INTO gloss (id, term, aliases, kind, tags, short, body, refs, src, h, deleted, by, updated, en) VALUES (?1,?2,?3,?4,?5,?6,?7,'[]','seed',?8,0,'publish',?9,?10)
+        ON CONFLICT(id) DO UPDATE SET term=?2, aliases=?3, kind=?4, tags=?5, short=?6, body=?7, h=?8, updated=?9, en=?10 WHERE gloss.src = 'seed'`)
+        .bind(String(e.id), String(e.term || "").slice(0, 120), glossList(e.aliases, 30, 80), String(e.kind || "").slice(0, 20), glossList(e.tags, 10, 30), String(e.short || "").slice(0, 200), String(e.body || "").slice(0, 8000), String(e.h || ""), now(), String(e.en || "").slice(0, 200)));
       for (const id of b.del || []) st.push(env.DB.prepare("DELETE FROM gloss WHERE id = ? AND src = 'seed'").bind(String(id)));
       for (let i = 0; i < st.length; i += 100) await env.DB.batch(st.slice(i, i + 100));
       return json({ ok: true, n: st.length });

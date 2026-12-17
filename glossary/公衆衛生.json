@@ -3,6 +3,7 @@
  "entries": [
   {
    "term": "粗死亡率",
+   "en": "crude death rate",
    "kind": "指標",
    "aliases": [
     "死亡率"
@@ -12,6 +13,7 @@
   },
   {
    "term": "年齢調整死亡率",
+   "en": "age-adjusted mortality rate",
    "kind": "指標",
    "aliases": [
     "直接法"
@@ -21,6 +23,7 @@
   },
   {
    "term": "SMR",
+   "en": "standardized mortality ratio",
    "kind": "略語",
    "aliases": [
     "標準化死亡比",
@@ -31,6 +34,7 @@
   },
   {
    "term": "乳児死亡率",
+   "en": "infant mortality rate",
    "kind": "指標",
    "aliases": [
     "新生児死亡率",
@@ -41,6 +45,7 @@
   },
   {
    "term": "周産期死亡率",
+   "en": "perinatal mortality rate",
    "kind": "指標",
    "aliases": [],
    "short": "妊娠満22週以後の死産＋早期新生児死亡（出産千対）",
@@ -48,6 +53,7 @@
   },
   {
    "term": "妊産婦死亡率",
+   "en": "maternal mortality ratio",
    "kind": "指標",
    "aliases": [],
    "short": "妊娠中・分娩後42日未満の妊産婦の死亡（出産10万対）",
@@ -55,6 +61,7 @@
   },
   {
    "term": "死産率",
+   "en": "stillbirth rate",
    "kind": "指標",
    "aliases": [],
    "short": "妊娠満12週以後の死産（出産千対）",
@@ -62,6 +69,7 @@
   },
   {
    "term": "合計特殊出生率",
+   "en": "total fertility rate (TFR)",
    "kind": "指標",
    "aliases": [],
    "short": "15〜49歳の女性の年齢別出生率の合計",
@@ -69,6 +77,7 @@
   },
   {
    "term": "総再生産率",
+   "en": "gross reproduction rate",
    "kind": "指標",
    "aliases": [
     "純再生産率"
@@ -78,6 +87,7 @@
   },
   {
    "term": "平均寿命",
+   "en": "life expectancy at birth",
    "kind": "指標",
    "aliases": [
     "平均余命",
@@ -89,6 +99,7 @@
   },
   {
    "term": "老年人口指数",
+   "en": "old-age dependency ratio",
    "kind": "指標",
    "aliases": [
     "従属人口指数",
@@ -101,6 +112,7 @@
   },
   {
    "term": "DALY",
+   "en": "disability-adjusted life year",
    "kind": "略語",
    "aliases": [
     "障害調整生命年"
@@ -110,6 +122,7 @@
   },
   {
    "term": "QALY",
+   "en": "quality-adjusted life year",
    "kind": "略語",
    "aliases": [
     "質調整生存年"
@@ -119,6 +132,7 @@
   },
   {
    "term": "罹患率",
+   "en": "incidence rate",
    "kind": "指標",
    "aliases": [
     "incidence",
@@ -130,6 +144,7 @@
   },
   {
    "term": "有病率",
+   "en": "prevalence",
    "kind": "指標",
    "aliases": [
     "prevalence",
@@ -140,6 +155,7 @@
   },
   {
    "term": "相対危険",
+   "en": "relative risk (RR)",
    "kind": "指標",
    "aliases": [
     "相対リスク",
@@ -150,6 +166,7 @@
   },
   {
    "term": "寄与危険",
+   "en": "attributable risk (AR)",
    "kind": "指標",
    "aliases": [
     "寄与危険割合",
@@ -160,6 +177,7 @@
   },
   {
    "term": "オッズ比",
+   "en": "odds ratio (OR)",
    "kind": "指標",
    "aliases": [],
    "short": "症例群の曝露オッズ ÷ 対照群の曝露オッズ",
@@ -167,6 +185,7 @@
   },
   {
    "term": "コホート研究",
+   "en": "cohort study",
    "kind": "その他",
    "aliases": [
     "前向きコホート研究"
@@ -176,6 +195,7 @@
   },
   {
    "term": "症例対照研究",
+   "en": "case-control study",
    "kind": "その他",
    "aliases": [
     "ケースコントロール研究"
@@ -185,6 +205,7 @@
   },
   {
    "term": "RCT",
+   "en": "randomized controlled trial",
    "kind": "略語",
    "aliases": [
     "ランダム化比較試験",
@@ -195,6 +216,7 @@
   },
   {
    "term": "交絡",
+   "en": "confounding",
    "kind": "その他",
    "aliases": [
     "交絡因子",
@@ -205,6 +227,7 @@
   },
   {
    "term": "バイアス",
+   "en": "bias",
    "kind": "その他",
    "aliases": [
     "選択バイアス",
@@ -216,6 +239,7 @@
   },
   {
    "term": "感度",
+   "en": "sensitivity",
    "kind": "指標",
    "aliases": [
     "sensitivity"
@@ -225,6 +249,7 @@
   },
   {
    "term": "特異度",
+   "en": "specificity",
    "kind": "指標",
    "aliases": [
     "specificity"
@@ -234,6 +259,7 @@
   },
   {
    "term": "陽性的中率",
+   "en": "positive predictive value (PPV)",
    "kind": "指標",
    "aliases": [
     "PPV",
@@ -245,6 +271,7 @@
   },
   {
    "term": "ROC曲線",
+   "en": "receiver operating characteristic curve",
    "kind": "その他",
    "aliases": [
     "AUC"
@@ -254,6 +281,7 @@
   },
   {
    "term": "スクリーニング",
+   "en": "screening",
    "kind": "その他",
    "aliases": [
     "Wilson-Jungnerの基準"
@@ -263,6 +291,7 @@
   },
   {
    "term": "NNT",
+   "en": "number needed to treat",
    "kind": "略語",
    "aliases": [
     "治療必要数",
@@ -274,6 +303,7 @@
   },
   {
    "term": "地域保健法",
+   "en": "Community Health Act",
    "kind": "制度",
    "aliases": [],
    "short": "保健所・市町村保健センターなど地域保健の基本を定める法律",
@@ -281,6 +311,7 @@
   },
   {
    "term": "保健所",
+   "en": "public health center",
    "kind": "制度",
    "aliases": [
     "保健所長"
@@ -290,6 +321,7 @@
   },
   {
    "term": "市町村保健センター",
+   "en": "municipal health center",
    "kind": "制度",
    "aliases": [],
    "short": "住民に身近な対人保健サービスの拠点",
@@ -297,6 +329,7 @@
   },
   {
    "term": "感染症法",
+   "en": "Infectious Diseases Control Law",
    "kind": "制度",
    "aliases": [
     "感染症の予防及び感染症の患者に対する医療に関する法律"
@@ -306,6 +339,7 @@
   },
   {
    "term": "1類感染症",
+   "en": "Category I infectious diseases",
    "kind": "制度",
    "aliases": [],
    "short": "最も危険な感染症（エボラ出血熱・ペストなど）",
@@ -313,6 +347,7 @@
   },
   {
    "term": "2類感染症",
+   "en": "Category II infectious diseases",
    "kind": "制度",
    "aliases": [],
    "short": "結核・SARS・MERS・ジフテリア・急性灰白髄炎・鳥インフルエンザ（H5N1・H7N9）",
@@ -320,6 +355,7 @@
   },
   {
    "term": "3類感染症",
+   "en": "Category III infectious diseases",
    "kind": "制度",
    "aliases": [],
    "short": "腸管感染症（コレラ・細菌性赤痢・腸管出血性大腸菌感染症・腸チフス・パラチフス）",
@@ -327,6 +363,7 @@
   },
   {
    "term": "4類感染症",
+   "en": "Category IV infectious diseases",
    "kind": "制度",
    "aliases": [],
    "short": "動物・飲食物などを介する感染症（A型・E型肝炎、マラリア、狂犬病など）",
@@ -334,6 +371,7 @@
   },
   {
    "term": "5類感染症",
+   "en": "Category V infectious diseases",
    "kind": "制度",
    "aliases": [
     "全数把握",
@@ -344,6 +382,7 @@
   },
   {
    "term": "予防接種法",
+   "en": "Immunization Act",
    "kind": "制度",
    "aliases": [
     "A類疾病",
@@ -355,6 +394,7 @@
   },
   {
    "term": "母子保健法",
+   "en": "Maternal and Child Health Act",
    "kind": "制度",
    "aliases": [
     "低体重児の届出",
@@ -365,6 +405,7 @@
   },
   {
    "term": "児童福祉法",
+   "en": "Child Welfare Act",
    "kind": "制度",
    "aliases": [],
    "short": "18歳未満の児童の福祉の基本法",
@@ -372,6 +413,7 @@
   },
   {
    "term": "児童虐待防止法",
+   "en": "Child Abuse Prevention Act",
    "kind": "制度",
    "aliases": [
     "児童虐待の防止等に関する法律",
@@ -382,6 +424,7 @@
   },
   {
    "term": "難病法",
+   "en": "Act on Medical Care for Patients with Intractable Diseases",
    "kind": "制度",
    "aliases": [
     "指定難病",
@@ -392,6 +435,7 @@
   },
   {
    "term": "小児慢性特定疾病",
+   "en": "specified pediatric chronic diseases",
    "kind": "制度",
    "aliases": [
     "小慢"
@@ -401,6 +445,7 @@
   },
   {
    "term": "精神保健福祉法",
+   "en": "Act on Mental Health and Welfare for the Mentally Disabled",
    "kind": "制度",
    "aliases": [
     "措置入院",
@@ -413,6 +458,7 @@
   },
   {
    "term": "医療法",
+   "en": "Medical Care Act",
    "kind": "制度",
    "aliases": [
     "医療計画",
@@ -424,6 +470,7 @@
   },
   {
    "term": "医師法",
+   "en": "Medical Practitioners' Act",
    "kind": "制度",
    "aliases": [
     "応召義務",
@@ -435,6 +482,7 @@
   },
   {
    "term": "健康増進法",
+   "en": "Health Promotion Act",
    "kind": "制度",
    "aliases": [
     "受動喫煙",
@@ -445,6 +493,7 @@
   },
   {
    "term": "健康日本21",
+   "en": "Health Japan 21",
    "kind": "制度",
    "aliases": [
     "健康日本21（第三次）"
@@ -454,6 +503,7 @@
   },
   {
    "term": "高齢者医療確保法",
+   "en": "Act on Assurance of Medical Care for Elderly People",
    "kind": "制度",
    "aliases": [
     "特定健診",
@@ -466,6 +516,7 @@
   },
   {
    "term": "介護保険",
+   "en": "long-term care insurance",
    "kind": "制度",
    "aliases": [
     "介護保険法",
@@ -478,6 +529,7 @@
   },
   {
    "term": "地域包括支援センター",
+   "en": "community general support center",
    "kind": "制度",
    "aliases": [],
    "short": "高齢者の総合相談・権利擁護・介護予防ケアマネジメントの拠点",
@@ -485,6 +537,7 @@
   },
   {
    "term": "地域包括ケアシステム",
+   "en": "community-based integrated care system",
    "kind": "制度",
    "aliases": [],
    "short": "住まい・医療・介護・予防・生活支援を日常生活圏域で一体的に提供する仕組み",
@@ -492,6 +545,7 @@
   },
   {
    "term": "労働安全衛生法",
+   "en": "Industrial Safety and Health Act",
    "kind": "制度",
    "aliases": [
     "ストレスチェック",
@@ -503,6 +557,7 @@
   },
   {
    "term": "作業環境管理",
+   "en": "working environment control",
    "kind": "その他",
    "aliases": [
     "作業管理",
@@ -514,6 +569,7 @@
   },
   {
    "term": "特殊健康診断",
+   "en": "special health examination",
    "kind": "制度",
    "aliases": [],
    "short": "有害業務（有機溶剤・鉛・電離放射線など）従事者の健診",
@@ -521,6 +577,7 @@
   },
   {
    "term": "国民皆保険",
+   "en": "universal health insurance coverage",
    "kind": "制度",
    "aliases": [],
    "short": "全国民が何らかの公的医療保険に加入する仕組み（1961年〜）",
@@ -528,6 +585,7 @@
   },
   {
    "term": "WHO",
+   "en": "World Health Organization",
    "kind": "略語",
    "aliases": [
     "世界保健機関",
@@ -539,6 +597,7 @@
   },
   {
    "term": "ヘルスプロモーション",
+   "en": "health promotion",
    "kind": "その他",
    "aliases": [
     "オタワ憲章"
@@ -548,6 +607,7 @@
   },
   {
    "term": "プライマリヘルスケア",
+   "en": "primary health care",
    "kind": "その他",
    "aliases": [
     "アルマ・アタ宣言"
@@ -557,6 +617,7 @@
   },
   {
    "term": "一次予防",
+   "en": "primary prevention",
    "kind": "その他",
    "aliases": [
     "二次予防",
@@ -567,6 +628,7 @@
   },
   {
    "term": "ハイリスクアプローチ",
+   "en": "high-risk approach",
    "kind": "その他",
    "aliases": [
     "ポピュレーションアプローチ"
@@ -576,6 +638,7 @@
   },
   {
    "term": "食中毒",
+   "en": "food poisoning",
    "kind": "病名",
    "aliases": [
     "食品衛生法"
@@ -585,6 +648,7 @@
   },
   {
    "term": "BOD",
+   "en": "biochemical oxygen demand",
    "kind": "略語",
    "aliases": [
     "生物化学的酸素要求量",
@@ -596,6 +660,7 @@
   },
   {
    "term": "公害",
+   "en": "environmental pollution (kogai)",
    "kind": "病名",
    "aliases": [
     "水俣病",
@@ -607,6 +672,7 @@
   },
   {
    "term": "WBGT",
+   "en": "wet-bulb globe temperature",
    "kind": "略語",
    "aliases": [
     "暑さ指数",

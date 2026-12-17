@@ -3335,7 +3335,7 @@ function glossChanged(redraw = true) {
 function glossIndex() {
   if (S._gi?.v === S.glossV) return S._gi;
   const names = [];
-  for (const g of glossLive()) for (const n of [g.term, ...(g.aliases || [])]) {
+  for (const g of glossLive()) for (const n of [g.term, ...(g.aliases || []), ...(String(g.en || "").length >= 4 ? [g.en] : [])]) {
     const t = String(n || "").trim(); if (t.length < 2) continue;
     if (/^[\x20-\x7e]+$/.test(t)) {
       const ci = t.length > 5 && t === t.toLowerCase();
@@ -3361,7 +3361,7 @@ function drawQGloss(box, q) { // 解説の下：この問題に出てくる語�
   if (!box || !q) return;
   const hs = glossFind(qText(q));
   box.innerHTML = hs.length ? `<div class="qgloss"><div class="small muted">📖 この問題に出てくる語（${hs.length}）</div><div class="gchips">${hs.map(({ g }) =>
-    `<button class="gchip" data-gl="${esc(g.id)}" title="${esc(g.term + "：" + (g.short || ""))}"><b>${esc(g.term)}</b><span>${esc(g.short || "")}</span></button>`).join("")}</div></div>` : "";
+    `<button class="gchip" data-gl="${esc(g.id)}" title="${esc(g.term + (g.en ? `（${g.en}）` : "") + "：" + (g.short || ""))}"><b>${esc(g.term)}</b>${g.en ? `<i class="gd-en">${esc(g.en)}</i>` : ""}<span>${esc(g.short || "")}</span></button>`).join("")}</div></div>` : "";
   box.querySelectorAll("[data-gl]").forEach((b) => (b.onclick = () => glossOpen({ id: b.dataset.gl })));
 }
 // ---- 横に開く単語帳
@@ -3392,7 +3392,7 @@ function glossSearch(q, kind) {
   const n = glossNorm(q), xs = glossLive().filter((g) => !kind || g.kind === kind);
   if (!n) return xs.sort((a, b) => a.term.localeCompare(b.term, "ja"));
   const score = (g) => {
-    const names = [g.term, ...(g.aliases || [])].map(glossNorm);
+    const names = [g.term, g.en || "", ...(g.aliases || [])].filter(Boolean).map(glossNorm);
     if (names.some((x) => x === n)) return 0;
     if (names.some((x) => x.startsWith(n))) return 1;
     if (names.some((x) => x.includes(n))) return 2;
@@ -3414,7 +3414,7 @@ function glossDraw() {
   const xs = glossSearch(GL.q, GL.kind);
   body.innerHTML = !S.gloss ? `<p class="small muted">読み込み中…（サーバーにつながると表示されます）</p>`
     : xs.length ? `<div class="small muted">${xs.length} 語${GL.q ? "" : "（五十音・ABC順）"}</div>` + xs.slice(0, 300).map((g) =>
-      `<button class="gd-item" data-gsel="${esc(g.id)}"><span class="gd-term">${esc(g.term)}</span>${g.kind ? `<span class="tag gray">${esc(g.kind)}</span>` : ""}${g._pending ? `<span class="tag">未送信</span>` : ""}<span class="gd-short">${esc(g.short || "")}</span></button>`).join("")
+      `<button class="gd-item" data-gsel="${esc(g.id)}"><span class="gd-term">${esc(g.term)}</span>${g.en ? `<i class="gd-en">${esc(g.en)}</i>` : ""}${g.kind ? `<span class="tag gray">${esc(g.kind)}</span>` : ""}${g._pending ? `<span class="tag">未送信</span>` : ""}<span class="gd-short">${esc(g.short || "")}</span></button>`).join("")
     : `<p class="small muted">見つかりません。${GL.q ? `<button class="ghost small" id="gd-add2">「${esc(GL.q)}」を足す</button>` : ""}</p>`;
   body.querySelectorAll("[data-gsel]").forEach((b) => (b.onclick = () => { GL.sel = b.dataset.gsel; glossDraw(); body.scrollTop = 0; }));
   $("#gd-add2") && ($("#gd-add2").onclick = () => glossEdit({ term: GL.q }));
@@ -3425,7 +3425,7 @@ function glossDrawEntry(body, g) {
   const has = (t) => names.some((n) => n.length >= 2 && String(t || "").includes(n));
   const memos = (S.mposts || []).filter((m) => has(memoTitle(m)) || has(m.body)).slice(0, 8);
   body.innerHTML = `<button class="ghost small" id="gd-back">‹ 一覧へ</button>
-    <div class="gd-entry"><div class="gd-title">${esc(g.term)} ${g.kind ? `<span class="tag gray">${esc(g.kind)}</span>` : ""}${g._pending ? `<span class="tag">未送信</span>` : ""}</div>
+    <div class="gd-entry"><div class="gd-title">${esc(g.term)}${g.en ? ` <i class="gd-en">${esc(g.en)}</i>` : ""} ${g.kind ? `<span class="tag gray">${esc(g.kind)}</span>` : ""}${g._pending ? `<span class="tag">未送信</span>` : ""}</div>
       ${g.aliases?.length ? `<div class="small muted">別名・略語: ${g.aliases.map(esc).join("、")}</div>` : ""}
       <p class="gd-shortb">${esc(g.short || "")}</p>
       ${g.body ? `<div class="pre md small">${md(g.body)}</div>` : ""}
@@ -3459,20 +3459,21 @@ function glossDrawEntry(body, g) {
     box.querySelectorAll("[data-gh]").forEach((b) => (b.onclick = () => { const h = hs[+b.dataset.gh]; openSlideAt(h.f, h.p, glossCurQ()); }));
   };
 }
-function glossEdit(g) { GL.edit = { id: g.id || "", term: g.term || "", aliases: (g.aliases || []).join("、"), kind: g.kind || "", tags: (g.tags || []).join("、"), short: g.short || "", body: g.body || "", refs: [...(g.refs || [])] }; glossDraw(); }
+function glossEdit(g) { GL.edit = { id: g.id || "", term: g.term || "", en: g.en || "", aliases: (g.aliases || []).join("、"), kind: g.kind || "", tags: (g.tags || []).join("、"), short: g.short || "", body: g.body || "", refs: [...(g.refs || [])] }; glossDraw(); }
 function glossDrawEdit(body) {
   const e = GL.edit;
   body.innerHTML = `<button class="ghost small" id="gd-cancel">‹ やめる</button>
     <div class="gd-form"><b>${e.id ? "語を直す" : "新しい語"}</b>
     <label class="field">見出し語（必須）</label><input id="ge-term" value="${esc(e.term)}">
-    <label class="field">別名・略語・英語名（「、」で区切る）</label><input id="ge-al" value="${esc(e.aliases)}">
+    <label class="field">英語（略語なら略さない正式名称）（必須）</label><input id="ge-en" value="${esc(e.en)}" placeholder="例: 胆道閉鎖症 → biliary atresia ／ AST → aspartate aminotransferase">
+    <label class="field">別名・略語（「、」で区切る）</label><input id="ge-al" value="${esc(e.aliases)}">
     <label class="field">種類</label><select id="ge-kind"><option value=""></option>${GL_KINDS.map((k) => `<option ${k === e.kind ? "selected" : ""}>${k}</option>`).join("")}</select>
     <label class="field">ひとこと（問題の下にも出る短い説明）</label><input id="ge-short" value="${esc(e.short)}" maxlength="200">
     <label class="field">説明（任意・Markdown可）</label><textarea id="ge-body" rows="5">${esc(e.body)}</textarea>
     <label class="field">分野（「、」で区切る）</label><input id="ge-tags" value="${esc(e.tags)}" placeholder="例: 小児、肝胆膵">
     <label class="field">参照（メモ・スライド・AIの説明など）</label><div class="mrefs" id="ge-refs"></div><button class="ghost small" id="ge-addref">＋ 参照を追加</button>
     <div class="row end" style="margin-top:10px"><button class="primary" id="ge-save">保存</button></div></div>`;
-  const keep = () => Object.assign(e, { term: $("#ge-term").value, aliases: $("#ge-al").value, kind: $("#ge-kind").value, short: $("#ge-short").value, body: $("#ge-body").value, tags: $("#ge-tags").value });
+  const keep = () => Object.assign(e, { term: $("#ge-term").value, en: $("#ge-en").value, aliases: $("#ge-al").value, kind: $("#ge-kind").value, short: $("#ge-short").value, body: $("#ge-body").value, tags: $("#ge-tags").value });
   const drawRefs = () => {
     $("#ge-refs").innerHTML = e.refs.map((r, i) => `<span class="chip small">${typeof refIcon === "function" ? refIcon(r) : "🔗"} ${esc(r.title || r.t)} <button class="ghost small" data-gx="${i}" title="外す">✕</button></span>`).join("") || `<span class="small muted">なし</span>`;
     $("#ge-refs").querySelectorAll("[data-gx]").forEach((b) => (b.onclick = () => { e.refs.splice(+b.dataset.gx, 1); drawRefs(); }));
@@ -3483,10 +3484,12 @@ function glossDrawEdit(body) {
   $("#ge-save").onclick = async () => {
     keep();
     const term = e.term.trim(); if (!term) return toast("見出し語を入れてください");
+    if (!e.en.trim()) return toast("英語（略語なら略さない正式名称）を入れてください");
+    if (!e.short.trim()) return toast("ひとこと（概説）を入れてください");
     const split = (t) => String(t || "").split(/[、,，\n]/).map((x) => x.trim()).filter(Boolean);
     const dup = !e.id && glossLive().find((g) => glossNorm(g.term) === glossNorm(term));
     if (dup && !confirm(`「${dup.term}」はもうあります。別の語として足しますか？`)) return;
-    const rec = { id: e.id || "u:" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), term, aliases: split(e.aliases), kind: e.kind, tags: split(e.tags), short: e.short.trim(), body: e.body, refs: e.refs };
+    const rec = { id: e.id || "u:" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), term, en: e.en.trim(), aliases: split(e.aliases), kind: e.kind, tags: split(e.tags), short: e.short.trim(), body: e.body, refs: e.refs };
     try {
       const r = await call("PUT", "/api/gloss", rec);
       if (!r?.queued) { const i = (S.gloss ||= []).findIndex((g) => g.id === rec.id); const x = { ...rec, src: "user", deleted: false }; if (i >= 0) S.gloss[i] = x; else S.gloss.push(x); glossSaveCache(); }

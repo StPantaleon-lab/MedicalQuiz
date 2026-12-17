@@ -3,6 +3,7 @@
  "entries": [
   {
    "term": "AST",
+   "en": "aspartate aminotransferase",
    "kind": "略語",
    "aliases": [
     "GOT",
@@ -13,6 +14,7 @@
   },
   {
    "term": "ALT",
+   "en": "alanine aminotransferase",
    "kind": "略語",
    "aliases": [
     "GPT",
@@ -23,6 +25,7 @@
   },
   {
    "term": "ALP",
+   "en": "alkaline phosphatase",
    "kind": "略語",
    "aliases": [
     "アルカリホスファターゼ"
@@ -32,6 +35,7 @@
   },
   {
    "term": "γ-GTP",
+   "en": "γ-glutamyl transpeptidase",
    "kind": "略語",
    "aliases": [
     "GGT",
@@ -43,6 +47,7 @@
   },
   {
    "term": "LDH",
+   "en": "lactate dehydrogenase",
    "kind": "略語",
    "aliases": [
     "乳酸脱水素酵素"
@@ -52,6 +57,7 @@
   },
   {
    "term": "ChE",
+   "en": "cholinesterase",
    "kind": "略語",
    "aliases": [
     "コリンエステラーゼ"
@@ -61,6 +67,7 @@
   },
   {
    "term": "総ビリルビン",
+   "en": "total bilirubin",
    "kind": "物質",
    "aliases": [
     "T-Bil",
@@ -75,6 +82,7 @@
   },
   {
    "term": "PT",
+   "en": "prothrombin time",
    "kind": "略語",
    "aliases": [
     "プロトロンビン時間",
@@ -85,6 +93,7 @@
   },
   {
    "term": "アルブミン",
+   "en": "albumin",
    "kind": "物質",
    "aliases": [],
    "short": "肝で作られる主要な血漿蛋白（半減期約3週）",
@@ -92,6 +101,7 @@
   },
   {
    "term": "アンモニア",
+   "en": "ammonia",
    "kind": "物質",
    "aliases": [
     "NH3"
@@ -101,6 +111,7 @@
   },
   {
    "term": "ICG試験",
+   "en": "indocyanine green test",
    "kind": "検査",
    "aliases": [
     "ICG R15",
@@ -111,6 +122,7 @@
   },
   {
    "term": "血小板数",
+   "en": "platelet count",
    "kind": "検査",
    "aliases": [
     "FIB-4 index"
@@ -120,6 +132,7 @@
   },
   {
    "term": "AFP",
+   "en": "α-fetoprotein",
    "kind": "略語",
    "aliases": [
     "α-フェトプロテイン",
@@ -130,6 +143,7 @@
   },
   {
    "term": "PIVKA-II",
+   "en": "protein induced by vitamin K absence or antagonist-II",
    "kind": "略語",
    "aliases": [
     "デス-γ-カルボキシプロトロンビン"
@@ -139,6 +153,7 @@
   },
   {
    "term": "CA19-9",
+   "en": "carbohydrate antigen 19-9",
    "kind": "略語",
    "aliases": [
     "糖鎖抗原19-9"
@@ -148,6 +163,7 @@
   },
   {
    "term": "CEA",
+   "en": "carcinoembryonic antigen",
    "kind": "略語",
    "aliases": [
     "癌胎児性抗原"
@@ -157,6 +173,7 @@
   },
   {
    "term": "アミラーゼ",
+   "en": "amylase",
    "kind": "物質",
    "aliases": [
     "P型アミラーゼ"
@@ -166,6 +183,7 @@
   },
   {
    "term": "リパーゼ",
+   "en": "lipase",
    "kind": "物質",
    "aliases": [],
    "short": "膵から出る脂肪分解酵素（膵特異性が高い）",
@@ -173,6 +191,7 @@
   },
   {
    "term": "エラスターゼ1",
+   "en": "elastase 1",
    "kind": "物質",
    "aliases": [],
    "short": "膵酵素の一つ（血中での持続が長い）",
@@ -180,6 +199,7 @@
   },
   {
    "term": "HAV",
+   "en": "hepatitis A virus",
    "kind": "略語",
    "aliases": [
     "A型肝炎ウイルス",
@@ -191,6 +211,7 @@
   },
   {
    "term": "HBV",
+   "en": "hepatitis B virus",
    "kind": "略語",
    "aliases": [
     "B型肝炎ウイルス",
@@ -201,6 +222,7 @@
   },
   {
    "term": "HBs抗原",
+   "en": "hepatitis B surface antigen",
    "kind": "検査",
    "aliases": [
     "HBsAg",
@@ -211,6 +233,7 @@
   },
   {
    "term": "HBe抗原",
+   "en": "hepatitis B e antigen",
    "kind": "検査",
    "aliases": [
     "HBeAg",
@@ -222,6 +245,7 @@
   },
   {
    "term": "IgM-HBc抗体",
+   "en": "IgM antibody to hepatitis B core antigen",
    "kind": "検査",
    "aliases": [
     "HBc抗体"
@@ -231,6 +255,7 @@
   },
   {
    "term": "HBV再活性化",
+   "en": "HBV reactivation",
    "kind": "病名",
    "aliases": [
     "de novo肝炎",
@@ -241,6 +266,7 @@
   },
   {
    "term": "核酸アナログ",
+   "en": "nucleos(t)ide analogue",
    "kind": "薬剤",
    "aliases": [
     "エンテカビル",
@@ -252,6 +278,7 @@
   },
   {
    "term": "HCV",
+   "en": "hepatitis C virus",
    "kind": "略語",
    "aliases": [
     "C型肝炎ウイルス",
@@ -262,6 +289,7 @@
   },
   {
    "term": "HCV抗体",
+   "en": "anti-HCV antibody",
    "kind": "検査",
    "aliases": [
     "HCV-RNA"
@@ -271,6 +299,7 @@
   },
   {
    "term": "DAA",
+   "en": "direct-acting antiviral",
    "kind": "略語",
    "aliases": [
     "直接作用型抗ウイルス薬",
@@ -281,6 +310,7 @@
   },
   {
    "term": "HDV",
+   "en": "hepatitis D virus",
    "kind": "略語",
    "aliases": [
     "D型肝炎ウイルス"
@@ -290,6 +320,7 @@
   },
   {
    "term": "HEV",
+   "en": "hepatitis E virus",
    "kind": "略語",
    "aliases": [
     "E型肝炎ウイルス",
@@ -300,6 +331,7 @@
   },
   {
    "term": "急性肝不全",
+   "en": "acute liver failure",
    "kind": "病名",
    "aliases": [
     "劇症肝炎"
@@ -309,6 +341,7 @@
   },
   {
    "term": "肝硬変",
+   "en": "liver cirrhosis",
    "kind": "病名",
    "aliases": [],
    "short": "慢性肝障害の末期で、線維化と再生結節で肝が硬くなった状態",
@@ -316,6 +349,7 @@
   },
   {
    "term": "Child-Pugh分類",
+   "en": "Child-Pugh classification",
    "kind": "指標",
    "aliases": [
     "Child-Pugh",
@@ -326,6 +360,7 @@
   },
   {
    "term": "門脈圧亢進症",
+   "en": "portal hypertension",
    "kind": "病名",
    "aliases": [],
    "short": "門脈の血圧が上がった状態（多くは肝硬変）",
@@ -333,6 +368,7 @@
   },
   {
    "term": "食道静脈瘤",
+   "en": "esophageal varices",
    "kind": "病名",
    "aliases": [
     "EVL",
@@ -344,6 +380,7 @@
   },
   {
    "term": "肝性脳症",
+   "en": "hepatic encephalopathy",
    "kind": "症候",
    "aliases": [
     "羽ばたき振戦"
@@ -353,6 +390,7 @@
   },
   {
    "term": "腹水",
+   "en": "ascites",
    "kind": "症候",
    "aliases": [
     "SAAG"
@@ -362,6 +400,7 @@
   },
   {
    "term": "SBP",
+   "en": "spontaneous bacterial peritonitis",
    "kind": "略語",
    "aliases": [
     "特発性細菌性腹膜炎"
@@ -371,6 +410,7 @@
   },
   {
    "term": "肝腎症候群",
+   "en": "hepatorenal syndrome",
    "kind": "病名",
    "aliases": [],
    "short": "進行した肝硬変で腎血流が落ちて起こる機能的な腎不全",
@@ -378,6 +418,7 @@
   },
   {
    "term": "MASLD",
+   "en": "metabolic dysfunction-associated steatotic liver disease",
    "kind": "略語",
    "aliases": [
     "NAFLD",
@@ -391,6 +432,7 @@
   },
   {
    "term": "アルコール性肝障害",
+   "en": "alcohol-related liver disease",
    "kind": "病名",
    "aliases": [
     "アルコール性肝炎"
@@ -400,6 +442,7 @@
   },
   {
    "term": "自己免疫性肝炎",
+   "en": "autoimmune hepatitis",
    "kind": "病名",
    "aliases": [
     "AIH"
@@ -409,6 +452,7 @@
   },
   {
    "term": "PBC",
+   "en": "primary biliary cholangitis",
    "kind": "略語",
    "aliases": [
     "原発性胆汁性胆管炎",
@@ -420,6 +464,7 @@
   },
   {
    "term": "PSC",
+   "en": "primary sclerosing cholangitis",
    "kind": "略語",
    "aliases": [
     "原発性硬化性胆管炎"
@@ -429,6 +474,7 @@
   },
   {
    "term": "ウィルソン病",
+   "en": "Wilson disease",
    "kind": "病名",
    "aliases": [
     "Wilson病",
@@ -440,6 +486,7 @@
   },
   {
    "term": "ヘモクロマトーシス",
+   "en": "hemochromatosis",
    "kind": "病名",
    "aliases": [
     "青銅色糖尿病"
@@ -449,6 +496,7 @@
   },
   {
    "term": "体質性黄疸",
+   "en": "constitutional jaundice",
    "kind": "病名",
    "aliases": [
     "Gilbert症候群",
@@ -462,6 +510,7 @@
   },
   {
    "term": "HCC",
+   "en": "hepatocellular carcinoma",
    "kind": "略語",
    "aliases": [
     "肝細胞癌",
@@ -472,6 +521,7 @@
   },
   {
    "term": "肝内胆管癌",
+   "en": "intrahepatic cholangiocarcinoma",
    "kind": "病名",
    "aliases": [
     "胆管細胞癌"
@@ -481,6 +531,7 @@
   },
   {
    "term": "肝膿瘍",
+   "en": "liver abscess",
    "kind": "病名",
    "aliases": [],
    "short": "肝内の膿瘍（細菌性またはアメーバ性）",
@@ -488,6 +539,7 @@
   },
   {
    "term": "TACE",
+   "en": "transcatheter arterial chemoembolization",
    "kind": "略語",
    "aliases": [
     "肝動脈化学塞栓療法"
@@ -497,6 +549,7 @@
   },
   {
    "term": "RFA",
+   "en": "radiofrequency ablation",
    "kind": "略語",
    "aliases": [
     "ラジオ波焼灼療法"
@@ -506,6 +559,7 @@
   },
   {
    "term": "胆石症",
+   "en": "cholelithiasis",
    "kind": "病名",
    "aliases": [
     "胆嚢結石",
@@ -516,6 +570,7 @@
   },
   {
    "term": "総胆管結石",
+   "en": "choledocholithiasis",
    "kind": "病名",
    "aliases": [
     "内視鏡的乳頭括約筋切開術"
@@ -525,6 +580,7 @@
   },
   {
    "term": "急性胆嚢炎",
+   "en": "acute cholecystitis",
    "kind": "病名",
    "aliases": [
     "Murphy徴候",
@@ -535,6 +591,7 @@
   },
   {
    "term": "急性胆管炎",
+   "en": "acute cholangitis",
    "kind": "病名",
    "aliases": [
     "Charcot3徴",
@@ -546,6 +603,7 @@
   },
   {
    "term": "胆嚢癌",
+   "en": "gallbladder cancer",
    "kind": "病名",
    "aliases": [
     "胆嚢がん"
@@ -555,6 +613,7 @@
   },
   {
    "term": "膵胆管合流異常",
+   "en": "pancreaticobiliary maljunction",
    "kind": "病名",
    "aliases": [
     "先天性胆道拡張症",
@@ -565,6 +624,7 @@
   },
   {
    "term": "胆管癌",
+   "en": "bile duct cancer (cholangiocarcinoma)",
    "kind": "病名",
    "aliases": [
     "肝外胆管癌",
@@ -575,6 +635,7 @@
   },
   {
    "term": "Courvoisier徴候",
+   "en": "Courvoisier sign",
    "kind": "症候",
    "aliases": [
     "クールボアジェ徴候"
@@ -584,6 +645,7 @@
   },
   {
    "term": "閉塞性黄疸",
+   "en": "obstructive jaundice",
    "kind": "症候",
    "aliases": [],
    "short": "胆管の閉塞による直接型優位の黄疸",
@@ -591,6 +653,7 @@
   },
   {
    "term": "ERCP",
+   "en": "endoscopic retrograde cholangiopancreatography",
    "kind": "略語",
    "aliases": [
     "内視鏡的逆行性胆管膵管造影"
@@ -600,6 +663,7 @@
   },
   {
    "term": "MRCP",
+   "en": "magnetic resonance cholangiopancreatography",
    "kind": "略語",
    "aliases": [
     "MR胆管膵管撮影"
@@ -609,6 +673,7 @@
   },
   {
    "term": "PTBD",
+   "en": "percutaneous transhepatic biliary drainage",
    "kind": "略語",
    "aliases": [
     "経皮経肝胆道ドレナージ"
@@ -618,6 +683,7 @@
   },
   {
    "term": "EUS",
+   "en": "endoscopic ultrasonography",
    "kind": "略語",
    "aliases": [
     "超音波内視鏡",
@@ -628,6 +694,7 @@
   },
   {
    "term": "ウルソデオキシコール酸",
+   "en": "ursodeoxycholic acid",
    "kind": "薬剤",
    "aliases": [
     "UDCA",
@@ -638,6 +705,7 @@
   },
   {
    "term": "急性膵炎",
+   "en": "acute pancreatitis",
    "kind": "病名",
    "aliases": [
     "重症急性膵炎"
@@ -647,6 +715,7 @@
   },
   {
    "term": "Cullen徴候",
+   "en": "Cullen sign",
    "kind": "症候",
    "aliases": [
     "カレン徴候",
@@ -658,6 +727,7 @@
   },
   {
    "term": "慢性膵炎",
+   "en": "chronic pancreatitis",
    "kind": "病名",
    "aliases": [
     "膵石",
@@ -668,6 +738,7 @@
   },
   {
    "term": "自己免疫性膵炎",
+   "en": "autoimmune pancreatitis",
    "kind": "病名",
    "aliases": [
     "IgG4関連疾患"
@@ -677,6 +748,7 @@
   },
   {
    "term": "膵癌",
+   "en": "pancreatic cancer",
    "kind": "病名",
    "aliases": [
     "膵臓癌",
@@ -687,6 +759,7 @@
   },
   {
    "term": "IPMN",
+   "en": "intraductal papillary mucinous neoplasm",
    "kind": "略語",
    "aliases": [
     "膵管内乳頭粘液性腫瘍"
@@ -696,6 +769,7 @@
   },
   {
    "term": "MCN",
+   "en": "mucinous cystic neoplasm",
    "kind": "略語",
    "aliases": [
     "粘液性嚢胞腫瘍"
@@ -705,6 +779,7 @@
   },
   {
    "term": "SPN",
+   "en": "solid pseudopapillary neoplasm",
    "kind": "略語",
    "aliases": [
     "充実性偽乳頭状腫瘍"
@@ -714,6 +789,7 @@
   },
   {
    "term": "膵神経内分泌腫瘍",
+   "en": "pancreatic neuroendocrine neoplasm",
    "kind": "病名",
    "aliases": [
     "PanNET",
@@ -726,6 +802,7 @@
   },
   {
    "term": "膵頭十二指腸切除術",
+   "en": "pancreaticoduodenectomy",
    "kind": "その他",
    "aliases": [
     "PPPD",
@@ -736,6 +813,7 @@
   },
   {
    "term": "膵仮性嚢胞",
+   "en": "pancreatic pseudocyst",
    "kind": "病名",
    "aliases": [
     "仮性嚢胞",

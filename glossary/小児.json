@@ -3,6 +3,7 @@
  "entries": [
   {
    "term": "RDS",
+   "en": "respiratory distress syndrome",
    "kind": "略語",
    "aliases": [
     "新生児呼吸窮迫症候群",
@@ -13,6 +14,7 @@
   },
   {
    "term": "TTN",
+   "en": "transient tachypnea of the newborn",
    "kind": "略語",
    "aliases": [
     "新生児一過性多呼吸"
@@ -22,6 +24,7 @@
   },
   {
    "term": "MAS",
+   "en": "meconium aspiration syndrome",
    "kind": "略語",
    "aliases": [
     "胎便吸引症候群"
@@ -31,6 +34,7 @@
   },
   {
    "term": "PPHN",
+   "en": "persistent pulmonary hypertension of the newborn",
    "kind": "略語",
    "aliases": [
     "新生児遷延性肺高血圧症",
@@ -41,6 +45,7 @@
   },
   {
    "term": "BPD",
+   "en": "bronchopulmonary dysplasia",
    "kind": "略語",
    "aliases": [
     "気管支肺異形成",
@@ -51,6 +56,7 @@
   },
   {
    "term": "NEC",
+   "en": "necrotizing enterocolitis",
    "kind": "略語",
    "aliases": [
     "壊死性腸炎"
@@ -60,6 +66,7 @@
   },
   {
    "term": "ROP",
+   "en": "retinopathy of prematurity",
    "kind": "略語",
    "aliases": [
     "未熟児網膜症"
@@ -69,6 +76,7 @@
   },
   {
    "term": "PDA",
+   "en": "patent ductus arteriosus",
    "kind": "略語",
    "aliases": [
     "動脈管開存症",
@@ -79,6 +87,7 @@
   },
   {
    "term": "IVH",
+   "en": "intraventricular hemorrhage",
    "kind": "略語",
    "aliases": [
     "脳室内出血"
@@ -88,6 +97,7 @@
   },
   {
    "term": "PVL",
+   "en": "periventricular leukomalacia",
    "kind": "略語",
    "aliases": [
     "脳室周囲白質軟化症"
@@ -97,6 +107,7 @@
   },
   {
    "term": "HIE",
+   "en": "hypoxic-ischemic encephalopathy",
    "kind": "略語",
    "aliases": [
     "低酸素性虚血性脳症"
@@ -106,6 +117,7 @@
   },
   {
    "term": "新生児黄疸",
+   "en": "neonatal jaundice",
    "kind": "症候",
    "aliases": [
     "生理的黄疸"
@@ -115,6 +127,7 @@
   },
   {
    "term": "核黄疸",
+   "en": "kernicterus",
    "kind": "病名",
    "aliases": [
     "ビリルビン脳症",
@@ -125,6 +138,7 @@
   },
   {
    "term": "光線療法",
+   "en": "phototherapy",
    "kind": "その他",
    "aliases": [],
    "short": "青色光で間接ビリルビンを水溶性の異性体に変える治療",
@@ -132,6 +146,7 @@
   },
   {
    "term": "胆道閉鎖症",
+   "en": "biliary atresia",
    "kind": "病名",
    "aliases": [
     "biliary atresia"
@@ -141,6 +156,7 @@
   },
   {
    "term": "葛西手術",
+   "en": "Kasai portoenterostomy",
    "kind": "その他",
    "aliases": [
     "肝門部空腸吻合術"
@@ -150,6 +166,7 @@
   },
   {
    "term": "便色カード",
+   "en": "stool color card",
    "kind": "制度",
    "aliases": [],
    "short": "母子健康手帳に入っている便の色見本",
@@ -157,6 +174,7 @@
   },
   {
    "term": "Apgarスコア",
+   "en": "Apgar score",
    "kind": "検査",
    "aliases": [
     "アプガースコア"
@@ -166,6 +184,7 @@
   },
   {
    "term": "SGA",
+   "en": "small for gestational age",
    "kind": "略語",
    "aliases": [
     "small for gestational age",
@@ -176,6 +195,7 @@
   },
   {
    "term": "LBW",
+   "en": "low birth weight",
    "kind": "略語",
    "aliases": [
     "低出生体重児",
@@ -189,6 +209,7 @@
   },
   {
    "term": "早産",
+   "en": "preterm birth",
    "kind": "その他",
    "aliases": [
     "早産児",
@@ -200,6 +221,7 @@
   },
   {
    "term": "ビタミンK欠乏性出血症",
+   "en": "vitamin K deficiency bleeding (VKDB)",
    "kind": "病名",
    "aliases": [
     "新生児メレナ",
@@ -210,6 +232,7 @@
   },
   {
    "term": "新生児マススクリーニング",
+   "en": "newborn mass screening",
    "kind": "制度",
    "aliases": [
     "マススクリーニング",
@@ -220,6 +243,7 @@
   },
   {
    "term": "PKU",
+   "en": "phenylketonuria",
    "kind": "略語",
    "aliases": [
     "フェニルケトン尿症"
@@ -229,6 +253,7 @@
   },
   {
    "term": "メープルシロップ尿症",
+   "en": "maple syrup urine disease",
    "kind": "病名",
    "aliases": [],
    "short": "分岐鎖アミノ酸（ロイシン・イソロイシン・バリン）の代謝異常",
@@ -236,6 +261,7 @@
   },
   {
    "term": "ガラクトース血症",
+   "en": "galactosemia",
    "kind": "病名",
    "aliases": [],
    "short": "ガラクトースを代謝できない先天代謝異常",
@@ -243,6 +269,7 @@
   },
   {
    "term": "先天性甲状腺機能低下症",
+   "en": "congenital hypothyroidism",
    "kind": "病名",
    "aliases": [
     "クレチン症"
@@ -252,6 +279,7 @@
   },
   {
    "term": "CAH",
+   "en": "congenital adrenal hyperplasia",
    "kind": "略語",
    "aliases": [
     "先天性副腎過形成",
@@ -262,6 +290,7 @@
   },
   {
    "term": "17-OHP",
+   "en": "17α-hydroxyprogesterone",
    "kind": "物質",
    "aliases": [
     "17α-ヒドロキシプロゲステロン"
@@ -271,6 +300,7 @@
   },
   {
    "term": "ダウン症候群",
+   "en": "Down syndrome (trisomy 21)",
    "kind": "病名",
    "aliases": [
     "21トリソミー",
@@ -281,6 +311,7 @@
   },
   {
    "term": "18トリソミー",
+   "en": "trisomy 18 (Edwards syndrome)",
    "kind": "病名",
    "aliases": [
     "エドワーズ症候群",
@@ -291,6 +322,7 @@
   },
   {
    "term": "13トリソミー",
+   "en": "trisomy 13 (Patau syndrome)",
    "kind": "病名",
    "aliases": [
     "パトウ症候群",
@@ -301,6 +333,7 @@
   },
   {
    "term": "ターナー症候群",
+   "en": "Turner syndrome",
    "kind": "病名",
    "aliases": [
     "Turner症候群",
@@ -311,6 +344,7 @@
   },
   {
    "term": "クラインフェルター症候群",
+   "en": "Klinefelter syndrome",
    "kind": "病名",
    "aliases": [
     "Klinefelter症候群",
@@ -321,6 +355,7 @@
   },
   {
    "term": "22q11.2欠失症候群",
+   "en": "22q11.2 deletion syndrome",
    "kind": "病名",
    "aliases": [
     "DiGeorge症候群",
@@ -332,6 +367,7 @@
   },
   {
    "term": "プラダー・ウィリー症候群",
+   "en": "Prader-Willi syndrome",
    "kind": "病名",
    "aliases": [
     "Prader-Willi症候群"
@@ -341,6 +377,7 @@
   },
   {
    "term": "アンジェルマン症候群",
+   "en": "Angelman syndrome",
    "kind": "病名",
    "aliases": [
     "Angelman症候群"
@@ -350,6 +387,7 @@
   },
   {
    "term": "VSD",
+   "en": "ventricular septal defect",
    "kind": "略語",
    "aliases": [
     "心室中隔欠損症",
@@ -360,6 +398,7 @@
   },
   {
    "term": "ASD",
+   "en": "atrial septal defect",
    "kind": "略語",
    "aliases": [
     "心房中隔欠損症",
@@ -370,6 +409,7 @@
   },
   {
    "term": "TOF",
+   "en": "tetralogy of Fallot",
    "kind": "略語",
    "aliases": [
     "ファロー四徴症",
@@ -380,6 +420,7 @@
   },
   {
    "term": "TGA",
+   "en": "transposition of the great arteries",
    "kind": "略語",
    "aliases": [
     "完全大血管転位症",
@@ -390,6 +431,7 @@
   },
   {
    "term": "CoA",
+   "en": "coarctation of the aorta",
    "kind": "略語",
    "aliases": [
     "大動脈縮窄症",
@@ -400,6 +442,7 @@
   },
   {
    "term": "PGE1",
+   "en": "prostaglandin E1",
    "kind": "薬剤",
    "aliases": [
     "プロスタグランジンE1",
@@ -410,6 +453,7 @@
   },
   {
    "term": "川崎病",
+   "en": "Kawasaki disease",
    "kind": "病名",
    "aliases": [
     "Kawasaki病",
@@ -421,6 +465,7 @@
   },
   {
    "term": "IVIG",
+   "en": "intravenous immunoglobulin",
    "kind": "略語",
    "aliases": [
     "免疫グロブリン大量療法",
@@ -431,6 +476,7 @@
   },
   {
    "term": "麻疹",
+   "en": "measles",
    "kind": "病名",
    "aliases": [
     "はしか",
@@ -441,6 +487,7 @@
   },
   {
    "term": "風疹",
+   "en": "rubella",
    "kind": "病名",
    "aliases": [
     "三日はしか",
@@ -451,6 +498,7 @@
   },
   {
    "term": "突発性発疹",
+   "en": "exanthema subitum (roseola infantum)",
    "kind": "病名",
    "aliases": [
     "exanthema subitum",
@@ -461,6 +509,7 @@
   },
   {
    "term": "伝染性紅斑",
+   "en": "erythema infectiosum",
    "kind": "病名",
    "aliases": [
     "りんご病",
@@ -471,6 +520,7 @@
   },
   {
    "term": "水痘",
+   "en": "varicella (chickenpox)",
    "kind": "病名",
    "aliases": [
     "水ぼうそう",
@@ -481,6 +531,7 @@
   },
   {
    "term": "手足口病",
+   "en": "hand, foot and mouth disease",
    "kind": "病名",
    "aliases": [],
    "short": "コクサッキーA16・エンテロウイルス71 などによる口腔・手足の水疱",
@@ -488,6 +539,7 @@
   },
   {
    "term": "ヘルパンギーナ",
+   "en": "herpangina",
    "kind": "病名",
    "aliases": [],
    "short": "コクサッキーA群などによる、軟口蓋の水疱と高熱",
@@ -495,6 +547,7 @@
   },
   {
    "term": "RSウイルス感染症",
+   "en": "respiratory syncytial virus infection",
    "kind": "病名",
    "aliases": [
     "RSV",
@@ -505,6 +558,7 @@
   },
   {
    "term": "百日咳",
+   "en": "pertussis (whooping cough)",
    "kind": "病名",
    "aliases": [
     "pertussis"
@@ -514,6 +568,7 @@
   },
   {
    "term": "溶連菌感染症",
+   "en": "group A streptococcal infection",
    "kind": "病名",
    "aliases": [
     "猩紅熱",
@@ -525,6 +580,7 @@
   },
   {
    "term": "クループ",
+   "en": "croup (laryngotracheobronchitis)",
    "kind": "病名",
    "aliases": [
     "喉頭気管気管支炎"
@@ -534,6 +590,7 @@
   },
   {
    "term": "急性喉頭蓋炎",
+   "en": "acute epiglottitis",
    "kind": "病名",
    "aliases": [],
    "short": "Hib などによる喉頭蓋の急性炎症（気道閉塞の危険）",
@@ -541,6 +598,7 @@
   },
   {
    "term": "Hib",
+   "en": "Haemophilus influenzae type b",
    "kind": "略語",
    "aliases": [
     "インフルエンザ菌b型"
@@ -550,6 +608,7 @@
   },
   {
    "term": "ライ症候群",
+   "en": "Reye syndrome",
    "kind": "病名",
    "aliases": [
     "Reye症候群"
@@ -559,6 +618,7 @@
   },
   {
    "term": "肥厚性幽門狭窄症",
+   "en": "hypertrophic pyloric stenosis",
    "kind": "病名",
    "aliases": [
     "幽門狭窄症"
@@ -568,6 +628,7 @@
   },
   {
    "term": "腸重積症",
+   "en": "intussusception",
    "kind": "病名",
    "aliases": [
     "腸重積"
@@ -577,6 +638,7 @@
   },
   {
    "term": "ヒルシュスプルング病",
+   "en": "Hirschsprung disease",
    "kind": "病名",
    "aliases": [
     "Hirschsprung病",
@@ -587,6 +649,7 @@
   },
   {
    "term": "先天性横隔膜ヘルニア",
+   "en": "congenital diaphragmatic hernia",
    "kind": "病名",
    "aliases": [
     "CDH",
@@ -597,6 +660,7 @@
   },
   {
    "term": "十二指腸閉鎖",
+   "en": "duodenal atresia",
    "kind": "病名",
    "aliases": [
     "double bubble"
@@ -606,6 +670,7 @@
   },
   {
    "term": "メッケル憩室",
+   "en": "Meckel diverticulum",
    "kind": "病名",
    "aliases": [
     "Meckel憩室"
@@ -615,6 +680,7 @@
   },
   {
    "term": "ネフローゼ症候群",
+   "en": "nephrotic syndrome",
    "kind": "病名",
    "aliases": [
     "微小変化型ネフローゼ症候群",
@@ -625,6 +691,7 @@
   },
   {
    "term": "溶連菌感染後急性糸球体腎炎",
+   "en": "post-streptococcal acute glomerulonephritis",
    "kind": "病名",
    "aliases": [
     "PSAGN",
@@ -635,6 +702,7 @@
   },
   {
    "term": "HUS",
+   "en": "hemolytic uremic syndrome",
    "kind": "略語",
    "aliases": [
     "溶血性尿毒症症候群"
@@ -644,6 +712,7 @@
   },
   {
    "term": "IgA血管炎",
+   "en": "IgA vasculitis",
    "kind": "病名",
    "aliases": [
     "ヘノッホ・シェーンライン紫斑病",
@@ -655,6 +724,7 @@
   },
   {
    "term": "ITP",
+   "en": "immune thrombocytopenia",
    "kind": "略語",
    "aliases": [
     "免疫性血小板減少症",
@@ -665,6 +735,7 @@
   },
   {
    "term": "ALL",
+   "en": "acute lymphoblastic leukemia",
    "kind": "略語",
    "aliases": [
     "急性リンパ性白血病"
@@ -674,6 +745,7 @@
   },
   {
    "term": "神経芽腫",
+   "en": "neuroblastoma",
    "kind": "病名",
    "aliases": [
     "神経芽細胞腫",
@@ -684,6 +756,7 @@
   },
   {
    "term": "ウィルムス腫瘍",
+   "en": "Wilms tumor (nephroblastoma)",
    "kind": "病名",
    "aliases": [
     "腎芽腫",
@@ -694,6 +767,7 @@
   },
   {
    "term": "熱性けいれん",
+   "en": "febrile seizure",
    "kind": "症候",
    "aliases": [
     "単純型熱性けいれん",
@@ -704,6 +778,7 @@
   },
   {
    "term": "West症候群",
+   "en": "West syndrome (infantile spasms)",
    "kind": "病名",
    "aliases": [
     "点頭てんかん",
@@ -714,6 +789,7 @@
   },
   {
    "term": "脳性麻痺",
+   "en": "cerebral palsy",
    "kind": "病名",
    "aliases": [],
    "short": "周産期までの脳の非進行性病変による運動障害",
@@ -721,6 +797,7 @@
   },
   {
    "term": "デュシェンヌ型筋ジストロフィー",
+   "en": "Duchenne muscular dystrophy",
    "kind": "病名",
    "aliases": [
     "DMD",
@@ -731,6 +808,7 @@
   },
   {
    "term": "SMA",
+   "en": "spinal muscular atrophy",
    "kind": "略語",
    "aliases": [
     "脊髄性筋萎縮症",
@@ -741,6 +819,7 @@
   },
   {
    "term": "フロッピーインファント",
+   "en": "floppy infant",
    "kind": "症候",
    "aliases": [
     "floppy infant"
@@ -750,6 +829,7 @@
   },
   {
    "term": "原始反射",
+   "en": "primitive reflexes",
    "kind": "その他",
    "aliases": [
     "モロー反射",
@@ -761,6 +841,7 @@
   },
   {
    "term": "パラシュート反射",
+   "en": "parachute reflex",
    "kind": "その他",
    "aliases": [],
    "short": "生後9〜10か月ごろ出現し一生続く姿勢反射",
@@ -768,6 +849,7 @@
   },
   {
    "term": "カウプ指数",
+   "en": "Kaup index",
    "kind": "指標",
    "aliases": [
     "Kaup指数",
@@ -778,6 +860,7 @@
   },
   {
    "term": "成長曲線",
+   "en": "growth chart",
    "kind": "その他",
    "aliases": [],
    "short": "身長・体重の発育を年齢ごとのパーセンタイルやSDで見る図",
@@ -785,6 +868,7 @@
   },
   {
    "term": "乳幼児健康診査",
+   "en": "infant and toddler health checkup",
    "kind": "制度",
    "aliases": [
     "乳幼児健診",
@@ -796,6 +880,7 @@
   },
   {
    "term": "母子健康手帳",
+   "en": "Maternal and Child Health Handbook",
    "kind": "制度",
    "aliases": [
     "母子手帳"
@@ -805,6 +890,7 @@
   },
   {
    "term": "SIDS",
+   "en": "sudden infant death syndrome",
    "kind": "略語",
    "aliases": [
     "乳幼児突然死症候群"
@@ -814,6 +900,7 @@
   },
   {
    "term": "被虐待児症候群",
+   "en": "battered child syndrome",
    "kind": "病名",
    "aliases": [
     "児童虐待",

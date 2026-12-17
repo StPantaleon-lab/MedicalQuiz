@@ -433,6 +433,55 @@ SHEETS = {
 }
 
 
+GLOSS_SHEETS = ["用語集", "単語帳", "用語"]   # 指示書E のシート（名前に含まれていればよい）
+GLOSS_COLS = {
+    "term": ["用語", "見出し語", "単語"], "en": ["英語", "正式名称", "フルスペル", "English"],
+    "kind": ["種類", "分類"], "aliases": ["別名", "同義語", "別表記"], "short": ["概説", "ひとこと", "要約"],
+    "body": ["説明", "詳細"], "slref": ["対応スライド", "スライド"], "unit": ["単元", "講義"],
+}
+
+
+def load_glossary_sheet(path: Path, subject: str) -> list:
+    """学習ノートの「用語集」シート → 単語帳の語 [{term, en, kind, aliases, short, body, tags}]"""
+    try:
+        wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    try:
+        for ws in wb.worksheets:
+            if not any(n in ws.title for n in GLOSS_SHEETS):
+                continue
+            rows = list(ws.iter_rows(values_only=True))
+            best = (0, None, {})
+            for r, row in enumerate(rows[:6]):
+                heads = [_hnorm(c) for c in row]
+                cmap, used = {}, set()
+                for key, al in GLOSS_COLS.items():
+                    for j, h in enumerate(heads):
+                        if j not in used and h and any(_hnorm(a) in h for a in al):
+                            cmap[key] = j; used.add(j); break
+                if len(cmap) > best[0]:
+                    best = (len(cmap), r, cmap)
+            _, hr, cmap = best
+            if hr is None or "term" not in cmap:
+                continue
+            for row in rows[hr + 1:]:
+                g = lambda k: clean(row[cmap[k]]) if k in cmap and cmap[k] < len(row) and row[cmap[k]] is not None else ""  # noqa: E731
+                term = g("term")
+                if not term:
+                    continue
+                body = g("body")
+                if g("slref"):
+                    body = (body + "\n\n" if body else "") + "【対応スライド】" + g("slref")
+                out.append({"term": term, "en": g("en"), "kind": g("kind"),
+                            "aliases": [x.strip() for x in re.split(r"[、,，/／\n]", g("aliases")) if x.strip()],
+                            "short": g("short"), "body": body, "tags": [subject]})
+    finally:
+        wb.close()
+    return out
+
+
 def _hnorm(s) -> str:
     return re.sub(r"\s", "", det(clean(s)))
 
