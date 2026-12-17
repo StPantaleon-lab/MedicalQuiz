@@ -1584,6 +1584,12 @@ function drawOptBar() { // スライド欄の上段：代表の参考スライ�
 
 // ---------------------------------------------------------------- メモ（投稿形式。既定で全員に共有＝匿名。自分専用にも切り替えられる）
 async function pullMemoPosts() { S.mposts = (await call("GET", "/api/memoposts")).posts || []; await mergePendingMemos(); flushOutbox(); }
+function refTitle(r) { // 引用・参照のタイトル（メモの題に使う）
+  if (!r) return "";
+  if (r.t === "memo") { const m = (S.mposts || []).find((y) => String(y.id) === String(r.id)); return m ? memoTitle(m) : r.title || ""; }
+  if (r.t === "qa") { const x = (S.qa || []).find((y) => String(y.id) === String(r.id)); return x ? x.title || String(x.question || "").slice(0, 40) : r.title || ""; }
+  return r.title || "";
+}
 const memoTitle = (m) => m.title || (m.body || "").replace(/^[#>*\-\s]+/, "").split("\n")[0].slice(0, 40) || "（参照のみのメモ）";
 function memoCardHtml(m) {
   const d = new Date(m.updated || m.at).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
@@ -1917,11 +1923,12 @@ function mountMemo(box, q) {
       $("#lu", d).focus();
     };
     box.querySelectorAll("[data-elt]").forEach((b) => (b.onclick = () => { keep(); edit.refs[+b.dataset.elt].thumb = ""; draw(); }));
-    $("#madd", box).onclick = () => { keep(); addRef(q, (r) => { if (!edit.refs.some((x) => x.t === r.t && x.id === r.id && x.file === r.file && x.page === r.page)) edit.refs.push(r); draw(); }, edit.id); };
+    $("#madd", box).onclick = () => { keep(); addRef(q, (r) => { if (!edit.refs.some((x) => x.t === r.t && x.id === r.id && x.file === r.file && x.page === r.page)) edit.refs.push(r); if (!edit.title.trim() && !edit.body.trim() && (r.t === "memo" || r.t === "qa")) edit.title = refTitle(r); draw(); }, edit.id); };
     $("#mcancel", box).onclick = () => { edit = null; draw(); };
     $("#msave", box).onclick = async () => {
       keep();
       if (!edit.body.trim() && !edit.refs.length) return toast("メモが空です");
+      if (!edit.title.trim() && !edit.body.trim()) edit.title = edit.refs.map(refTitle).find(Boolean) || ""; // 引用だけのメモは、引用元のタイトルを使う
       try {
         // 画像が端末に保管中のときや、サーバーが受け付けないときは、メモも端末に保管して後で送る
         const localImg = edit.refs.some((r) => String(r.id).startsWith("local:"));
@@ -2103,7 +2110,11 @@ function renderSlideQs(fid, page, whole, lastQ) { // lastQ: 直前にこの一�
     <div class="card"><b>選択肢の参考としてだけ関連付けられた問題（${opt.length}）</b>${opt.length ? `<div class="list">${opt.map(row).join("")}</div>` : `<p class="small muted">ありません</p>`}</div>`;
   $("#sq-page").onclick = () => renderSlideQs(fid, page, false, lastQ);
   $("#sq-all").onclick = () => renderSlideQs(fid, page, true, lastQ);
-  app().querySelectorAll("[data-sq]").forEach((b) => (b.onclick = () => { const id = b.dataset.sq; openQuestion(id, () => renderSlideQs(fid, page, whole, id)); }));
+  app().querySelectorAll("[data-sq]").forEach((b) => (b.onclick = () => {
+    const id = b.dataset.sq;
+    if (SV.open && SV.fid) SV.home = { fid: SV.fid, page: SV.page }; // 問題を解く前に見ていたページ（↩ で戻る）
+    openQuestion(id, () => renderSlideQs(fid, page, whole, id));
+  }));
   const last = lastQ && app().querySelector(".sq-last");
   if (last) requestAnimationFrame(() => last.scrollIntoView({ block: "center" }));
   else window.scrollTo(0, 0);
@@ -2369,6 +2380,7 @@ function panel() {
   el.id = "slidepanel"; el.hidden = true;
   el.innerHTML = `<div class="sp-grip" title="ドラッグで大きさを変更"></div>
     <div class="sp-bar">
+      <button class="ghost icon" id="sp-home" hidden title="問題を解いていたページへ戻る：関連付けられた問題の一覧から問題を開いたときに見ていたスライドのページに戻ります（参考スライドや調べものでほかのページへ移ったあとでも）">↩</button>
       <button class="ghost icon" id="sp-qs" title="このページの問題：このページ（またはこの資料）に関連付けられた問題を一覧で表示">📋</button>
       <select id="sp-grp" hidden title="資料群"></select><select id="sp-subj" hidden title="科目"></select><select id="sp-file" title="資料"></select>
       <button class="ghost icon" id="sp-ren" title="表示名を変更：この資料のサイトでの表示名を変える（ファイル ID で区別するので取り違えません）">✏</button>
@@ -2386,7 +2398,7 @@ function panel() {
     </div>
     <div class="sp-row2">
       <button class="ghost icon" id="sp-find" title="検索：このスライド内（☑全科目 で全科目）を文字で検索">🔍</button>
-      <button class="ghost icon" id="sp-note" title="スライドにメモ：押すとメモモード。ページ上をドラッグ（またはクリック）して範囲を選ぶと、そこにメモを付けられます。もう一度押すと終了">🗒</button>
+      <button class="ghost icon" id="sp-note" title="スライドにメモ：押すとメモモード。ページ上をドラッグ（またはクリック）して範囲を選ぶと、そこにメモを付けられます。メモを付けると自動で終わります（メモの画面で「続けて付ける」にすると続きます）">🗒</button>
       <span class="sp-sbar" id="sp-sbar" hidden><input id="sp-q" placeholder="検索（Enterで次へ）" title="検索語（スペースで区切ると全部を含むページ）"><button class="ghost" id="sp-qp" title="前の一致へ">↑</button><button class="ghost" id="sp-qn" title="次の一致へ">↓</button>
         <label class="small muted" title="全科目の資料から探す"><input type="checkbox" id="sp-qall"> 全科目</label><span class="small muted" id="sp-qc"></span><button class="ghost" id="sp-qx" title="検索を閉じる">✕</button></span>
       <span id="sp-rep"></span>
@@ -2407,6 +2419,7 @@ function panel() {
   $("#sp-pin").onclick = pinSlide;
   $("#sp-memo").onclick = memoFromPage;
   $("#sp-qs").onclick = () => renderSlideQs(SV.fid, SV.page, true);
+  $("#sp-home").onclick = slideHome;
   $("#sp-ren").onclick = () => (S.online ? openRename(SV.fid) : toast("オンラインのときだけ変えられます"));
   $("#sp-subj").onchange = (e) => { const sj = e.target.value; openSlides(sj, SV.q || SV.optQ, false, slideFiles(sj, SV.g)[0]?.id, 1); };
   $("#sp-grp").onchange = (e) => {
@@ -2551,7 +2564,14 @@ function syncPageUi() {
   $("#sp-cands").querySelectorAll("[data-cand]").forEach((b) => { const c = SV.cands[+b.dataset.cand]; b.classList.toggle("on", c.fid === SV.fid && c.page === SV.page); });
   const q = SV.q || SV.optQ;
   $("#sp-opts")?.querySelectorAll("[data-osb]").forEach((b) => { const sl = q && optSlide(q, b.dataset.osb); b.classList.toggle("on", !!sl && sl.fid === SV.fid && sl.page === SV.page); });
+  homeUi();
   followSlideQs();
+}
+function homeUi() { const b = $("#sp-home"); if (b) b.hidden = !SV.home || (SV.home.fid === SV.fid && String(SV.home.page) === String(SV.page)); }
+function slideHome() { // 問題を解いていたスライドのページへ戻る
+  const h = SV.home; if (!h) return;
+  if (!fileInfo(h.fid)) return toast("そのスライドは見つかりません");
+  if (h.fid === SV.fid) goPage(h.page); else openSlideAt(h.fid, h.page, SV.q || SV.optQ);
 }
 function followSlideQs() { // 「関連付けられた問題」を「このページ」で表示中なら、スライドを進める・戻すたびに今のページの一覧に替える
   const st = S.sqState;
@@ -2711,7 +2731,7 @@ function bindNoteDraw(box) {
     const s = st; st = null;
     let x = Math.min(s.x0, s.x1 ?? s.x0), y = Math.min(s.y0, s.y1 ?? s.y0), w = Math.abs((s.x1 ?? s.x0) - s.x0), h = Math.abs((s.y1 ?? s.y0) - s.y0);
     if (w < 0.02 && h < 0.02) { w = 0.16; h = 0.07; x = Math.max(0, Math.min(1 - w, x - w / 2)); y = Math.max(0, Math.min(1 - h, y - h / 2)); } // クリックだけなら小さな枠
-    openNoteEditor({ fid: SV.fid, page: +s.pg.dataset.i, x, y, w, h, title: "", body: "", shared: true }, () => s.dr.remove());
+    openNoteEditor({ fid: SV.fid, page: +s.pg.dataset.i, x, y, w, h, title: "", body: "", shared: true }, () => { s.dr.remove(); if (!S.settings.noteStay && SV.noteMode) setNoteMode(false); });
   };
   box.addEventListener("pointerup", end); box.addEventListener("pointercancel", () => { st?.dr.remove(); st = null; });
 }
@@ -2722,10 +2742,13 @@ function openNoteEditor(n, onClose) {
     <input id="snt" placeholder="タイトル（省略可）" value="${esc(n.title || "")}" style="width:100%">
     <textarea id="snb" rows="6" placeholder="メモ（Markdown 可）" style="width:100%;margin-top:6px">${esc(n.body || "")}</textarea>
     <label class="small row" style="gap:6px;margin-top:6px"><input type="checkbox" id="sns" ${n.shared !== false ? "checked" : ""}> みんなに共有する（外すと自分だけ）</label>
+    ${isNew ? `<label class="small row muted" style="gap:6px;margin-top:2px"><input type="checkbox" id="snst" ${S.settings.noteStay ? "checked" : ""}> 続けて付ける（閉じてもメモモードのまま。次回も同じ）</label>` : ""}
     <div class="row end" style="gap:6px;margin-top:10px"><button id="snc">やめる</button><button class="primary" id="snok">保存</button></div>`);
-  const close = () => { d.close(); onClose?.(); };
+  let closed = false;
+  const fin = () => { if (closed) return; closed = true; const st = $("#snst", d); if (st && st.checked !== !!S.settings.noteStay) { S.settings.noteStay = st.checked; save(LS.set, S.settings); } onClose?.(); };
+  const close = () => { d.close(); fin(); };
   $("#snc", d).onclick = close;
-  d.addEventListener("close", () => onClose?.(), { once: true });
+  d.addEventListener("close", fin, { once: true });
   $("#snt", d).focus();
   $("#snok", d).onclick = async () => {
     const v = { title: $("#snt", d).value.trim(), body: $("#snb", d).value, shared: $("#sns", d).checked };
