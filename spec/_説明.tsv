@@ -1,0 +1,492 @@
+# ソースにコメントがない関数の説明（tools/gen_spec.py が付録に差し込む）。形式: ファイル<TAB>名前<TAB>説明
+docs/app.js	wrapStore	localStorage／sessionStorage をサイト名（SITE_NS）付きのキーで読み書きする包み（lsx・ssx）
+docs/app.js	siteTitle	サイトの表示名（meta.json の title。なければ「医学クイズ」）
+docs/app.js	load	lsx から JSON を読む（壊れていれば既定値）
+docs/app.js	save	lsx に JSON で書く（容量超過などは無視）
+docs/app.js	$	querySelector の短縮
+docs/app.js	esc	HTML エスケープ
+docs/app.js	b64	base64 文字列 → Uint8Array
+docs/app.js	shuffle	配列をその場でシャッフル
+docs/app.js	now	現在時刻（ミリ秒）
+docs/app.js	toast	画面下に短いお知らせを 2.6 秒出す
+docs/app.js	app	本体の描画先 #app
+docs/app.js	progKey	端末内の進捗の保存キー（ユーザーごと）
+docs/app.js	pbkdf2Key	パスワード → 問題データ復号用の AES 鍵（PBKDF2・meta.json の salt）
+docs/app.js	accessToken	パスワード → Worker へのアクセストークン（X-Access）
+docs/app.js	pinToken	PIN ＋ユーザー名 → PIN トークン（X-Pin）
+docs/app.js	open	暗号化データ（AES-GCM＋gzip）を復号して JSON にする
+docs/app.js	call	Worker の API を呼ぶ共通関数（認証ヘッダー付き。失敗は status 付きの Error）
+docs/app.js	boot	起動：meta.json → サイト名の決定 → 保存済みパスワードがあれば自動ログイン、なければログイン画面
+docs/app.js	loadSubject	科目データ（暗号化 JSON・分割あり）を取る。失敗時は再試行 → 端末に残る前回データ
+docs/app.js	unlock	ログイン：鍵を作って検査用データで確認 → 全科目を読み込み → Worker に接続 → ホーム
+docs/app.js	connect	Worker に接続：PIN の確認・登録 → 進捗・修正版・補足・メモなどを一括で取得。失敗ならオフライン扱い
+docs/app.js	renderLock	ログイン画面
+docs/app.js	pullProgress	全員の進捗を取得し、自分の分を端末の進捗に合わせる
+docs/app.js	schedulePush	4 秒後に進捗を送る予約（連続回答をまとめる）
+docs/app.js	pushProgress	変わった問題の進捗だけを Worker に送る
+docs/app.js	rec	その問題の自分の記録（なければノートの「演習」列からの初期値）
+docs/app.js	status	問題の状態（new／ng／due／ok）
+docs/app.js	record	回答を記録：回数・正誤・復習の箱（box）と次の期限（INTERVAL_DAYS）を更新
+docs/app.js	summarize	問題の集合の集計（全・解答済・正答・要復習・期限）
+docs/app.js	bar	進捗の横棒 HTML
+docs/app.js	statsLine	集計の1行 HTML
+docs/app.js	pullOverrides	サイトで直した問題（修正版）を取得して当てはめる
+docs/app.js	applyOverride	修正版を問題に上書き（xlsx 側の元の行が変わっていれば使わない）。分割された問題も作る
+docs/app.js	openSplit	1行に複数問が入っている問題を分割する画面
+docs/app.js	revertLocal	端末上の修正版を外して元に戻す
+docs/app.js	pullLinks	「他の科目にも登録」の一覧を取得
+docs/app.js	applyLinks	登録先の科目の問題一覧に、その問題を足す（単元「他科目から」）
+docs/app.js	linkedTo	その問題が登録されている他の科目
+docs/app.js	openLinks	「他の科目にも登録」の画面
+docs/app.js	pullPins	問題ごとの📌スライド（手動の代表スライド）を取得
+docs/app.js	pullOptPins	選択肢ごとの参考スライドの手動指定を取得
+docs/app.js	replayPath	端末に保管中（未送信）の操作のうち、そのパスのものを画面に当てはめ直す
+docs/app.js	pullQa	保存した AI の回答を取得
+docs/app.js	pullSups	AI 補足を取得
+docs/app.js	supsFor	その問題の AI 補足
+docs/app.js	ruleOk	見取り図・検査から機械的に作った問題を出すか（設定）
+docs/app.js	pool	出題の候補：科目の問題を、種類・単元・出典/年度の選択で絞る
+docs/app.js	srcKey	出典タグのキー（"種類|年度"）
+docs/app.js	srcMatch	問題が選んだ出典・年度のどれかに当たるか（年度なし・類題の扱いを含む）
+docs/app.js	bindSrcPanel	出典×年度の表のクリック（セル・行・列・年度なし・類題・選択を外す）
+docs/app.js	mixOptions	新規と復習の割合の選択肢
+docs/app.js	everNg	一度でも間違えた問題か
+docs/app.js	pick	出題順を決める（normal：新規と復習を設定の割合で／review：要復習・期限切れだけ／wrongever など）
+docs/app.js	setTitle	画面上部とタブのタイトル
+docs/app.js	renderHome	ホーム：科目一覧・全体の進捗・ボタン
+docs/app.js	bindGo	科目カードの「解く／カード／復習」ボタン
+docs/app.js	renderSubject	科目ページ：種類・単元・出典/年度の絞り込み、出題ボタン、メモ一覧・AI の回答一覧など
+docs/app.js	drawQaLog	科目ページの AI の回答一覧（自分／みんな・アーカイブ）
+docs/app.js	pullContrib	サイトから追加されたデータの一覧を取得
+docs/app.js	contribLine	追加データ1件の状態の1行
+docs/app.js	renderAdd	「データを追加」画面（xlsx・pdf などを送る）
+docs/app.js	bindAdvanced	追加データの詳細操作（外す・戻す・取り直す）
+docs/app.js	renderWatch	スプレッドシート監視の設定（ノートの持ち主だけ）
+docs/app.js	openGroup	同じ回（例: 24後）のほかの問題を一覧で見る
+docs/app.js	renderEveryone	みんなの進捗
+docs/app.js	startQuiz	問題演習を始める（opts.single＝1問だけ、opts.back＝終わったら戻る先）
+docs/app.js	keyLabel	出典キー（回・問番号）の表示
+docs/app.js	tags	問題の上の種類・単元・出典のタグ
+docs/app.js	bindSrc	出典タグのクリック → 同じ回の問題
+docs/app.js	imgUrl	問題の画像の URL（Worker から取って Blob URL にしてキャッシュ）
+docs/app.js	imgsHtml	問題の画像の HTML
+docs/app.js	bindImgs	画像の読み込みと拡大表示
+docs/app.js	exRich	解説の充実度（文字数）。どの解説を主に出すかの比較に使う
+docs/app.js	exText	解説の本文（元の解説か、ほかの人の解説か）
+docs/app.js	exOpts	選択肢ごとの解説
+docs/app.js	optExpl	その選択肢の解説（主に出す解説から）
+docs/app.js	exBlock	解説1つ分の HTML（誰の解説か・その解説での正解）
+docs/app.js	explainHtml	回答後の解説欄（複数の解説の出し方は設定 exMode）
+docs/app.js	dots	演習中の進み具合の点
+docs/app.js	supHtml	AI 補足1件の HTML
+docs/app.js	bindSupDelete	AI 補足の削除ボタン
+docs/app.js	renderQuestion	問題画面（回答前：選択肢・ヒント／回答後：正誤・解説・単語帳チップ・メモ・参考スライド）
+docs/app.js	choose	選択肢を選ぶ（複数正解の問題は切り替え）
+docs/app.js	submit	採点して記録
+docs/app.js	next	次の問題へ
+docs/app.js	prevQ	前の問題へ
+docs/app.js	claudeText	結果を Claude に渡す文章にする
+docs/app.js	renderResult	演習の結果画面
+docs/app.js	copy	クリップボードにコピー（できなければ文字欄を出す）
+docs/app.js	dialog	モーダルダイアログを作って開く（閉じたら消える）
+docs/app.js	openReport	「不備を報告・修正」：AI で直す／手で直す／報告だけ／図の追加（オフラインなら手で直す）
+docs/app.js	openManual	「手で直す」：問題文・選択肢・正解・解説、記述問題はキーワードとヒントの出し方。オフラインなら端末に保管
+docs/app.js	renderAskPage	科目への AI 質問の画面
+docs/app.js	mountChat	AI とのやりとり欄（問題ごと・科目ごと。保存・補足に保存）
+docs/app.js	subjOfFile	資料の科目
+docs/app.js	fileInfo	資料 ID → 資料の情報（名前・科目・資料群・置き方・ページ数）
+docs/app.js	isOX	○×問題か
+docs/app.js	pullMemoPosts	メモ（投稿）を取得し、未送信のメモを混ぜて、未送信分を送る
+docs/app.js	memoTitle	メモのタイトル（なければ本文の1行目）
+docs/app.js	memoCardHtml	メモ1件のカード（折りたたみ）
+docs/app.js	isImgRef	参照が画像ファイルか
+docs/app.js	putQimg	問題に図を足す（Worker に画像を送る）
+docs/app.js	putMemoFile	メモの添付ファイルを Worker に送る
+docs/app.js	obNote	送れなかった理由と、いつ送られるかを知らせる
+docs/app.js	memoImgsHtml	メモの画像の HTML
+docs/app.js	hydrateImgs	メモの画像を読み込む（未送信のものは端末から）
+docs/app.js	replayQueued	端末に保管中の操作を全部画面に当てはめ直す
+docs/app.js	refIcon	参照の種類のアイコン
+docs/app.js	isLinkRef	参照がリンクか
+docs/app.js	makeLinkRef	URL からリンク参照を作る（タイトル・サムネイルを Worker で取る）
+docs/app.js	mountMemo	回答後のメモ欄（一覧・書く・直す・参照の追加・共有/自分だけ）
+docs/app.js	showRef	参照を開く（スライド・ファイル・メモ・AI の回答・リンク）
+docs/app.js	addRef	参照を足す画面（スライド・メモ・AI の回答・ファイル・リンク）
+docs/app.js	qaCardHtml	保存した AI の回答のカード
+docs/app.js	bindQaCards	AI の回答カードのボタン（問題を開く・共有・アーカイブ・削除）
+docs/app.js	pullRes	資料群の一覧と科目の割当を取得
+docs/app.js	pullResPins	資料群ごとの📌（問題ごとの代表ページ）を取得
+docs/app.js	resGroups	資料群の一覧
+docs/app.js	groupName	資料群の表示名
+docs/app.js	applyRes	資料を科目・資料群ごとに並べ、ID から引ける表を作る
+docs/app.js	pullFnames	資料の表示名の変更を取得
+docs/app.js	openRename	資料の表示名を変える画面
+docs/app.js	groupHasFiles	その資料群に資料があるか
+docs/app.js	bindResButtons	問題画面の資料群ボタン
+docs/app.js	unitKey	単元名の並べ替え用の数字
+docs/app.js	slideFiles	科目・資料群の資料一覧（講義順）
+docs/app.js	hasSlides	その問題にスライドの候補があるか
+docs/app.js	hasGroup	その問題にその資料群の候補があるか
+docs/app.js	loadPdfjs	pdf.js を読み込む（必要になったときだけ）
+docs/app.js	missHtml	取り込んでいないページ・資料の案内
+docs/app.js	isCell	「ページ」番号が表のセル番号か
+docs/app.js	cellCode	表のシート・行・列 → セル番号
+docs/app.js	cellOf	セル番号 → シート・行・列
+docs/app.js	colName	列番号 → A, B, …, AA
+docs/app.js	isTable	資料が表（Excel・CSV）か
+docs/app.js	getTable	表データを取る（キャッシュ）
+docs/app.js	bigrams	文字の2文字組（表の中の検索・近さの比較）
+docs/app.js	drawTable	表を描く（シートの切り替え・セル選択）
+docs/app.js	tableCopy	表の選択範囲をコピー
+docs/app.js	getDoc	PDF を取って pdf.js で開く（R2・KV・抜粋。キャッシュ）
+docs/app.js	panel	スライドの欄（#slidepanel）を作る（ボタン類とイベント）
+docs/app.js	applyLayout	スライドの欄を横／下に置く
+docs/app.js	padBody	下置きのとき、本文が隠れないように余白を足す
+docs/app.js	openSlides	スライドの欄を開く（openSlides0 ＋ 選択肢の表示の更新）
+docs/app.js	openSlides0	開く資料とページを決める（📌・自動の関連ページ・指定）
+docs/app.js	closeSlides	スライドの欄を閉じる
+docs/app.js	showSlide	資料を表示して指定のページへ
+docs/app.js	goPage	ページ（表ならセル）へ移る
+docs/app.js	syncPageUi	ページ番号の欄・ボタンの状態を今のページに合わせる（↩ ボタン・「このページ」の問題一覧の追従）
+docs/app.js	homeUi	↩（問題を解いていたページへ戻る）ボタンを出す／隠す
+docs/app.js	renderPg	PDF の1ページを描く（文字の層・メモ付箋・検索の印）
+docs/app.js	loadNotes	その資料のスライドのメモを取得
+docs/app.js	drawNotes	ページにメモの付箋を描く
+docs/app.js	redrawNotes	表示中の全ページのメモを描き直す
+docs/app.js	setNoteMode	メモモードの入／切
+docs/app.js	bindNoteDraw	メモモードでのドラッグ・クリックで範囲を選び、メモの画面を開く（付けたら自動でメモモードを終える）
+docs/app.js	openNoteEditor	スライドのメモの画面（新規・編集。「続けて付ける」）
+docs/app.js	deleteNote	スライドのメモを削除
+docs/app.js	pageTexts	PDF の全ページの文字（検索用。キャッシュ）
+docs/app.js	markHits	検索語にページ上で印を付ける
+docs/app.js	searchSlides	スライド内の文字検索（次・前）
+docs/app.js	openSlideTab	表示中の資料を別タブで開く
+docs/app.js	fileTitle	資料とページの表示名
+docs/app.js	memoQ	ページから作るメモを紐づける問題（いま見ている問題）
+docs/app.js	memoFromPage	表示中のページを参照に付けたメモをそのまま投稿する
+docs/app.js	pinSlide	表示中のページをその問題の代表スライド（📌）にする
+docs/app.js	startCards	フラッシュカードを始める
+docs/app.js	renderCard	カード1枚（記述問題は renderWCard）。画面タップ＝裏返す、「次へ」＝問題→答え→問題→次
+docs/app.js	wToLine	キーワード → 編集欄の1行（「見せる［隠す］見せる」）
+docs/app.js	renderWCard	記述問題のカード（4段階）
+docs/app.js	wAdvance	記述カードの段階を1つ進める（画面クリック・Enter）。最終段階では模範解答の語を重みつきで少しずつ隠す
+docs/app.js	renderCardsDone	カードの結果画面
+docs/app.js	exUsers	解説を書いた人の一覧（設定の「優先する解説」用）
+docs/app.js	renderSettings	設定画面
+docs/app.js	renderAi	AI の切り替え（持ち主だけ）
+docs/app.js	renderResAssign	資料の割当（資料群のフォルダ・ファイル → 科目）
+docs/app.js	renderQgen	オリジナル問題の自動生成の設定
+docs/app.js	renderProblems	読めなかった資料の一覧と「取り直す」
+docs/app.js	glossLive	消されていない単語帳の語
+docs/app.js	glossCacheKey	単語帳の端末キャッシュのキー
+docs/app.js	glossLoadCache	単語帳を端末キャッシュから読む（起動直後・オフライン用）
+docs/app.js	glossSaveCache	単語帳を端末キャッシュに書く
+docs/app.js	pullGloss	単語帳を Worker から取得し、未送信の変更を当てはめる
+docs/app.js	glossChanged	単語帳が変わった印（検索の索引を作り直す・開いていれば描き直す）
+docs/app.js	glossIndex	問題文から語を探すための索引（見出し語・別名・英語。長い順）
+docs/app.js	qText	問題の全文（問題文・選択肢・選択肢の解説・解説）
+docs/app.js	glossOpen	単語帳を横に開く（検索語・語の ID 指定）
+docs/app.js	glossClose	単語帳を閉じる
+docs/app.js	glossNorm	検索用の正規化（NFKC・小文字・空白除去）
+docs/app.js	glossSearch	単語帳の検索（前方一致 > 部分一致 > 概説の一致の順）
+docs/app.js	glossDraw	単語帳の一覧・語の画面・編集画面の描画の振り分け
+docs/app.js	glossCurQ	いま解いている問題
+docs/app.js	glossDrawEntry	語の画面（見出し・英語・概説・説明・関連する問題・スライド検索・メモ・参照）
+docs/app.js	glossEdit	語の編集を始める
+docs/app.js	glossDrawEdit	語の編集画面（英語と概説は必須）
+worker/src/index.js	blobKeys	追加データの1ファイルを KV に置くときのキー（20MB ずつの分割に対応）
+worker/src/index.js	now	現在時刻（ミリ秒）
+worker/src/index.js	linkInfo	URL のページのタイトルとサムネイル画像を取る（メモのリンク用）
+worker/src/index.js	glossRow	gloss 表の1行 → 返す形（JSON の列を配列に）
+worker/src/index.js	glossList	別名・分野を「、」区切りや配列から JSON 配列の文字列にする（個数・長さの上限つき）
+worker/src/index.js	siteData	/data/〔名前〕：R2 に置いた暗号化済みの科目データを返す（見つからなければ同じ科目の一番新しいもの）
+worker/src/index.js	corsHeaders	許可したサイト（ALLOWED_ORIGINS）からの呼び出しにだけ CORS を付ける
+worker/src/index.js	json	JSON の応答
+worker/src/index.js	fail	status 付きのエラーを作る
+worker/src/index.js	sha256hex	SHA-256 の16進文字列
+worker/src/index.js	auth	X-Access（サイトのパスワード由来）を確かめ、ユーザー名と PIN を確認してユーザー名を返す
+worker/src/index.js	api	/api/… の振り分け（利用者向けのすべての入口）
+worker/src/index.js	safeJson	JSON.parse（壊れていれば既定値）
+worker/src/index.js	tmpInit	KV 上限時の一時置き場（tmp_blobs 表）を作る
+worker/src/index.js	kdel	KV のキーを消す（D1 の一時置き場にあればそれも）
+worker/src/index.js	kput	KV に文字を置く（上限なら D1 の一時置き場）
+worker/src/index.js	bump	1日あたりの回数を数えて上限を確かめる（AI 質問など）
+worker/src/index.js	putOverride	修正版（overrides 表）を保存
+worker/src/index.js	checkImages	修正版の図の指定を確かめる
+worker/src/index.js	checkQuestion	修正版の問題の形を確かめる（問題文・選択肢・正解）
+worker/src/index.js	aiProv	AI の接続先（URL・キー・モデル）。キーがなければ使わない
+worker/src/index.js	aiOrder	AI を試す順（設定 cfg:ai → shaar → groq → deepseek）
+worker/src/index.js	deepseek	AI を呼ぶ共通関数（名前は昔のまま。順に試し、だめなら次の AI）
+worker/src/index.js	reportTag	報告の種類の印（［内容の訂正］／［形式→…］）
+worker/src/index.js	parseTag	報告コメントの印から、直し方（内容の訂正か、どの形式か）を読む
+worker/src/index.js	aiFix	報告された問題を AI で作り直す（元のセル内容とコメントを渡す）
+worker/src/index.js	fitCtx	長すぎる文脈を、質問に関係しそうな段落だけに縮める
+worker/src/index.js	ask	AI への質問（科目のノート全文＋講義資料を前置きにする）
+worker/src/index.js	r2Max	R2 に置ける上限（R2_MAX_GB）
+worker/src/index.js	r2List	R2 の pdf/ の一覧
+worker/src/index.js	admin	/admin/…（publish から。Bearer ADMIN_TOKEN）の振り分け
+tools/ai_fix.py	AI	AI 補修の本体（キャッシュ・AI の順番・失敗が続いた AI を止める）
+tools/ai_fix.py	AI.save	AI のキャッシュを書く（一時ファイル経由）
+tools/ai_fix.py	AI._apply_fix	AI の答えを問題に当てはめる（直せなかった印も付ける）
+tools/ai_fix.py	AI.map_columns	見出しの分からないシートの列の意味を AI で推定する
+tools/ai_fix.py	AI.gen_lecture	講義まとめから問題を AI で作る（GEN_LECTURE_QUESTIONS のとき）
+tools/build.py	b64	bytes → base64 文字列
+tools/build.py	derive	パスワード＋salt → AES 鍵（PBKDF2-SHA256）
+tools/build.py	seal	JSON を gzip して AES-GCM で暗号化（{iv, ct}）
+tools/build.py	unseal	seal の逆（前回のデータを読むとき）
+tools/build.py	root_dir	作業フォルダの一番上（SITE_ROOT があればそれ）
+tools/build.py	unit_sort_key	単元の並び順（L1, L2, … のあとにほか）
+tools/build.py	pick_latest	notes/ の中から科目ごとに一番新しい学習ノートを選ぶ
+tools/build.py	main	publish の本体：ノート・追加データ・資料を読んで問題を作り、暗号化して docs/data と R2・Worker に置く
+tools/contrib.py	Batch	サイトから追加された1回分のデータ
+tools/contrib.py	safe_name	ファイル名に使えない文字を置き換える
+tools/contrib.py	_is_question_book	その xlsx が学習ノートの形（問題のシートがある）か
+tools/gdrive_fetch.py	main	SLIDES_GDRIVE の共有リンクから科目ごとに資料を取ってくる
+tools/gen_spec.py	js_index	JS ファイルの区切り見出しごとの関数一覧
+tools/gen_spec.py	worker_routes	Worker の API の入口一覧
+tools/gen_spec.py	py_index	tools/*.py の関数一覧
+tools/gen_spec.py	main	付録_関数一覧.md を書く
+tools/lecq.py	_n	NFKC 正規化
+tools/lecq.py	_oid	①〜⑤ などの記号 → a〜e
+tools/lecq.py	_clean	書き出し用の印（{r}…{/}）を外す
+tools/lecq.py	ai_parse	ルールで読めなかった埋め込み問題を AI で読む（キャッシュ）
+tools/media.py	Media	問題の画像の置き場（.cache/img）と ID 付け
+tools/media.py	Media.add	画像を縮小・変換して保存し、内容のハッシュで ID を付ける
+tools/media.py	_size	画像の縦横
+tools/memos.py	_safe	ファイル名に使える短い文字列
+tools/memos.py	_snap	問題の中身の控え（メモに載せる）
+tools/memos.py	Memos	AI補修メモ（ai_memos/）の書き手
+tools/memos.py	Memos._exists	同じ内容のメモがもうあるか
+tools/memos.py	Memos._write	メモを1件書く（同じものは書かない）
+tools/memos.py	Memos._pattern_md	AI の見立て（ルール化できるか）を Markdown に
+tools/memos.py	Memos._src_json	元のセル内容を JSON に
+tools/memos.py	Memos.columns	列の推定を AI に頼んだときのメモ
+tools/memos.py	Memos.open_count	未対応のメモの数
+tools/merge.py	ntext	比較用の正規化（NFKC・句読点・空白・小文字）
+tools/merge.py	_norm_group	出典の回の名前をそろえる（前期・後期など）
+tools/merge.py	key_label	出典キーの表示
+tools/merge.py	_opt	dict → Option
+tools/merge.py	content_key	問題文と選択肢からの同一判定キー
+tools/merge.py	_richness	解説の充実度
+tools/merge.py	Merger	同じ問題をまとめ、解説を複数の提供元から集める
+tools/merge.py	Merger._index	出典キー・内容キーで引けるようにする
+tools/merge.py	Merger._variant	別の提供元の解説を、基準の問題の選択肢記号にそろえて控える
+tools/merge.py	Merger._merge	同じ問題をまとめる（出典キー・解説・画像を足す）
+tools/merge.py	Merger.result	まとめた結果の問題一覧
+tools/netfix.py	_load	覚えている IP の一覧（.cache/dns.json）を読む
+tools/netfix.py	_save	引けた IP を覚える
+tools/netfix.py	_is_ip	文字列が IP アドレスか
+tools/netfix.py	getaddrinfo	socket.getaddrinfo の置き換え：一時的な失敗は待ってやり直し、だめなら覚えている IP
+tools/notebook.py	clean	セルの文字の掃除（改行・_x000D_ など）
+tools/notebook.py	sha	短いハッシュ
+tools/notebook.py	_label_class	選択肢記号の種類 → 正規表現の文字クラス
+tools/notebook.py	_norm_label	選択肢記号をそろえる（英字は小文字）
+tools/notebook.py	Marker	問題文の中の選択肢記号の位置
+tools/notebook.py	parse_answer	正解欄 → 選択肢記号の一覧（多くの書き方に対応）
+tools/notebook.py	Option	選択肢（記号・本文・解説）
+tools/notebook.py	Question	問題（ID・科目・種類・問題文・選択肢・正解・解説・単元・出典・画像・問題点など）
+tools/notebook.py	Question.public	サイトに出す形（内部用の欄を除く）
+tools/notebook.py	raw_hash	元のセル内容のハッシュ（修正版が古くなったかの判定）
+tools/notebook.py	is_fatal	出題できない問題点があるか
+tools/notebook.py	_hnorm	見出しの比較用の正規化
+tools/notebook.py	find_sheet	名前の一部が合うシートを探す
+tools/notebook.py	sheet_headers_and_samples	見出しと最初の数行（列の推定用）
+tools/notebook.py	iter_rows	見出し行の下を、列の意味ごとの dict で返す
+tools/notebook.py	norm_unit	単元の表記をそろえる（L1 など）
+tools/notebook.py	subject_from_filename	ファイル名 → 科目名（「_学習ノート」「(3)」を除く）
+tools/notebook.py	Notebook	読んだノート（科目・問題・講義・資料の対応など）
+tools/notebook.py	_seed_from	「演習」「結果」列 → 進捗の初期値
+tools/notebook.py	_related_unit	「関連知識まとめ」列から単元と論点
+tools/notebook.py	_row_meta	行の単元・論点
+tools/notebook.py	_flags	画像依存などの印
+tools/notebook.py	_new_past	過去問の1行から問題を作る
+tools/notebook.py	_fill_mcq	問題文から選択肢を切り出し、正解・解説を当てはめる
+tools/notebook.py	_mark_tf	正誤問題（○×）として整える
+tools/notebook.py	_split_ruidai	類題を含む行を問題ごとに分ける
+tools/notebook.py	_split_numbered	(1)(2)… の小問を分ける
+tools/notebook.py	_single_tf	1文の正誤問題として作る
+tools/notebook.py	_split_blocks	1行に入った複数の問題（見出しのある塊）を分ける
+tools/notebook.py	_normopt	選択肢の本文の比較用
+tools/notebook.py	_tf_tokens	正解欄の ○×の並び
+tools/notebook.py	_split_tf	正誤の小問を並べた行を分ける
+tools/notebook.py	_split_cases	症例ごとの設問を分ける
+tools/notebook.py	_original_question	オリジナル問題シートの1行から問題を作る
+tools/notebook.py	_looks_mcq	選択式の問題らしいか
+tools/notebook.py	_rule_hint	見取り図・検査から作る問題のヒント
+tools/notebook.py	_aliases	疾患名などの別名（かっこ・区切りで分ける）
+tools/notebook.py	_mask	答えになる語を伏せる
+tools/notebook.py	_short	長い文字を切る
+tools/notebook.py	_mc_from_rows	見取り図・検査の表から「どれか」問題を作る共通部分
+tools/notebook.py	_disease_questions	疾患見取り図から問題を作る
+tools/notebook.py	_exam_questions	重要な検査の流れから問題を作る
+tools/ocr.py	_fitz	PyMuPDF を読み込む
+tools/ocr.py	available	tesseract（日本語）が使えるか
+tools/ocr.py	ocr_pdf	PDF に OCR で文字の層を付けた複製を作る（キャッシュ）
+tools/pdfq.py	_n	NFKC 正規化
+tools/pdfq.py	_ptext	ページの文字（スキャンなら日本語の空白を詰める）
+tools/pdfq.py	_fitz	PyMuPDF を読み込む
+tools/pdfq.py	Line	PDF の1行（ページ・位置・文字）
+tools/pdfq.py	PdfSet	PDF の束から作った問題と報告
+tools/pdfq.py	RawQ	問題冊子から切り出した1問（文と位置）
+tools/pdfq.py	parse_questions	行の並びから問題番号ごとに切り出す
+tools/pdfq.py	OxCase	○×形式の症例問題
+tools/pdfq.py	is_ox	○×形式の冊子か
+tools/pdfq.py	_is_calc	計算問題（①②…に数字を入れる）か
+tools/pdfq.py	_join	行をつなげて文にする
+tools/pdfq.py	fill_calc	計算問題の答えの数字を当てはめる
+tools/pdfq.py	BQ	別冊（画像）形式の1問
+tools/pdfq.py	_booklet_questions	別冊形式の冊子から問題を作る
+tools/pdfq.py	_ox_questions	○×形式の冊子から問題を作る
+tools/pdfq.py	parse_pdf_set	PDF の束（問題冊子・別冊・正答表）を問題にする入口
+tools/qgen.py	Chunk	資料の断片
+tools/qgen.py	Material	問題を作る元の資料
+tools/qgen.py	_cell	セルの文字
+tools/qgen.py	QGen	オリジナル問題の自動生成（原案 → 仕上げの2段階・保存）
+tools/qgen.py	QGen._store	科目ごとの保存先
+tools/qgen.py	QGen.load	作った問題を読む
+tools/qgen.py	QGen._append	作った問題を足して保存
+tools/qgen.py	QGen.pick	問題を作る断片を選ぶ（使った回数の少ないもの・優先する資料）
+tools/remote.py	Remote	Worker の管理用 API（/admin/…）を呼ぶ
+tools/remote.py	Remote._req	管理用 API を呼ぶ共通部分（ADMIN_TOKEN）
+tools/remote.py	Remote.export	サイトの修正版・報告・補足・進捗などをまとめて取る
+tools/remote.py	Remote.push_access	パスワードのハッシュとノートの持ち主を送る
+tools/remote.py	Remote.watch_get	スプレッドシート監視の設定を取る
+tools/remote.py	Remote.watch_report	監視の結果を書き戻す
+tools/remote.py	Remote.put_cfg_json	汎用データ（cfg/〔名前〕）を置く
+tools/remote.py	Remote.get_cfg_json	汎用データを取る
+tools/remote.py	Remote.contrib_list	サイトから追加されたデータの一覧
+tools/remote.py	Remote.contrib_report	追加データの取り込み結果を書き戻す
+tools/remote.py	Remote.list_imgs	置いてある画像の一覧
+tools/remote.py	Remote.put_img	画像を置く
+tools/remote.py	Remote.add_imgs	画像の一覧に登録（まとめて1回）
+tools/remote.py	Remote.push_context	AI 質問用の文脈（科目ごと）を置く
+tools/remote.py	Remote.list_pdfs	置いてある資料（KV）の一覧
+tools/remote.py	Remote.pdf_parts	資料を何個に分けて送るか
+tools/remote.py	Remote.pdfs_update	資料の一覧を更新（まとめて1回）
+tools/remote.py	Remote.del_pdf	資料を消す
+tools/remote.py	Remote.put_site	科目データを R2 に置く
+tools/remote.py	Remote.del_site	R2 の科目データを消す
+tools/remote.py	Remote.del_r2	R2 の資料を消す
+tools/remote.py	Remote.mark_merged	本体に取り込まれた AI 補足に印を付ける
+tools/remote.py	_cell	セルの文字
+tools/remote.py	norm_for_match	本体に同じ内容があるかの比較用
+tools/remote.py	write_supplements	AI 補足を notes_extra/〔科目〕_AI補足.xlsx に書き出す
+tools/replay_memos.py	main	未対応（--all で全部）のメモをいまのルールで読み直して結果を出す。--mark で状態を書き換える
+tools/resources.py	Group	資料群（名前・URL・認証・置き方）
+tools/resources.py	Group.kind	資料群の種類（gdrive／webdav／nextcloud／local）
+tools/resources.py	group_key	資料群の名前 → 識別子
+tools/resources.py	safe_name	フォルダ名に使える文字列
+tools/resources.py	_KeepMethod.redirect_request	WebDAV のリダイレクトで PROPFIND・認証を保つ
+tools/resources.py	_req	HTTP の呼び出し（Basic 認証など）
+tools/resources.py	_nc_auth	Nextcloud の認証
+tools/resources.py	propfind	WebDAV のフォルダの中身
+tools/resources.py	tailscale_state	Tailscale の状態（届かない理由の表示用）
+tools/resources.py	sync_all	全資料群を取ってくる（時間の上限 RESOURCE_SYNC_MIN。届かないものは前回の分）
+tools/resources.py	_nm	名前の比較用（かっこ・空白・大文字小文字）
+tools/resources.py	_cell_text	表のセルの文字
+tools/sheetwatch.py	sheet_id	スプレッドシートの URL → ID
+tools/sheetwatch.py	_fetch	スプレッドシートを xlsx で取る
+tools/sheetwatch.py	_csv_rows	シートの最初の数行を CSV で取る（変化の確認用）
+tools/sheetwatch.py	_norm	セルの比較用（数式は除く）
+tools/sheetwatch.py	_same_title	タイトルが同じか
+tools/sheetwatch.py	file_hash	ファイルのハッシュ
+tools/sheetwatch.py	_built_mark	取り込み済みの印のファイル
+tools/sheetwatch.py	mark_built	取り込み済みの印を付ける
+tools/sheetwatch.py	_cell_url	セルの URL（リンク・HYPERLINK）
+tools/sheetwatch.py	parse_options	選択肢の欄を Option にする
+tools/sheetwatch.py	_download	画像を取る（キャッシュ）
+tools/slides.py	_prob	読めなかった資料を記録する
+tools/slides.py	SlideFile	資料1つ（ページごとの文字・講義の推定）
+tools/slides.py	_pdf_pages	PDF のページごとの文字（pdftotext か PyMuPDF）
+tools/slides.py	_pptx_pages	pptx のスライドごとの文字
+tools/slides.py	context_text	AI 質問用に資料の文字をつなげる（ページ番号付き）
+tools/slides.py	_norm	比較用の正規化
+tools/slides.py	_grams	文字の2文字組の数
+tools/slides.py	Tfidf	2文字組の TF-IDF
+tools/slides.py	Tfidf.vec	ベクトルにする（正規化）
+tools/slides.py	_cos	コサイン類似度
+tools/slides.py	_manual_map	対応.txt（L1 = ファイル名の一部）を読む
+tools/slides.py	index_pages	全ページのベクトルを作る
+tools/slides.py	question_text	問題の文（問題文＋正解の選択肢＋解説）
+tools/slides.py	GlobalIndex.search	全科目の資料から近いページを探す
+tools/slides.py	GlobalIndex.texts_by_subject	科目ごとのページの文字（全科目検索用）
+tools/storage.py	main	資料の置き場所（R2・KV・抜粋）を表示する
+tools/gen_spec.py	_desc	spec/_説明.tsv を読む
+tools/gen_spec.py	_fill	コメントがなければ _説明.tsv の説明を使い、それもなければ一覧に控える
+tools/replay_memos.py	blocks	メモの中の JSON ブロック（元の行・AI の答え）を取り出す
+tools/replay_memos.py	norm	比較用の正規化（空白除去）
+tools/replay_memos.py	run	メモ1件を、いまのルールで読み直して AI の答えと比べる（結果と理由）
+# ---- Worker の入口（route<TAB>区分 パス メソッド<TAB>説明）
+route	api /ping （全部）	接続確認。ユーザー名と PIN の状態（未登録・要入力・OK）を返す
+route	api /progress GET	全員の進捗（since 以降に変わった分）とユーザー名の一覧
+route	api /progress POST	自分の進捗をまとめて書く（変わった問題だけ）
+route	api /overrides GET	サイトで直した問題（修正版）の一覧
+route	api /override POST	修正版を保存（手で直す・AI で直す・図の追加・キーワードとヒントの指定）
+route	api /override DELETE	修正版を消して元に戻す
+route	api /report POST	不備の報告（AI でその場で直す／報告だけ）
+route	api /qimg POST	問題に足す図を置く（KV。上限時は D1 に一時保存）
+route	api /reports GET	報告の一覧
+route	api /supplements GET	AI 補足の一覧
+route	api /supplement POST	AI 補足を保存
+route	api /supplement DELETE	AI 補足を消す
+route	api /img/… GET	問題の画像を返す
+route	api /watch （全部）	スプレッドシート監視の設定（ノートの持ち主だけ）
+route	api /contrib… （全部）	サイトからのデータ追加（一覧・送信・分割送信・外す／戻す）。表の準備と持ち主の判定
+route	api /contrib GET	追加データの一覧
+route	api /contrib POST	追加データの登録（ファイルは分けて送る）
+route	api /linkinfo GET	URL のタイトル・サムネイル（メモのリンク用）
+route	api /slidesearch GET	全科目のスライド内の文字検索（D1 の stext_chunks）
+route	api /qgen GET	オリジナル問題の自動生成の設定
+route	api /qgen PUT	オリジナル問題の自動生成の設定を変える
+route	api /slideproblems GET	読めなかった資料の一覧
+route	api /refetch PUT	資料の取り直しを予約（持ち主だけ。次の publish で取り直す）
+route	api /slide/… GET	資料の PDF（KV・R2・抜粋）を返す。分割されたものはまとめて返す
+route	api /resfiles GET	資料群の一覧と科目の割当
+route	api /aicfg GET	使う AI の設定と使える AI
+route	api /aicfg PUT	使う AI を切り替える（持ち主だけ）
+route	api /respins GET	資料群ごとの📌（問題ごとの代表ページ）
+route	api /respin POST	資料群の📌を付ける・外す
+route	api /qlinks GET	「他の科目にも登録」の一覧
+route	api /qlink POST	「他の科目にも登録」を付ける・外す
+route	api /fnames GET	資料の表示名の変更の一覧
+route	api /fname POST	資料の表示名を変える
+route	api /slidepins GET	問題ごとの代表スライド（📌）
+route	api /slidepin POST	代表スライドを付ける・外す
+route	api /gloss GET	単語帳の全語（消した印のものも含む）
+route	api /gloss PUT	単語帳の語を足す・直す（src=user になり、publish で上書きされない）
+route	api /slidenotes GET	その資料のスライドのメモ（自分の分＋共有の分）
+route	api /slidenote POST/PUT	スライドのメモを足す・直す（自分のものだけ）
+route	api /slidenote DELETE	スライドのメモを消す（自分のものだけ）
+route	api /memoposts GET	メモ（投稿）の一覧（自分の分＋共有の分）
+route	api /memopost POST/PUT	メモを書く・直す（共有／自分だけ・アーカイブ）
+route	api /memopost DELETE	メモを消す（自分のものだけ）
+route	api /memofile PUT	メモの添付ファイル・画像を置く
+route	api /memofile/… GET	メモの添付ファイルを返す
+route	api /memos GET	旧形式のメモ（1問1つ）の一覧
+route	api /memo PUT	旧形式のメモを書く
+route	api /optpins GET	選択肢ごとの参考スライドの手動指定
+route	api /optpin POST	選択肢ごとの参考スライドを指定・外す
+route	api /qa GET	保存した AI の回答（自分の分＋共有の分）
+route	api /qa POST	AI の回答を保存
+route	api /qa DELETE	保存した AI の回答を消す
+route	api /ask POST	AI に質問（1日の回数の上限 ASK_DAILY_LIMIT）
+route	admin /pdfs GET	KV に置いた資料の一覧
+route	admin /pdf/… PUT	資料を KV に置く（分割可）
+route	admin /r2 GET	R2 の資料の一覧と使用量
+route	admin /r2/… （全部）	R2 の資料を置く・消す
+route	admin /stext2/… （全部）	全科目検索用の文字（stext_chunks）の差分更新
+route	admin /gloss （全部）	単語帳の seed（publish の語）：GET＝ID と中身のハッシュ、POST＝差分の追加・更新・削除（src=user は触らない）
+route	admin /site/… （全部）	R2 の科目データを置く・消す
+route	admin /flush POST	D1 に一時保存した画像・添付を KV に移す
+route	admin /imgs GET	置いてある画像の一覧
+route	admin /img/… PUT	画像を置く
+route	admin /contrib GET	追加データの一覧（取り込み用）
+route	admin /contrib/… GET	追加データのファイルを取る
+route	admin /watch GET	スプレッドシート監視の設定
+route	admin /watch/report POST	監視の結果を書き戻す
+route	admin /config PUT	パスワードのハッシュ・ノートの持ち主などを書く
+route	admin /context/… PUT	AI 質問用の文脈（科目ごと）を置く
+route	admin /export GET	修正版・報告・補足・進捗などをまとめて取る（ビルドで使う）
+route	admin /supplements/merged POST	本体に取り込まれた AI 補足に印を付ける
+route	admin /reports/fix POST	publish 時に未修正の報告を AI で直した結果を書く
+route	admin /reports/close POST	修正版がビルドに入った報告を閉じる
