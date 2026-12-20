@@ -3,5 +3,9 @@
   "name": "main",
   "title": "医学クイズ",
   "url": "https://stpantaleon-lab.github.io/MedicalQuiz/"
+ },
+ {
+  "name": "judicial",
+  "title": "司法書士"
  }
 ]

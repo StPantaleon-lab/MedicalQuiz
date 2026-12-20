@@ -1,0 +1,14 @@
+[
+ {
+  "name": "main",
+  "title": "医学クイズ",
+  "url": "https://stpantaleon-lab.github.io/MedicalQuiz/",
+  "me": true
+ },
+ {
+  "name": "judicial",
+  "title": "司法書士",
+  "url": "",
+  "me": false
+ }
+]
