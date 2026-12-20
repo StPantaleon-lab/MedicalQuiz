@@ -388,6 +388,11 @@ site_sync() {  # 公開前: 本体と同じ画面のプログラムを使い、�
     cp "$MAIN/docs/index.html" "$MAIN/docs/app.js" "$MAIN/docs/style.css" docs/
   fi
   local me="$SITE_NAME"
+  # このサイトの URL がまだなければ、GitHub Pages から先に取っておく（一覧に URL のないサイトは出ないため）
+  if [[ -z "${SITE_URL:-}" && -n "${GITHUB_REPO:-}" ]] && command -v gh >/dev/null; then
+    local u; u="$(gh api "repos/$GITHUB_REPO/pages" --jq .html_url 2>/dev/null || true)"
+    [[ -n "$u" ]] && { set_env SITE_URL "$u"; SITE_URL="$u"; }
+  fi
   site_register "$me" "${SITE_TITLE:-医学クイズ}" "${SITE_URL:-}"
   [[ -f "$MAIN/sites/sites.json" ]] || return 0
   python3 - "$MAIN/sites/sites.json" docs/sites.json "$me" <<'PY'
@@ -602,7 +607,10 @@ c_ok "push しました"
 
 if command -v gh >/dev/null && [[ -n "${GITHUB_REPO:-}" ]]; then
   URL="$(gh api "repos/$GITHUB_REPO/pages" --jq .html_url 2>/dev/null || true)"
-  if [[ -n "$URL" && -z "${SITE_URL:-}" ]]; then set_env SITE_URL "$URL"; site_register "$SITE_NAME" "" "$URL"; fi
+  if [[ -n "$URL" && -z "${SITE_URL:-}" ]]; then
+    set_env SITE_URL "$URL"; site_register "$SITE_NAME" "" "$URL"
+    c_warn "このサイトの URL を初めて登録しました。サイトの切り替えに出すには、このサイトと、ほかのサイトをもう一度ずつ publish してください（例: ./publish.sh --site ${SITE_NAME} と ./publish.sh）"
+  fi
   if [[ $NOWAIT -eq 0 && -n "$URL" ]]; then
     sha="$(git rev-parse HEAD)"
     printf "Pages の反映を待っています"
