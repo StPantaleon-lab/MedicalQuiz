@@ -284,6 +284,8 @@ def main():
     memos = Memos(Path(os.environ.get("MEMO_DIR", "") or (root_dir() / "ai_memos")))
 
     notes = pick_latest(Path(args.notes))
+    import shikaku   # 資格の学習まとめ（過去問ログのある xlsx）は、試験ごとのノートに分ける
+    notes = shikaku.expand(notes, Path(args.cache))
 
     cache_dir = Path(args.cache)
     ai = AI(cache_dir / "ai_cache.json", enabled=not args.no_ai)
@@ -365,13 +367,14 @@ def main():
 
     owner = os.environ.get("NOTE_OWNER", "") or "ノート"
     # パスワード情報は最初に送る（後半で KV の上限に達しても、ログインできなくならないように）。中身が同じなら送らない
-    acc_sig = hashlib.sha256(f"{password}\0{owner}".encode()).hexdigest()[:16]
+    domain = os.environ.get("SITE_DOMAIN", "").strip()   # 分野（医学／資格試験など）。AI の前置きに使う。空なら医学
+    acc_sig = hashlib.sha256(f"{password}\0{owner}\0{domain}".encode()).hexdigest()[:16]
     if remote.enabled and not args.no_remote:
         if sent_old.get("_access") == acc_sig:
             sent_new["_access"] = acc_sig
         else:
             try:
-                remote.push_access(password, owner if owner != "ノート" else "")
+                remote.push_access(password, owner if owner != "ノート" else "", domain)
                 sent_new["_access"] = acc_sig
             except Exception as e:  # noqa: BLE001
                 print(f"※ Worker にパスワード情報を送れませんでした: {e}")

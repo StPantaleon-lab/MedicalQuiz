@@ -71,10 +71,10 @@ class Remote:
             print(f"※ Worker から報告・補足を取得できませんでした: {e}")
             return {}
 
-    def push_access(self, password: str, owner: str | None = None):
+    def push_access(self, password: str, owner: str | None = None, domain: str = ""):
         if self.enabled:
             h = hashlib.sha256(access_token(password).encode()).hexdigest()
-            body = {"access_hash": h}
+            body = {"access_hash": h, "domain": domain}
             if owner is not None:
                 body["owner"] = owner
             self._req("PUT", "/admin/config", body)

@@ -490,3 +490,12 @@ route	admin /export GET	修正版・報告・補足・進捗などをまとめ�
 route	admin /supplements/merged POST	本体に取り込まれた AI 補足に印を付ける
 route	admin /reports/fix POST	publish 時に未修正の報告を AI で直した結果を書く
 route	admin /reports/close POST	修正版がビルドに入った報告を閉じる
+worker/src/index.js	siteDomain	このサイトの分野（KV cfg:domain。publish の SITE_DOMAIN）。isolate ごとに1回読む
+worker/src/index.js	forDomain	プロンプトの「医学」を分野の言葉に置き換える（医学なら何もしない）
+tools/shikaku.py	_s	セルの文字（None は空）
+tools/shikaku.py	_n	NFKC 正規化
+tools/shikaku.py	has_log	そのファイルに「過去問ログ」シートがあるか
+tools/shikaku.py	_answer	正解・解説の欄から正解の記号を取り出す（「正解：3」・先頭の「3(公式解答)」など）
+tools/shikaku.py	_unit_name	単元名（参照シートの【】を除いた名前。なければ分野・テーマのかっこの前）
+tools/shikaku.py	_find_header	過去問ログの見出し行と列の位置を探す
+tools/shikaku.py	_sheet_text	参照シートの文字（AI 質問の文脈用。上限つき）

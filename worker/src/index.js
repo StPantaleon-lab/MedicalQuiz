@@ -946,7 +946,18 @@ async function deepseek(env, messages, { stream = false, json: asJson = false, m
   throw fail(502, "AI を呼べませんでした（" + errs.join(" ／ ") + "）");
 }
 
-const FIX_SYSTEM = `あなたは医学試験問題データの整形係です。表示が崩れている1問を、元のExcelセルの内容から正しく作り直します。
+// 分野（publish の SITE_DOMAIN → KV cfg:domain）。空なら医学。プロンプトの「医学」をその分野に置き換える
+let domainCache = null;
+async function siteDomain(env) {
+  if (domainCache === null) { try { domainCache = (await env.KV.get("cfg:domain")) || ""; } catch { domainCache = ""; } }
+  return domainCache;
+}
+function forDomain(text, d) {
+  if (!d || d === "医学") return text;
+  return text.replace(/医学部生/g, `${d}の受験者`).replace(/医学部の/g, `${d}の`).replace(/医学試験/g, `${d}の試験`)
+    .replace(/一般的な医学知識/g, `一般的な${d}の知識`).replace(/医学的内容/g, "内容").replace(/医学的に/g, "内容に照らして").replace(/医学/g, d);
+}
+const FIX_SYSTEM_T = `あなたは医学試験問題データの整形係です。表示が崩れている1問を、元のExcelセルの内容から正しく作り直します。
 規則:
 - 医学的内容は変えない。分割・並べ替え・表記の統一だけを行う。
 - セルが次の行に「続き」として分かれていたり、前の問題の一部が混ざっていたりする場合は、本来の1問として組み立て直す。
@@ -979,7 +990,7 @@ function parseTag(comment) {
   return { mode: m[1] === "内容の訂正" ? "content" : "format", target, text: String(comment).slice(m[0].length) };
 }
 
-const CORRECT_SYSTEM = `あなたは医学試験問題の校閲者です。利用者が、問題文・選択肢・正解・解説の誤りを指摘しています。
+const CORRECT_SYSTEM_T = `あなたは医学試験問題の校閲者です。利用者が、問題文・選択肢・正解・解説の誤りを指摘しています。
 規則:
 - 指摘を医学的に検証する。指摘が正しい（または問題として成り立たない誤記がある）ときだけ、その箇所を訂正した版を作る。指摘と関係のない所は変えない。
 - 指摘が誤り・根拠が不十分・判断できないときは ok=false とし、reason に「なぜ元のままでよいか／何が分からないか」を日本語で簡潔に書く（利用者に表示する）。
@@ -990,7 +1001,8 @@ const CORRECT_SYSTEM = `あなたは医学試験問題の校閲者です。利�
 
 async function aiFix(env, q, raw, comment) {
   const tag = parseTag(comment);
-  const sys = tag.mode === "content" ? CORRECT_SYSTEM : FIX_SYSTEM + "\n- 作り直す形式: " + FORMATS[tag.target][1];
+  const dom = await siteDomain(env);
+  const sys = forDomain(tag.mode === "content" ? CORRECT_SYSTEM_T : FIX_SYSTEM_T + "\n- 作り直す形式: " + FORMATS[tag.target][1], dom);
   const user = JSON.stringify({ 利用者のコメント: tag.text, 現在の表示: {
     stem: q.stem, options: q.options, answer: q.answer, explanation: q.explanation, kind: q.kind }, 元のセル: raw });
   const r = await deepseek(env, [{ role: "system", content: sys }, { role: "user", content: user }], { json: true, max_tokens: 4000 });
@@ -1009,7 +1021,7 @@ async function aiFix(env, q, raw, comment) {
   return err ? { ok: false, reason: "AIの修正版が不完全でした（" + err + "）" } : { ok: true, data };
 }
 
-const ASK_SYSTEM = `あなたは医学部生の試験勉強を手伝うチューターです。
+const ASK_SYSTEM_T = `あなたは医学部生の試験勉強を手伝うチューターです。
 - 最初に渡す「学習ノート」（と講義資料）を第一の根拠にして答える。ノートと一般的な医学知識が食い違うときは、その旨をはっきり書く。
 - 回答の末尾に、根拠を【ノート】（シート名や問題の出典）と【一般知識】に分けて短く示す。ノートにない内容は【一般知識】とし、確信が持てなければそう書く。
 - 日本語で、簡潔に。箇条書きや表を使ってよい（Markdown）。`;
@@ -1032,9 +1044,10 @@ function fitCtx(ctx, query, limit) {
 async function ask(env, body) {
   const subject = String(body.subject || "");
   const ctxAll = (await kget(env, "ctx:" + subject)) || "";
+  const askSys = forDomain(ASK_SYSTEM_T, await siteDomain(env));
   const build = (name) => {
   const ctx = fitCtx(ctxAll, (body.question?.stem || "") + " " + (Array.isArray(body.messages) ? String(body.messages.at(-1)?.content || "") : ""), CTX_LIMIT[name] || 20000);
-  const msgs = [{ role: "system", content: ASK_SYSTEM }];
+  const msgs = [{ role: "system", content: askSys }];
   if (ctx) {
     // ここまでは科目ごとに毎回同じ → DeepSeek のキャッシュが効く
     msgs.push({ role: "user", content: `以下は科目「${subject}」の学習ノートです。以降の質問はこれを前提にしてください。\n\n${ctx}` });
@@ -1304,6 +1317,7 @@ async function admin(req, env, url) {
     const b = await req.json();
     if (b.access_hash) await kput(env, "cfg:access_hash", b.access_hash);
     if (typeof b.owner === "string") await kput(env, "cfg:owner", b.owner);
+    if (typeof b.domain === "string") await kput(env, "cfg:domain", b.domain);
     return json({ ok: true });
   }
   if (p.startsWith("/context/") && M === "PUT") {

@@ -1279,7 +1279,7 @@ function openReport(q, rerender) {
       <div class="row" style="margin-top:10px"><button class="primary" id="ai">AIで作り直す</button>
         <button id="only">報告だけ（次回の publish でAIが直す）</button></div></section>
     <section data-rs="cnt" hidden>
-      <p class="small muted">問題文・選択肢・正解・解説の誤りを書いてください。AIが医学的に確かめ、正しい指摘なら訂正して解説に【訂正】として残します（指摘が当たらないと判断したら理由を返します）。</p>
+      <p class="small muted">問題文・選択肢・正解・解説の誤りを書いてください。AIが内容を確かめ、正しい指摘なら訂正して解説に【訂正】として残します（指摘が当たらないと判断したら理由を返します）。</p>
       <textarea id="cm2" rows="4" placeholder="例：正解は c ではなく d。月経の『開始』とともに減弱・消失するので…"></textarea>
       <div class="row" style="margin-top:10px"><button class="primary" id="ai2">AIで確かめて訂正</button>
         <button id="only2">報告だけ（次回の publish でAIが確かめる）</button></div></section>

@@ -45,6 +45,17 @@ def order(selected: str = "") -> list:
     return [n for n in dict.fromkeys([sel, "shaar", "groq", "deepseek"]) if n in pv]
 
 
+
+def for_domain(text: str, d: str | None = None) -> str:
+    """プロンプトの「医学」を、このサイトの分野（.env の SITE_DOMAIN。空なら医学）に置き換える。Worker の forDomain と同じ"""
+    d = (os.environ.get("SITE_DOMAIN", "") if d is None else d).strip()
+    if not d or d == "医学":
+        return text
+    for a, b in (("医学部生", f"{d}の受験者"), ("医学部の", f"{d}の"), ("医学試験", f"{d}の試験"),
+                 ("一般的な医学知識", f"一般的な{d}の知識"), ("医学的内容", "内容"), ("医学的に", "内容に照らして"), ("医学", d)):
+        text = text.replace(a, b)
+    return text
+
 class AI:
     FAIL_STOP = int(os.environ.get("AI_FAIL_STOP", "2") or 2)   # 同じ AI が何回呼べなかったら、その publish では諦めるか
     def __init__(self, cache_path: Path, enabled: bool = True, batch: int = 4):
@@ -80,6 +91,7 @@ class AI:
     def _chat(self, system: str, user: str, max_tokens: int = 8000) -> dict | None:
         """選んだ AI から順に試す。呼べない（キーなし・届かない・上限・サーバーのエラー）ときは次の AI へ。
         応答はあっても使えない（JSON でない等）ときも、次の AI で1回だけ試す。"""
+        system = for_domain(system)
         fail = ""
         for name in self.order:
             if name in self.down:

@@ -357,7 +357,7 @@ new_site() {
   cp "$MAIN/docs/index.html" "$MAIN/docs/app.js" "$MAIN/docs/style.css" "$d/docs/"; touch "$d/docs/.nojekyll"
   echo "$MAIN" > "$d/.site_parent"
   cp "$MAIN/.gitignore" "$d/.gitignore"; printf 'tools\n.site_parent\n' >> "$d/.gitignore"
-  { cat "$MAIN/.env.example"; printf "\n# ---- このサイト（%s）\nSITE_TITLE='%s'\nWORKER_NAME=%s\n" "$name" "${title//\'/}" "${name}-quiz-api"; } > "$d/.env"
+  { cat "$MAIN/.env.example"; printf "\n# ---- このサイト（%s）\nSITE_TITLE='%s'\nWORKER_NAME=%s\n# 分野（AI の前置きの「医学」をこれに置き換える。医学のサイトなら空のまま）例: SITE_DOMAIN='資格試験'\nSITE_DOMAIN=''\n" "$name" "${title//\'/}" "${name}-quiz-api"; } > "$d/.env"
   chmod 600 "$d/.env"
   grep -qxF "sites/" "$MAIN/.gitignore" 2>/dev/null || echo "sites/" >> "$MAIN/.gitignore"
   site_register "$name" "$title" ""
