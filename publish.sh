@@ -474,8 +474,9 @@ ensure_venv
 if [[ $STORAGE -eq 1 ]]; then .venv/bin/python tools/storage.py; exit 0; fi
 # publish は同時に1つだけ（手動と自動取り込みが重なると build.py が何個も動いてメモリ不足で止められる）。
 # 鍵は build.py などの子プロセスにも引き継がれるので、publish.sh が先に終わっても build.py が残っていれば次は始めない
-mkdir -p "$ROOT/.cache"
-PUBLOCK="$ROOT/.cache/publish.lock"
+# 鍵は本体のフォルダに1つだけ置き、すべてのサイト（med-quiz・judicial-quiz…）で共有する（サイトをまたいでも同時に1つ）
+mkdir -p "$MAIN/.cache"
+PUBLOCK="$MAIN/.cache/publish.lock"
 exec 9>>"$PUBLOCK"
 if ! flock -n 9; then
   [[ $IFPENDING -eq 1 ]] && exit 0   # 自動取り込み：手動の publish が動いていれば今回は何もしない

@@ -6,6 +6,12 @@
   "me": true
  },
  {
+  "name": "account",
+  "title": "簿記",
+  "url": "https://stpantaleon-lab.github.io/acc-quiz/",
+  "me": false
+ },
+ {
   "name": "judicial",
   "title": "司法書士",
   "url": "https://stpantaleon-lab.github.io/jud-quiz/",

@@ -67,6 +67,7 @@ class Marker:
     end: int     # 本文開始位置
     label: str
     idx: int
+    up: bool = False   # 元の記号が大文字（A〜J）
 
 
 def find_markers(text: str, fam: str, loose: bool = False) -> list[Marker]:
@@ -107,8 +108,13 @@ def find_markers(text: str, fam: str, loose: bool = False) -> list[Marker]:
             s = m.start()
             if s in found:
                 continue
-            found[s] = Marker(s, m.end(), lab, labels.index(lab))
+            found[s] = Marker(s, m.end(), lab, labels.index(lab), m.group(1).isupper())
     out = sorted(found.values(), key=lambda m: m.start)
+    if fam == "latin" and not loose:
+        # 小文字の「a.」「b.」で並んでいるときは、本文中の大文字（「Child-Pugh A）」など）を記号とみなさない — AI補修メモ 2026-12-20
+        low = {m.label for m in out if not m.up}
+        if {"a", "b"} <= low:
+            out = [m for m in out if not m.up]
     # 同じ位置付近の重複除去
     dedup: list[Marker] = []
     for m in out:

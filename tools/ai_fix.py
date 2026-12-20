@@ -46,6 +46,9 @@ def order(selected: str = "") -> list:
 
 
 
+# 解説が足りないだけの不備（選択肢・正解はルールで読めている）
+EXPL_ONLY = {"expl_missing", "expl_partial"}
+
 def for_domain(text: str, d: str | None = None) -> str:
     """プロンプトの「医学」を、このサイトの分野（.env の SITE_DOMAIN。空なら医学）に置き換える。Worker の forDomain と同じ"""
     d = (os.environ.get("SITE_DOMAIN", "") if d is None else d).strip()
@@ -294,6 +297,26 @@ class AI:
             q.fixed_by = "ai_failed"
             return
         backup = (q.kind, q.stem, q.options, q.answer, q.explanation, q.hint)
+        if set(q.issues) and set(q.issues) <= EXPL_ONLY and q.options and q.answer:
+            # 解説が足りないだけの問題（選択肢と正解はルールで読めている）は、AI が形を変えてきても形は変えない。
+            # 選択肢と正解が同じなら AI の結果をそのまま使い、違えば選択肢ごとの解説だけをもらう — AI補修メモ 2026-12-20
+            nz = lambda x: re.sub(r"[\s。．、,]", "", str(x or ""))  # noqa: E731
+            same = (not it.get("written")
+                    and [(str(o.get("id", "")).strip(), nz(o.get("text"))) for o in it.get("options", []) if isinstance(o, dict)]
+                    == [(o.id, nz(o.text)) for o in q.options]
+                    and sorted(str(a).strip() for a in it.get("answer", [])) == sorted(q.answer))
+            if not same:
+                got = {(str(o.get("id", "")).strip(), nz(o.get("text"))): str(o.get("expl", "") or "").strip()
+                       for o in it.get("options", []) if isinstance(o, dict)}
+                filled = 0
+                for o in q.options:
+                    e = got.get((o.id, nz(o.text)), "")
+                    if e and not o.expl:
+                        o.expl = e
+                        filled += 1
+                q.issues = validate(q)
+                q.fixed_by = "ai" if filled else (q.fixed_by or "rule")
+                return
         if it.get("written"):
             q.kind = "written"
             q.stem = it.get("stem") or q.stem
