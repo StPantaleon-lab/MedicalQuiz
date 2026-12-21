@@ -10,6 +10,11 @@
   "url": "https://stpantaleon-lab.github.io/acc-quiz/"
  },
  {
+  "name": "administrative",
+  "title": "行政書士",
+  "url": "{\"message\":\"Not Found\",\"documentation_url\":\"https://docs.github.com/rest/pages/pages#get-a-apiname-pages-site\",\"status\":\"404\"}"
+ },
+ {
   "name": "judicial",
   "title": "司法書士",
   "url": "https://stpantaleon-lab.github.io/jud-quiz/"
