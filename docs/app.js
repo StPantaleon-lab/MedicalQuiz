@@ -589,7 +589,19 @@ function pick(qs, n, mode) {
 function setTitle(t) { $("#title").textContent = t; document.title = t === siteTitle() ? t : t + " | " + siteTitle(); }
 // ほかのサイト（同じ仕組みで中身が違うもの）への行き来。docs/sites.json は publish が書く（ほかにサイトがなければ無い）
 async function loadSites() {
-  try { const r = await fetch("sites.json", { cache: "no-store" }); if (!r.ok) return; S.sites = (await r.json()).filter((x) => x.url || x.me); } catch { return; }
+  let own;
+  try { const r = await fetch("sites.json", { cache: "no-store" }); if (!r.ok) return; own = await r.json(); } catch { return; }
+  // 一覧は各サイトを publish したときの控えなので、後から増えたサイトが載っていないことがある。
+  // ほかのサイトの一覧も読んで合わせる（どれか1つが新しければ、全部のサイトに出る）
+  const all = new Map(own.map((x) => [x.name, { ...x }]));
+  const lists = await Promise.all(own.filter((x) => x.url && !x.me).map((x) =>
+    fetch(new URL("sites.json", x.url.endsWith("/") ? x.url : x.url + "/"), { cache: "no-store" }).then((r) => (r.ok ? r.json() : [])).catch(() => [])));
+  for (const l of lists) for (const x of Array.isArray(l) ? l : []) {
+    const e = all.get(x.name);
+    if (!e) all.set(x.name, { name: x.name, title: x.title, url: x.url, me: false });
+    else { if (!e.url && x.url) e.url = x.url; if (!e.title && x.title) e.title = x.title; }
+  }
+  S.sites = [...all.values()].filter((x) => x.url || x.me).sort((a, b) => (a.name !== "main") - (b.name !== "main") || a.name.localeCompare(b.name));
   if (!S.sites || S.sites.length < 2) return;
   const nav = document.createElement("select"); nav.id = "sitesel"; nav.title = "ほかのサイトへ";
   nav.innerHTML = S.sites.map((x) => `<option value="${esc(x.url)}" ${x.me ? "selected" : ""}>${esc(x.title)}</option>`).join("");
