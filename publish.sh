@@ -154,8 +154,8 @@ ssh_ok() {  # GitHub に SSH でつながるか（鍵が登録してあるか）
 
 enable_pages() {
   command -v gh >/dev/null || return 0
-  if ! gh api "repos/$GITHUB_REPO/pages" >/dev/null 2>&1; then
-    gh api -X POST "repos/$GITHUB_REPO/pages" -f "source[branch]=main" -f "source[path]=/docs" >/dev/null \
+  if ! timeout 20 gh api "repos/$GITHUB_REPO/pages" >/dev/null 2>&1; then
+    timeout 20 gh api -X POST "repos/$GITHUB_REPO/pages" -f "source[branch]=main" -f "source[path]=/docs" >/dev/null \
       && c_ok "GitHub Pages を有効にしました（main ブランチの /docs）" \
       || c_warn "Pages を自動で有効にできませんでした。Settings → Pages → Deploy from a branch → main /docs を選んでください"
   fi
@@ -390,7 +390,8 @@ site_sync() {  # 公開前: 本体と同じ画面のプログラムを使い、�
   local me="$SITE_NAME"
   # このサイトの URL がまだなければ、GitHub Pages から先に取っておく（一覧に URL のないサイトは出ないため）
   if [[ -z "${SITE_URL:-}" && -n "${GITHUB_REPO:-}" ]] && command -v gh >/dev/null; then
-    local u; u="$(gh api "repos/$GITHUB_REPO/pages" --jq .html_url 2>/dev/null || true)"
+    echo "サイトの URL を GitHub に問い合わせています…"
+    local u; u="$(timeout 20 gh api "repos/$GITHUB_REPO/pages" --jq .html_url 2>/dev/null || true)"
     [[ -n "$u" ]] && { set_env SITE_URL "$u"; SITE_URL="$u"; }
   fi
   site_register "$me" "${SITE_TITLE:-医学クイズ}" "${SITE_URL:-}"
@@ -565,11 +566,42 @@ msg="ノート更新"
 [[ ${#IMPORTED[@]} -gt 0 ]] && msg+=": ${IMPORTED[*]}"
 git commit -q -m "$msg ($(date +%F))"
 check_remote
+# github.com の IP を、いつもの名前解決 → DNS over HTTPS（1.1.1.1・8.8.8.8 に IP で直接）→ 前に引けた IP の順に探す。
+# 公衆 Wi-Fi や Tailscale の DNS が github.com だけ引けないことがあるため（ほかのサイトは引ける）
+gh_ip() {
+  local ip="" j=""
+  ip="$(getent ahostsv4 github.com 2>/dev/null | awk 'NR==1{print $1}' || true)"
+  if [[ -z "$ip" ]]; then
+    j="$(curl -fsS --max-time 6 -H 'accept: application/dns-json' 'https://1.1.1.1/dns-query?name=github.com&type=A' 2>/dev/null || true)"
+    [[ -z "$j" ]] && j="$(curl -fsS --max-time 6 'https://8.8.8.8/resolve?name=github.com&type=A' 2>/dev/null || true)"
+    [[ -n "$j" ]] && ip="$(python3 -c 'import json,sys;print(next((a["data"] for a in json.load(sys.stdin).get("Answer",[]) if a.get("type")==1),""))' <<<"$j" 2>/dev/null || true)"
+  fi
+  if [[ -n "$ip" ]]; then mkdir -p .cache; echo "$ip" > .cache/github_ip; else ip="$(cat .cache/github_ip 2>/dev/null || true)"; fi
+  echo "$ip"
+  return 0
+}
+push_pinned() {  # 名前解決を使わず、IP を指定して push する（https は curl の resolve、SSH は HostName）
+  local ip="$1"
+  if [[ "$(git remote get-url origin)" == https://* ]]; then
+    timeout 300 git -c http.curloptResolve="github.com:443:$ip" push -q -u origin HEAD:main 2>&1
+  else
+    GIT_SSH_COMMAND="ssh -o ConnectTimeout=20 -o HostName=$ip -o HostKeyAlias=github.com" timeout 300 git push -q -u origin HEAD:main 2>&1
+  fi
+}
 # 名前解決（DNS）の一時的な失敗などに備えて、少し待って何回かやり直す。https で届かないときは SSH を試す
 pushed=0
 for i in 1 2 3 4 5; do
-  if out="$(git push -q -u origin HEAD:main 2>&1)"; then pushed=1; break; fi
+  echo "push しています…（$i/5）"
+  if out="$(timeout 300 git push -q -u origin HEAD:main 2>&1)"; then pushed=1; gh_ip >/dev/null || true; break; fi
   echo "$out" | tail -3
+  if grep -q "Could not resolve host\|Could not resolve hostname" <<<"$out"; then
+    ip="$(gh_ip)"
+    if [[ -n "$ip" ]]; then
+      c_warn "github.com の名前が引けないので、IP（$ip）を指定して送ります"
+      if out="$(push_pinned "$ip")"; then pushed=1; break; fi
+      echo "$out" | tail -3
+    fi
+  fi
   if grep -q "Could not resolve host\|Connection reset\|RPC failed\|timed out\|unable to access" <<<"$out"; then
     c_warn "push できませんでした（通信の問題）。$((i * 10)) 秒後にやり直します（$i/4）"
     [[ $i -lt 5 ]] && sleep $((i * 10)) && continue
@@ -606,7 +638,7 @@ c_ok "push しました"
 [[ -n "${GITHUB_REPO:-}" ]] && enable_pages
 
 if command -v gh >/dev/null && [[ -n "${GITHUB_REPO:-}" ]]; then
-  URL="$(gh api "repos/$GITHUB_REPO/pages" --jq .html_url 2>/dev/null || true)"
+  URL="$(timeout 20 gh api "repos/$GITHUB_REPO/pages" --jq .html_url 2>/dev/null || true)"
   if [[ -n "$URL" && -z "${SITE_URL:-}" ]]; then
     set_env SITE_URL "$URL"; site_register "$SITE_NAME" "" "$URL"
     c_warn "このサイトの URL を初めて登録しました。サイトの切り替えに出すには、このサイトと、ほかのサイトをもう一度ずつ publish してください（例: ./publish.sh --site ${SITE_NAME} と ./publish.sh）"
@@ -615,7 +647,7 @@ if command -v gh >/dev/null && [[ -n "${GITHUB_REPO:-}" ]]; then
     sha="$(git rev-parse HEAD)"
     printf "Pages の反映を待っています"
     for _ in $(seq 1 60); do
-      st="$(gh api "repos/$GITHUB_REPO/pages/builds/latest" --jq 'select(.commit=="'"$sha"'") | .status' 2>/dev/null || true)"
+      st="$(timeout 20 gh api "repos/$GITHUB_REPO/pages/builds/latest" --jq 'select(.commit=="'"$sha"'") | .status' 2>/dev/null || true)"
       [[ "$st" == "built" ]] && { echo; c_ok "反映完了: $URL"; exit 0; }
       [[ "$st" == "errored" ]] && { echo; die "Pages のビルドに失敗しました（GitHub の Actions / Pages 設定を確認）"; }
       printf "."; sleep 5
