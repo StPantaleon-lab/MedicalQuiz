@@ -369,18 +369,36 @@ new_site() {
   4) sites/$name/notes/ にノート（〔科目〕_学習ノート.xlsx）を置いて ./publish.sh --site $name"
 }
 site_register() {  # sites/sites.json（本体のフォルダ）に、名前・タイトル・URL を書く
-  python3 - "$MAIN/sites/sites.json" "$1" "$2" "$3" <<'PY'
-import json, sys, pathlib
-p = pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True)
+  # 一覧は毎回、本体と sites/*/ の .env（SITE_TITLE・SITE_URL）からも作り直す。
+  # ファイルが壊れたり消えたりしても、ほかのサイトが一覧から落ちないように（消えていた件 2027-01）
+  python3 - "$MAIN" "$1" "$2" "$3" <<'PY'
+import json, re, sys, pathlib, os
+main = pathlib.Path(sys.argv[1]); p = main / "sites" / "sites.json"; p.parent.mkdir(parents=True, exist_ok=True)
 try: d = json.loads(p.read_text("utf-8"))
 except Exception: d = []
+if not isinstance(d, list): d = []
+by = {x["name"]: x for x in d if isinstance(x, dict) and x.get("name")}
+def env(f):
+    out = {}
+    try:
+        for l in f.read_text("utf-8").splitlines():
+            m = re.match(r"\s*(SITE_TITLE|SITE_URL)\s*=\s*(.*)$", l)
+            if m: out[m.group(1)] = m.group(2).strip().strip("'\"")
+    except Exception: pass
+    return out
+found = {"main": env(main / ".env")}
+for dd in sorted((main / "sites").glob("*/")):
+    if (dd / ".env").exists(): found[dd.name] = env(dd / ".env")
+for n, e in found.items():
+    x = by.setdefault(n, {"name": n})
+    if e.get("SITE_TITLE") and not x.get("title"): x["title"] = e["SITE_TITLE"]
+    if e.get("SITE_URL"): x["url"] = e["SITE_URL"]
 name, title, url = sys.argv[2:5]
-e = next((x for x in d if x["name"] == name), None)
-if e is None: e = {"name": name}; d.append(e)
-if title: e["title"] = title
-if url: e["url"] = url
-d.sort(key=lambda x: (x["name"] != "main", x["name"]))
-p.write_text(json.dumps(d, ensure_ascii=False, indent=1), "utf-8")
+x = by.setdefault(name, {"name": name})
+if title: x["title"] = title
+if url: x["url"] = url
+out = sorted(by.values(), key=lambda x: (x["name"] != "main", x["name"]))
+tmp = p.with_suffix(".tmp"); tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), "utf-8"); os.replace(tmp, p)
 PY
 }
 site_sync() {  # 公開前: 本体と同じ画面のプログラムを使い、サイト一覧を docs/sites.json に書く
@@ -479,19 +497,31 @@ fi
 ensure_venv
 if [[ $STORAGE -eq 1 ]]; then .venv/bin/python tools/storage.py; exit 0; fi
 # publish は同時に1つだけ（手動と自動取り込みが重なると build.py が何個も動いてメモリ不足で止められる）。
-# 鍵は build.py などの子プロセスにも引き継がれるので、publish.sh が先に終わっても build.py が残っていれば次は始めない
-# 鍵は本体のフォルダに1つだけ置き、すべてのサイト（med-quiz・judicial-quiz…）で共有する（サイトをまたいでも同時に1つ）
+# 鍵は本体のフォルダに1つだけ置き、すべてのサイト（med-quiz・judicial-quiz…）で共有する（サイトをまたいでも同時に1つ）。
+# 以前は flock（ファイルの鍵）を使っていたが、鍵が子プロセスに引き継がれるため、publish の途中で起動して
+# 残り続けるもの（git の認証キャッシュ・ssh の接続の使い回しなど）が鍵を持ったままになり、次の publish が始められなかった。
+# いまは「動いている publish.sh の番号（PID）」をファイルに書き、その番号の publish.sh が生きているかで判断する。
 mkdir -p "$MAIN/.cache"
-PUBLOCK="$MAIN/.cache/publish.lock"
-exec 9>>"$PUBLOCK"
-if ! flock -n 9; then
-  [[ $IFPENDING -eq 1 ]] && exit 0   # 自動取り込み：手動の publish が動いていれば今回は何もしない
-  holder="$(pgrep -af 'tools/build.py' | head -3)"
-  die "別の publish がまだ動いています。終わるのを待つか、止めてからやり直してください。
-  止める: pkill -f tools/build.py
-  ${holder:+動いているもの:
-$holder}"
+PUBLOCK="$MAIN/.cache/publish.pid"
+rm -f "$MAIN/.cache/publish.lock" 2>/dev/null || true
+busy=""
+if [[ -f "$PUBLOCK" ]]; then
+  op="$(cat "$PUBLOCK" 2>/dev/null || true)"
+  if [[ -n "$op" && "$op" != "$$" ]] && kill -0 "$op" 2>/dev/null && ps -p "$op" -o args= 2>/dev/null | grep -q "publish.sh"; then
+    busy="publish.sh（PID $op）"
+  fi
 fi
+orphan="$(pgrep -af 'tools/build.py' | grep -v "^$$ " | head -3 || true)"
+[[ -z "$busy" && -n "$orphan" ]] && busy="build.py"
+if [[ -n "$busy" ]]; then
+  [[ $IFPENDING -eq 1 ]] && exit 0   # 自動取り込み：手動の publish が動いていれば今回は何もしない
+  die "別の publish がまだ動いています（$busy）。終わるのを待つか、止めてからやり直してください。
+  止める: pkill -f publish.sh; pkill -f tools/build.py
+  ${orphan:+動いているもの:
+$orphan}"
+fi
+echo $$ > "$PUBLOCK"
+trap 'if [[ "$(cat "$PUBLOCK" 2>/dev/null)" == "$$" ]]; then rm -f "$PUBLOCK"; fi' EXIT
 if [[ $IFPENDING -eq 1 ]]; then   # cron 用: 取り込み待ちの追加データ（または取り除き・移動の変更）がなければ何もしない
   n=$(.venv/bin/python - <<'PY'
 import os, sys
