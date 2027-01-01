@@ -594,12 +594,18 @@ async function loadSites() {
   // 一覧は各サイトを publish したときの控えなので、後から増えたサイトが載っていないことがある。
   // ほかのサイトの一覧も読んで合わせる（どれか1つが新しければ、全部のサイトに出る）
   const all = new Map(own.map((x) => [x.name, { ...x }]));
-  const lists = await Promise.all(own.filter((x) => x.url && !x.me).map((x) =>
-    fetch(new URL("sites.json", x.url.endsWith("/") ? x.url : x.url + "/"), { cache: "no-store" }).then((r) => (r.ok ? r.json() : [])).catch(() => [])));
+  const okUrl = (u) => /^https?:\/\//.test(String(u || ""));   // URL でないもの（gh のエラーの文字など）は使わない
+  for (const e of all.values()) if (!okUrl(e.url)) e.url = "";
+  const lists = await Promise.all([...all.values()].filter((x) => x.url && !x.me).map(async (x) => {
+    try { const r = await fetch(new URL("sites.json", x.url.endsWith("/") ? x.url : x.url + "/"), { cache: "no-store" }); return r.ok ? await r.json() : []; }
+    catch { return []; }
+  }));
   for (const l of lists) for (const x of Array.isArray(l) ? l : []) {
     const e = all.get(x.name);
-    if (!e) all.set(x.name, { name: x.name, title: x.title, url: x.url, me: false });
-    else { if (!e.url && x.url) e.url = x.url; if (!e.title && x.title) e.title = x.title; }
+    if (!x || !x.name) continue;
+    const u = okUrl(x.url) ? x.url : "";
+    if (!e) all.set(x.name, { name: x.name, title: x.title, url: u, me: false });
+    else { if (!e.url && u) e.url = u; if (!e.title && x.title) e.title = x.title; }
   }
   S.sites = [...all.values()].filter((x) => x.url || x.me).sort((a, b) => (a.name !== "main") - (b.name !== "main") || a.name.localeCompare(b.name));
   if (!S.sites || S.sites.length < 2) return;

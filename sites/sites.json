@@ -11,13 +11,11 @@
  },
  {
   "name": "administrative",
-  "title": "行政書士",
-  "url": "{\"message\":\"Not Found\",\"documentation_url\":\"https://docs.github.com/rest/pages/pages#get-a-apiname-pages-site\",\"status\":\"404\"}"
+  "title": "行政書士"
  },
  {
   "name": "applied",
-  "title": "応用情報技術者",
-  "url": "{\"message\":\"Not Found\",\"documentation_url\":\"https://docs.github.com/rest/pages/pages#get-a-apiname-pages-site\",\"status\":\"404\"}"
+  "title": "応用情報技術者"
  },
  {
   "name": "judicial",

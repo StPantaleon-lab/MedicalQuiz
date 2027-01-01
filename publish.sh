@@ -392,11 +392,13 @@ for dd in sorted((main / "sites").glob("*/")):
 for n, e in found.items():
     x = by.setdefault(n, {"name": n})
     if e.get("SITE_TITLE") and not x.get("title"): x["title"] = e["SITE_TITLE"]
-    if e.get("SITE_URL"): x["url"] = e["SITE_URL"]
+    if re.match(r"https?://", e.get("SITE_URL", "")): x["url"] = e["SITE_URL"]
 name, title, url = sys.argv[2:5]
 x = by.setdefault(name, {"name": name})
 if title: x["title"] = title
-if url: x["url"] = url
+if re.match(r"https?://", url or ""): x["url"] = url
+for x in by.values():   # URL でないもの（gh のエラーの JSON など）は捨てる
+    if x.get("url") and not re.match(r"https?://", x["url"]): x.pop("url")
 out = sorted(by.values(), key=lambda x: (x["name"] != "main", x["name"]))
 tmp = p.with_suffix(".tmp"); tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), "utf-8"); os.replace(tmp, p)
 PY
@@ -406,18 +408,20 @@ site_sync() {  # 公開前: 本体と同じ画面のプログラムを使い、�
     cp "$MAIN/docs/index.html" "$MAIN/docs/app.js" "$MAIN/docs/style.css" docs/
   fi
   local me="$SITE_NAME"
+  [[ "${SITE_URL:-}" =~ ^https?:// ]] || SITE_URL=""   # 以前 gh のエラーが SITE_URL に入ってしまったことがある
   # このサイトの URL がまだなければ、GitHub Pages から先に取っておく（一覧に URL のないサイトは出ないため）
   if [[ -z "${SITE_URL:-}" && -n "${GITHUB_REPO:-}" ]] && command -v gh >/dev/null; then
     echo "サイトの URL を GitHub に問い合わせています…"
     local u; u="$(timeout 20 gh api "repos/$GITHUB_REPO/pages" --jq .html_url 2>/dev/null || true)"
-    [[ -n "$u" ]] && { set_env SITE_URL "$u"; SITE_URL="$u"; }
+    [[ "$u" =~ ^https?:// ]] && { set_env SITE_URL "$u"; SITE_URL="$u"; }
   fi
   site_register "$me" "${SITE_TITLE:-医学クイズ}" "${SITE_URL:-}"
   [[ -f "$MAIN/sites/sites.json" ]] || return 0
   python3 - "$MAIN/sites/sites.json" docs/sites.json "$me" <<'PY'
 import json, sys, pathlib
 d = json.loads(pathlib.Path(sys.argv[1]).read_text("utf-8"))
-out = [{"name": x["name"], "title": x.get("title") or x["name"], "url": x.get("url", ""), "me": x["name"] == sys.argv[3]} for x in d]
+import re
+out = [{"name": x["name"], "title": x.get("title") or x["name"], "url": x.get("url", "") if re.match(r"https?://", x.get("url", "")) else "", "me": x["name"] == sys.argv[3]} for x in d]
 p = pathlib.Path(sys.argv[2])
 if len(out) > 1: p.write_text(json.dumps(out, ensure_ascii=False, indent=1), "utf-8")
 elif p.exists(): p.unlink()
@@ -669,6 +673,7 @@ c_ok "push しました"
 
 if command -v gh >/dev/null && [[ -n "${GITHUB_REPO:-}" ]]; then
   URL="$(timeout 20 gh api "repos/$GITHUB_REPO/pages" --jq .html_url 2>/dev/null || true)"
+  [[ "$URL" =~ ^https?:// ]] || URL=""   # Pages がまだないと、gh はエラーの JSON を返すことがある
   if [[ -n "$URL" && -z "${SITE_URL:-}" ]]; then
     set_env SITE_URL "$URL"; site_register "$SITE_NAME" "" "$URL"
     c_warn "このサイトの URL を初めて登録しました。サイトの切り替えに出すには、このサイトと、ほかのサイトをもう一度ずつ publish してください（例: ./publish.sh --site ${SITE_NAME} と ./publish.sh）"
